@@ -1,0 +1,1350 @@
+import XCTest
+import SwiftUI
+import UIKit
+@testable import DokiiOS
+import DokiCore
+import DokiAI
+import DokiAppCore
+import DokiUI
+
+@MainActor
+final class AICompanionIOSTests: XCTestCase {
+    func testAppModelExposesDeepSeekDefaultAndPersistsKeyInCredentialStore() {
+        let suite = "doki.ios.ai.test.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = InMemoryCredentialStore()
+        let model = AppModel(defaults: defaults, environment: .testing(credentials: store))
+
+        XCTAssertEqual(model.ai.activeProfile.providerKind, .deepseek)
+        XCTAssertEqual(model.ai.activeProfile.modelID, "deepseek-flash")
+        XCTAssertEqual(model.settingsAIValue, "未配置")
+
+        XCTAssertNil(model.ai.saveAPIKey("sk-ios-deepseek-test", for: model.ai.activeProfile))
+        XCTAssertTrue(model.ai.isActiveProviderReady)
+        XCTAssertEqual(model.settingsAIValue, "DeepSeek · deepseek-flash")
+    }
+
+    func testAISettingsAndChatRenderInLightAndDarkModes() async throws {
+        let suite = "doki.ios.ai.snapshot.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let model = AppModel(defaults: defaults, environment: .testing(credentials: InMemoryCredentialStore()))
+
+        // 1. Settings page (light & dark)
+        try await attachSnapshot(
+            of: NavigationStack { SharedAISettingsView(model: model) },
+            name: "ai-settings-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: NavigationStack { SharedAISettingsView(model: model) },
+            name: "ai-settings-dark",
+            scheme: .dark
+        )
+
+        // 2. Chat unconfigured empty state (light & dark)
+        try await attachSnapshot(
+            of: IOSAIChatView(model: model, onClose: {}, onOpenSettings: {}),
+            name: "ai-chat-unconfigured-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: IOSAIChatView(model: model, onClose: {}, onOpenSettings: {}),
+            name: "ai-chat-unconfigured-dark",
+            scheme: .dark
+        )
+
+        // 3. Chat ready empty state with DeepSeek configured
+        _ = model.ai.saveAPIKey("sk-snapshot-preview", for: model.ai.activeProfile)
+        try await attachSnapshot(
+            of: IOSAIChatView(model: model, onClose: {}, onOpenSettings: {}),
+            name: "ai-chat-ready-dark",
+            scheme: .dark
+        )
+
+        // 4. Chat with active DeepSeek conversation + Markdown bullets/headings + reasoning + error retry state
+        let conv = AIConversationRecord(title: "擅长捉弄的高木同学介绍")
+        let conv2 = AIConversationRecord(title: "秋季新番推荐", updatedAt: .now.addingTimeInterval(-3600))
+        model.ai.conversations = [conv, conv2]
+        model.ai.activeConversationID = conv.id
+        model.ai.messages = [
+            AIMessageRecord(
+                conversationID: conv.id,
+                role: .user,
+                content: "介绍一下《擅长捉弄的高木同学》吧！"
+            ),
+            AIMessageRecord(
+                conversationID: conv.id,
+                role: .assistant,
+                content: """
+                好啦～《擅长捉弄的高木同学》是山本崇一朗的漫画，2018 年起改编成动画，一共有三季和一部剧场版。
+
+                ### 几个看点
+
+                - **高木同学**：总是笑吟吟的，捉弄人的手法花样百出，其实心思非常细腻。
+                - **西片**：老实、好胜、反应大，每次中招的样子是作品最大的笑点与萌点。
+                - **氛围**：几乎全是校园日常小片段，没有大冲突，很多人管它叫「纯爱狗粮番」。
+
+                1. 推荐直接按第一季 → 第二季 → 第三季 → 剧场版顺序观看。
+                2. 还有一部衍生作《擅长捉弄的（原）高木同学》，讲两人婚后的日常。
+                """,
+                reasoningContent: "用户想了解《擅长捉弄的高木同学》，简洁介绍基本信息、核心看点和观看顺序即可。",
+                modelID: "deepseek-flash",
+                providerKind: .deepseek,
+                state: .completed
+            ),
+            AIMessageRecord(
+                conversationID: conv.id,
+                role: .user,
+                content: "再推荐几部类似的？"
+            ),
+            AIMessageRecord(
+                conversationID: conv.id,
+                role: .assistant,
+                content: "",
+                modelID: "deepseek-flash",
+                providerKind: .deepseek,
+                state: .failed("网络连接失败：示例弱网报错（可点下方重新生成）")
+            )
+        ]
+
+        try await attachSnapshot(
+            of: IOSAIChatView(model: model, onClose: {}, onOpenSettings: {}),
+            name: "ai-chat-conversation-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: IOSAIChatView(model: model, onClose: {}, onOpenSettings: {}),
+            name: "ai-chat-conversation-dark",
+            scheme: .dark
+        )
+
+        // 5. Conversations history sheet (light & dark)
+        try await attachSnapshot(
+            of: IOSAIConversationsSheet(ai: model.ai, onDismiss: {}),
+            name: "ai-history-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: IOSAIConversationsSheet(ai: model.ai, onDismiss: {}),
+            name: "ai-history-dark",
+            scheme: .dark
+        )
+
+        // 6. Settings with saved key + tested connection state
+        model.ai.connectionResult = AIConnectionCheckResult(ok: true, latencyMs: 184, detail: "接口正常 · 已拉取 2 个模型 · 184 ms", discoveredModelCount: 2)
+        try await attachSnapshot(
+            of: NavigationStack { SharedAISettingsView(model: model) },
+            name: "ai-settings-configured-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: NavigationStack { SharedAISettingsView(model: model) },
+            name: "ai-settings-configured-dark",
+            scheme: .dark
+        )
+
+        // 7. Batch 2: Persona contract sheet (light & dark)
+        let frieren = AIPersona(
+            id: "persona-char-frieren",
+            name: "芙莉莲",
+            sourceCharacterID: 88888,
+            workTitle: "葬送的芙莉莲",
+            voiceActor: "种崎敦美",
+            summary: "活了千年的精灵魔法使。",
+            userAddressing: "前辈",
+            banterIntensity: .gentle
+        )
+        model.ai.upsertPersona(frieren, activate: true)
+        try await attachSnapshot(
+            of: IOSAIPersonaSheet(model: model, onDismiss: {}),
+            name: "ai-persona-sheet-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: IOSAIPersonaSheet(model: model, onDismiss: {}),
+            name: "ai-persona-sheet-dark",
+            scheme: .dark
+        )
+
+        // 8. Batch 2: Chat with contracted persona + tool status pills + native rich cards (light & dark)
+        let richConv = AIConversationRecord(title: "查番与制作班底", personaID: frieren.id)
+        model.ai.conversations = [richConv]
+        model.ai.activeConversationID = richConv.id
+        model.ai.activePageContext = .subject(
+            id: "bgm-400602",
+            title: "葬送的芙莉莲",
+            year: 2023,
+            rating: 8.6,
+            watchedEpisodes: 6,
+            totalEpisodes: 28
+        )
+        model.ai.messages = [
+            AIMessageRecord(
+                conversationID: richConv.id,
+                role: .user,
+                content: "帮我查一下这部番的亮点和制作厂牌吧！",
+                personaID: frieren.id
+            ),
+            AIMessageRecord(
+                conversationID: richConv.id,
+                role: .assistant,
+                content: "前辈，已经帮你查好啦：\n\n- **作品亮点**：前几集以悠长的时间尺度描绘回忆与旅途，氛围温柔克制。\n- **制作班底**：由 Madhouse 精良制作，音乐与作画质感非常统一。",
+                reasoningContent: "整理《葬送的芙莉莲》的氛围亮点与制作厂牌信息。",
+                modelID: "deepseek-flash",
+                providerKind: .deepseek,
+                personaID: frieren.id,
+                toolStatusNotes: ["已读取《葬送的芙莉莲》档案与进度", "已查询站内「Madhouse」· 1 条结果"],
+                richCards: [
+                    .subject(AISubjectCardData(id: "bgm-400602", title: "葬送的芙莉莲", subtitle: "奇幻 · 冒险", rating: 8.6, year: 2023, totalEpisodes: 28)),
+                    .studio(AIStudioCardData(id: "studio-madhouse", curatedStudioID: "madhouse", bangumiPersonID: 603, name: "MADHOUSE", subtitle: "动画制作公司")),
+                    .credit(AICreditCardData(id: "char-88888", bangumiID: 88888, isCharacter: true, name: "芙莉莲", subtitle: "葬送的芙莉莲"))
+                ],
+                state: .completed
+            )
+        ]
+
+        try await attachSnapshot(
+            of: IOSAIChatView(
+                model: model,
+                initialPageContext: model.ai.activePageContext,
+                isContextSheet: true,
+                onClose: {},
+                onOpenSettings: {}
+            ),
+            name: "ai-chat-rich-context-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: IOSAIChatView(
+                model: model,
+                initialPageContext: model.ai.activePageContext,
+                isContextSheet: true,
+                onClose: {},
+                onOpenSettings: {}
+            ),
+            name: "ai-chat-rich-context-dark",
+            scheme: .dark
+        )
+
+        // 9. Batch 3: Verified Subscription Candidates multi-select card + Source Doctor card (light & dark)
+        let sourceConv = AIConversationRecord(title: "联网寻源与片源医生", personaID: frieren.id)
+        model.ai.conversations = [sourceConv]
+        model.ai.activeConversationID = sourceConv.id
+        model.ai.activePageContext = nil
+        model.ai.messages = [
+            AIMessageRecord(
+                conversationID: sourceConv.id,
+                role: .user,
+                content: "帮我找几个能看新番的聚合订阅链接，再看看为什么《葬送的芙莉莲》搜不到源",
+                personaID: frieren.id
+            ),
+            AIMessageRecord(
+                conversationID: sourceConv.id,
+                role: .assistant,
+                content: "我已经帮你联网检索并在本地跑完格式与可用性校验，淘汰了失效和纯 BT 链接，下面这 2 组聚合订阅实测可用，勾选后点**预览并添加**即可确认导入。",
+                modelID: "deepseek-flash",
+                providerKind: .deepseek,
+                personaID: frieren.id,
+                toolStatusNotes: [
+                    "本地实测通过 2 个片源订阅（已过滤 3 个无效链接）",
+                    "片源医生：现有站点大多未匹配到《葬送的芙莉莲》"
+                ],
+                richCards: [
+                    .sourceCandidate(AISourceCandidateCardData(
+                        url: "https://raw.githubusercontent.com/example/kazumi-rules/main/index.json",
+                        suggestedName: "社区 Kazumi 新番规则仓",
+                        usableRuleCount: 14,
+                        totalRuleCount: 16,
+                        formatSummary: "Kazumi 规则仓",
+                        skippedSummary: "已跳过 2 条 BT/RSS 等非在线源",
+                        sampleSiteNames: ["樱花动漫", "稀饭动漫", "次元城", "AGE动漫"],
+                        discoveryOrigin: "DeepSeek 联网",
+                        alreadySubscribed: false
+                    )),
+                    .sourceCandidate(AISourceCandidateCardData(
+                        url: "https://sources.example.org/animeko-online.json",
+                        suggestedName: "Animeko 在线精选聚合",
+                        usableRuleCount: 6,
+                        totalRuleCount: 6,
+                        formatSummary: "Animeko 在线源",
+                        sampleSiteNames: ["蜜柑在线", "风车番剧", "橘子动漫"],
+                        discoveryOrigin: "GitHub 公开仓",
+                        alreadySubscribed: true
+                    ))
+                ],
+                state: .completed
+            )
+        ]
+
+        try await attachSnapshot(
+            of: IOSAIChatView(
+                model: model,
+                onClose: {},
+                onOpenSettings: {}
+            ),
+            name: "ai-chat-source-candidates-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: IOSAIChatView(
+                model: model,
+                onClose: {},
+                onOpenSettings: {}
+            ),
+            name: "ai-chat-source-candidates-dark",
+            scheme: .dark
+        )
+
+        // 10. Batch 3: Standalone Source Doctor diagnostic & keyword retry card (light & dark)
+        let doctorConv = AIConversationRecord(title: "片源医生诊断", personaID: frieren.id)
+        model.ai.conversations = [doctorConv]
+        model.ai.activeConversationID = doctorConv.id
+        model.ai.messages = [
+            AIMessageRecord(
+                conversationID: doctorConv.id,
+                role: .user,
+                content: "为什么《葬送的芙莉莲》现在搜不到片源呀？",
+                personaID: frieren.id
+            ),
+            AIMessageRecord(
+                conversationID: doctorConv.id,
+                role: .assistant,
+                content: "我刚帮你检查了已启用的 4 个在线站点和本集探测记录，大多数站点是因为站内译名缩写未命中。你可以直接点下面推荐关键词**一键改词重搜**，或让我再去联网找新聚合源。",
+                modelID: "deepseek-flash",
+                providerKind: .deepseek,
+                personaID: frieren.id,
+                toolStatusNotes: ["片源医生：现有站点大多未匹配到《葬送的芙莉莲》"],
+                richCards: [
+                    .sourceDoctor(AISourceDoctorCardData(
+                        subjectID: "bgm-400602",
+                        subjectTitle: "葬送的芙莉莲",
+                        severity: .warning,
+                        headline: "现有站点大多未匹配到《葬送的芙莉莲》",
+                        detail: "已有 3/4 个启用站点返回未找到，常见原因是站内片名缩写或季数写法不同；可先尝试一键改词重搜，或联网补充新的聚合订阅。",
+                        activeRuleCount: 4,
+                        availableCount: 0,
+                        failedCount: 3,
+                        suggestedKeywords: ["芙莉莲", "葬送のフリーレン", "Frieren"],
+                        canTriggerSourceSearch: true
+                    ))
+                ],
+                state: .completed
+            )
+        ]
+
+        try await attachSnapshot(
+            of: IOSAIChatView(
+                model: model,
+                onClose: {},
+                onOpenSettings: {}
+            ),
+            name: "ai-chat-source-doctor-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: IOSAIChatView(
+                model: model,
+                onClose: {},
+                onOpenSettings: {}
+            ),
+            name: "ai-chat-source-doctor-dark",
+            scheme: .dark
+        )
+
+        // 11. Batch 4: Inline Japanese metadata translation pills (untranslated / translated / error / season batch)
+        let jpSynopsis = "千年以上生きるエルフの魔法使いフリーレンが、人間を知るための旅に出る物語。"
+        let jpStudioBio = "京都アニメーションは、京都府宇治市に本社を置く日本のアニメーション制作会社である。"
+        let translatedKey = AICompanionModel.translationKey(
+            entityType: .subjectSynopsis,
+            entityID: "bgm-jp-demo",
+            sourceText: jpSynopsis
+        )
+        model.ai.translationCache[translatedKey] = "活了千年以上的精灵魔法使芙莉莲，为重新认识人类而踏上旅途的奇幻物语。"
+        let errorBio = "日本の声優・歌手。透明感のある声質で多くの主役を演じている。"
+        let errorKey = AICompanionModel.translationKey(
+            entityType: .personBio,
+            entityID: "person-err-demo",
+            sourceText: errorBio
+        )
+        model.ai.translationErrors[errorKey] = "网络连接失败：已离线，请稍后重试。"
+
+        let demoSubject = Subject(
+            id: "bgm-jp-demo",
+            bgmSubjectId: 400602,
+            title: "葬送的芙莉莲",
+            originalTitle: "葬送のフリーレン",
+            tagline: "",
+            synopsis: jpSynopsis,
+            year: 2023,
+            season: "2023秋",
+            genres: ["奇幻"],
+            posterAsset: nil,
+            backdropAsset: nil,
+            accentHex: "3B82F6",
+            rating: 8.6,
+            totalEpisodes: 2,
+            weekday: 5,
+            broadcastTime: "23:00",
+            followState: .watching,
+            updateState: .available,
+            isSeasonPick: true
+        )
+        let jpEpisodes = [
+            Episode(id: "ep-jp-1", bgmEpisodeId: 1, subjectID: demoSubject.id, number: 1, sort: 1, title: "冒険の終わり", synopsis: "", durationSeconds: 1440, airDate: .now, availability: .available),
+            Episode(id: "ep-jp-2", bgmEpisodeId: 2, subjectID: demoSubject.id, number: 2, sort: 2, title: "別に魔法じゃなくたって", synopsis: "", durationSeconds: 1440, airDate: .now, availability: .available)
+        ]
+
+        let translationPreview = NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("番剧简介（已译 · 支持一键切回原文）")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text(model.ai.cachedTranslation(entityType: .subjectSynopsis, entityID: demoSubject.id, sourceText: jpSynopsis) ?? jpSynopsis)
+                            .font(.body)
+                            .lineSpacing(4)
+                        IOSAIMetadataTranslatePill(
+                            ai: model.ai,
+                            entityType: .subjectSynopsis,
+                            entityID: demoSubject.id,
+                            sourceText: jpSynopsis,
+                            glossary: [],
+                            compactLabel: "译简介"
+                        )
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 16).fill(Color.primary.opacity(0.05)))
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("整季日文分集")
+                                .font(.headline)
+                            Spacer()
+                            IOSAISeasonEpisodesTranslatePill(
+                                ai: model.ai,
+                                subject: demoSubject,
+                                episodes: jpEpisodes,
+                                glossary: [],
+                                episodeNumberLabel: { "第 \($0.number) 话" }
+                            )
+                        }
+                        ForEach(jpEpisodes) { ep in
+                            Text("第 \(ep.number) 话 · \(ep.title)")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 16).fill(Color.primary.opacity(0.05)))
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("厂商社史（未译 · 原文为日语）")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text(jpStudioBio)
+                            .font(.subheadline)
+                        IOSAIMetadataTranslatePill(
+                            ai: model.ai,
+                            entityType: .studioBio,
+                            entityID: "studio-kyoto",
+                            sourceText: jpStudioBio,
+                            glossary: [],
+                            compactLabel: "AI 翻译社史"
+                        )
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 16).fill(Color.primary.opacity(0.05)))
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("声优档案（断网报错保留原文 + 就近重试）")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text(errorBio)
+                            .font(.subheadline)
+                        IOSAIMetadataTranslatePill(
+                            ai: model.ai,
+                            entityType: .personBio,
+                            entityID: "person-err-demo",
+                            sourceText: errorBio,
+                            glossary: [],
+                            compactLabel: "AI 翻译档案"
+                        )
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 16).fill(Color.primary.opacity(0.05)))
+                }
+                .padding(16)
+            }
+            .navigationTitle("资料日语翻译")
+        }
+
+        try await attachSnapshot(
+            of: translationPreview,
+            name: "ai-metadata-translation-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: translationPreview,
+            name: "ai-metadata-translation-dark",
+            scheme: .dark
+        )
+
+        // 12. Batch 5: Creative Cards (Series Roadmap + Cast Overlap + Bangumi Review Draft + Watch Report) & Tea Party
+        let takagi = AIPersona(
+            id: "persona-char-takagi",
+            name: "高木同学",
+            sourceCharacterID: 44123,
+            workTitle: "擅长捉弄的高木同学",
+            banterIntensity: .balanced
+        )
+        model.ai.upsertPersona(takagi, activate: false)
+        model.ai.teaPartySecondPersonaID = takagi.id
+        _ = model.ai.addOrUpdateMemory(content: "偏爱温柔治愈日常与高水准演出，讨厌强行发刀", category: "口味偏好")
+
+        let creativeConv = AIConversationRecord(title: "创意看番与茶话会", personaID: frieren.id)
+        model.ai.conversations = [creativeConv]
+        model.ai.activeConversationID = creativeConv.id
+        model.ai.messages = [
+            AIMessageRecord(
+                conversationID: creativeConv.id,
+                role: .user,
+                content: "帮我梳理《葬送的芙莉莲》的入坑路线、声优羁绊，顺便给我润色一条 Bangumi 短评！",
+                personaID: frieren.id
+            ),
+            AIMessageRecord(
+                conversationID: creativeConv.id,
+                role: .assistant,
+                content: "前辈，系列路线图、声优羁绊和 ≤380 字短评都整理好了，点下方按钮就能直接填入评价框。",
+                modelID: "deepseek-flash",
+                providerKind: .deepseek,
+                personaID: frieren.id,
+                toolStatusNotes: [
+                    "已梳理《葬送的芙莉莲》系列路线图 · 2 部",
+                    "发现 1 位声优/Staff 与你看过的番有羁绊",
+                    "已生成《葬送的芙莉莲》Bangumi 短评草稿（78/380 字）"
+                ],
+                richCards: [
+                    .seriesRoadmap(AISeriesRoadmapCardData(
+                        seriesTitle: "葬送的芙莉莲",
+                        steps: [
+                            .init(id: "bgm-400602", title: "葬送的芙莉莲 第一季", year: 2023, note: "共 28 话", status: .completed),
+                            .init(id: "bgm-515759", title: "葬送的芙莉莲 第二季", year: 2026, note: "共 12 话", status: .watching)
+                        ]
+                    )),
+                    .castOverlap(AICastOverlapCardData(
+                        subjectTitle: "葬送的芙莉莲",
+                        items: [
+                            .init(
+                                personID: 13683,
+                                personName: "种崎敦美",
+                                roleLabel: "声优（饰 芙莉莲）",
+                                sharedWorks: [
+                                    .init(id: "bgm-329906", title: "间谍过家家"),
+                                    .init(id: "bgm-262940", title: "Vivy")
+                                ]
+                            )
+                        ]
+                    )),
+                    .reviewDraft(AIReviewDraftCardData(
+                        subjectID: "bgm-400602",
+                        subjectTitle: "葬送的芙莉莲",
+                        suggestedRate: 9,
+                        draftText: "以打倒魔王后的余生作为起点，把奇幻冒险拍出了散文诗般的温柔质地。Madhouse 顶级的作画与 Evan Call 的配乐相得益彰，每一集都值得静下心细细回味。",
+                        tags: ["奇幻", "治愈", "神作"]
+                    ))
+                ],
+                state: .completed
+            ),
+            AIMessageRecord(
+                conversationID: creativeConv.id,
+                role: .assistant,
+                content: "哇，9 分好评呀～那看完第二季记得也要来跟我打赌谁会先被感动到哦！",
+                modelID: "deepseek-flash",
+                providerKind: .deepseek,
+                personaID: takagi.id,
+                state: .completed
+            )
+        ]
+
+        try await attachSnapshot(
+            of: IOSAIChatView(
+                model: model,
+                onClose: {},
+                onOpenSettings: {}
+            ),
+            name: "ai-chat-creative-teaparty-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: IOSAIChatView(
+                model: model,
+                onClose: {},
+                onOpenSettings: {}
+            ),
+            name: "ai-chat-creative-teaparty-dark",
+            scheme: .dark
+        )
+
+        // 13. Batch 5: Player Companion Drawer (dark cinema liquid glass) & Watch Report + Bond Memory Manager
+        model.ai.watchAlongBubblesEnabled = true
+        try await attachSnapshot(
+            of: IOSPlayerAICompanionDrawer(
+                model: model,
+                subject: demoSubject,
+                episode: jpEpisodes[0],
+                allEpisodes: jpEpisodes,
+                episodeLabel: "第 1 话",
+                currentTimeSeconds: 325,
+                isDockedLandscape: false,
+                containerWidth: 402,
+                trailingSafeInset: 0,
+                onCaptureFrame: { nil },
+                onDismiss: {}
+            ),
+            name: "ai-player-companion-drawer-dark",
+            scheme: .dark
+        )
+
+        try await attachSnapshot(
+            of: NavigationStack {
+                SharedAIMemoriesManagerView(ai: model.ai)
+            },
+            name: "ai-memories-manager-light",
+            scheme: .light
+        )
+
+    }
+
+    func testEmptyStateGreetingsOfferMultipleRandomVariants() {
+        let builtIn = AIPersona.dokiDefault
+        let custom = AIPersona(name: "平沢唯", sourceCharacterID: 88889)
+
+        XCTAssertGreaterThanOrEqual(IOSAIEmptyGreetings.builtInTemplates.count, 8)
+        XCTAssertGreaterThanOrEqual(IOSAIEmptyGreetings.personaTemplates.count, 8)
+        XCTAssertEqual(Set(IOSAIEmptyGreetings.builtInTemplates).count, IOSAIEmptyGreetings.builtInTemplates.count)
+        XCTAssertEqual(Set(IOSAIEmptyGreetings.personaTemplates).count, IOSAIEmptyGreetings.personaTemplates.count)
+
+        for template in IOSAIEmptyGreetings.personaTemplates {
+            XCTAssertTrue(template.contains("{name}"), "persona greeting must interpolate the name: \(template)")
+            let rendered = IOSAIEmptyGreetings.random(for: custom)
+            XCTAssertTrue(rendered.contains("平沢唯"))
+            XCTAssertFalse(rendered.contains("{name}"))
+        }
+        for template in IOSAIEmptyGreetings.builtInTemplates {
+            XCTAssertFalse(template.contains("{name}"), "built-in greeting must not depend on a persona name: \(template)")
+        }
+
+        // Overwhelmingly likely to hit at least four distinct lines out of ten.
+        let personaSamples = Set((0..<80).map { _ in IOSAIEmptyGreetings.random(for: custom) })
+        XCTAssertGreaterThanOrEqual(personaSamples.count, 4)
+        XCTAssertTrue(personaSamples.allSatisfy { $0.contains("平沢唯") })
+        let builtInSamples = Set((0..<80).map { _ in IOSAIEmptyGreetings.random(for: builtIn) })
+        XCTAssertGreaterThanOrEqual(builtInSamples.count, 4)
+        XCTAssertTrue(builtInSamples.allSatisfy { !$0.contains("{name}") })
+    }
+
+    func testAIChatGlassRedesignSnapshots() async throws {
+        let suite = "doki.ios.ai.glass.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let model = AppModel(defaults: defaults, environment: .testing(credentials: InMemoryCredentialStore()))
+        _ = model.ai.saveAPIKey("sk-snapshot-preview", for: model.ai.activeProfile)
+
+        let persona = AIPersona(
+            id: "persona-char-yui",
+            name: "平沢唯",
+            sourceCharacterID: 88889,
+            customAvatarData: Self.makeSnapshotAvatarData(),
+            workTitle: "轻音少女",
+            summary: "天然呆的吉他手。",
+            userAddressing: "你",
+            banterIntensity: .gentle
+        )
+        model.ai.upsertPersona(persona, activate: true)
+
+        let conv = AIConversationRecord(title: "秋季新番推荐", personaID: persona.id)
+        model.ai.conversations = [conv]
+        model.ai.activeConversationID = conv.id
+        model.ai.messages = [
+            AIMessageRecord(
+                conversationID: conv.id,
+                role: .user,
+                content: "今季有什么好看的？顺便说说声优。",
+                personaID: persona.id
+            ),
+            AIMessageRecord(
+                conversationID: conv.id,
+                role: .assistant,
+                content: """
+                我挑了两部分数不错的给你：
+
+                - **《大理寺日志 第三季》**：评分 6.1，画风和人设依然很稳。
+                - **《狂王 第二季》**：评分 3.0，新一季的讨论度很高。
+
+                想看更细的可以点开下面的作品卡片。
+                """,
+                reasoningContent: "用户想知道本季新番的口碑，先列出两位主角的作品，再给出声优与角色的小卡片。",
+                modelID: "deepseek-flash",
+                providerKind: .deepseek,
+                personaID: persona.id,
+                toolStatusNotes: ["已读取本季放送表", "已查询站内 2 部作品"],
+                richCards: [
+                    .subject(AISubjectCardData(id: "bgm-400602", title: "大理寺日志 第三季", subtitle: "古装 · 奇幻 · 悬疑", rating: 6.1, year: 2026, totalEpisodes: 16)),
+                    .subject(AISubjectCardData(id: "bgm-400603", title: "狂王 第二季", subtitle: "放送时间未公布", rating: 3.0, year: 2026, totalEpisodes: 12)),
+                    .studio(AIStudioCardData(id: "studio-madhouse", curatedStudioID: "madhouse", bangumiPersonID: 603, name: "MADHOUSE", subtitle: "动画制作公司")),
+                    .credit(AICreditCardData(id: "char-88888", bangumiID: 88888, isCharacter: true, name: "尾鸟绽", subtitle: "学生会也有洞！"))
+                ],
+                state: .completed
+            )
+        ]
+
+        for (label, scheme) in [("light", ColorScheme.light), ("dark", ColorScheme.dark)] {
+            try await attachSnapshot(
+                of: ZStack {
+                    AIChatSnapshotBackdrop()
+                    IOSAIChatView(model: model, onClose: {}, onOpenSettings: {})
+                },
+                name: "ai-chat-glass-backdrop-\(label)",
+                scheme: scheme
+            )
+        }
+
+        try await attachSnapshot(
+            of: IOSAIChatView(model: model, onClose: {}, onOpenSettings: {})
+                .environment(\.dokiVisualEffectsLevel, .minimal),
+            name: "ai-chat-glass-reduce-transparency-light",
+            scheme: .light
+        )
+
+        try await attachSnapshot(
+            of: IOSAIChatView(model: model, onClose: {}, onOpenSettings: {})
+                .environment(\.dynamicTypeSize, .accessibility1),
+            name: "ai-chat-glass-large-text-light",
+            scheme: .light
+        )
+
+        // Conversation history sheet: persona avatars, two-line titles, active row tint.
+        let now = Date()
+        model.ai.conversations = [
+            AIConversationRecord(
+                id: "hist-1",
+                title: "帮我查查《学生会也有洞！》的系列补番顺序与声优羁绊",
+                personaID: persona.id,
+                updatedAt: now.addingTimeInterval(-60)
+            ),
+            AIConversationRecord(
+                id: "hist-2",
+                title: "帮我联网找几个能看新番的公开聚合订阅链接",
+                updatedAt: now.addingTimeInterval(-14 * 3600)
+            ),
+            AIConversationRecord(
+                id: "hist-3",
+                title: "无剧透安利一下《轻音少女》，适合什么口味的观众？",
+                personaID: persona.id,
+                updatedAt: now.addingTimeInterval(-15 * 3600)
+            ),
+            AIConversationRecord(
+                id: "hist-4",
+                title: "看看我都在追什么番剧",
+                updatedAt: now.addingTimeInterval(-26 * 3600)
+            )
+        ]
+        model.ai.activeConversationID = "hist-1"
+
+        try await attachSnapshot(
+            of: IOSAIConversationsSheet(ai: model.ai, onDismiss: {}),
+            name: "ai-chat-history-personas-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: IOSAIConversationsSheet(ai: model.ai, onDismiss: {}),
+            name: "ai-chat-history-personas-dark",
+            scheme: .dark
+        )
+        try await attachSnapshot(
+            of: IOSAIConversationsSheet(ai: model.ai, onDismiss: {})
+                .environment(\.dynamicTypeSize, .accessibility1),
+            name: "ai-chat-history-large-text-light",
+            scheme: .light
+        )
+
+        model.ai.conversations = []
+        model.ai.activeConversationID = nil
+        try await attachSnapshot(
+            of: IOSAIConversationsSheet(ai: model.ai, onDismiss: {}),
+            name: "ai-chat-history-empty-light",
+            scheme: .light
+        )
+
+        // Circular custom avatar on the ready empty state (local upload wins over remote artwork).
+        model.ai.messages = []
+        try await attachSnapshot(
+            of: IOSAIChatView(model: model, onClose: {}, onOpenSettings: {}),
+            name: "ai-chat-custom-avatar-light",
+            scheme: .light
+        )
+
+        // Streaming state with active tool status: prose/status renders without premature rich cards.
+        let streamingConv = AIConversationRecord(title: "流式查番", personaID: persona.id)
+        model.ai.conversations = [streamingConv]
+        model.ai.activeConversationID = streamingConv.id
+        model.ai.isStreaming = true
+        model.ai.activeToolStatus = nil
+        model.ai.messages = [
+            AIMessageRecord(
+                conversationID: streamingConv.id,
+                role: .user,
+                content: "帮我推荐几部京阿尼代表作",
+                personaID: persona.id
+            ),
+            AIMessageRecord(
+                conversationID: streamingConv.id,
+                role: .assistant,
+                content: "我先按你的口味筛了几部京都动画的代表作，正在整理每部的看点……",
+                modelID: "deepseek-flash",
+                providerKind: .deepseek,
+                personaID: persona.id,
+                toolStatusNotes: ["已查阅京都动画代表作 · 4 部"],
+                richCards: [
+                    .subject(AISubjectCardData(id: "bgm-1424", title: "轻音少女", rating: 8.5, year: 2009))
+                ],
+                state: .streaming
+            )
+        ]
+        try await attachSnapshot(
+            of: ZStack {
+                AIChatSnapshotBackdrop()
+                IOSAIChatView(model: model, onClose: {}, onOpenSettings: {})
+            },
+            name: "ai-chat-streaming-cards-deferred-light",
+            scheme: .light
+        )
+        model.ai.isStreaming = false
+    }
+
+    func testAIMarkdownFormattingSnapshotsInLightDarkAndPlayerDrawer() async throws {
+        let suite = "doki.ios.ai.markdown.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let model = AppModel(defaults: defaults, environment: .testing(credentials: InMemoryCredentialStore()))
+        _ = model.ai.saveAPIKey("sk-snapshot-preview", for: model.ai.activeProfile)
+
+        let yui = AIPersona(
+            id: "persona-yui",
+            name: "平沢唯",
+            customAvatarData: Self.makeSnapshotAvatarData(),
+            workTitle: "轻音少女"
+        )
+        model.ai.upsertPersona(yui, activate: true)
+
+        let conv = AIConversationRecord(title: "今日放送分类整理", personaID: yui.id)
+        model.ai.conversations = [conv]
+        model.ai.activeConversationID = conv.id
+        model.ai.messages = [
+            AIMessageRecord(
+                conversationID: conv.id,
+                role: .assistant,
+                content: """
+                我把这几部的类型都查出来了，正好按题材分个类给你看～
+
+                ### 奇幻 / 战斗系（今天的主力）
+                | 作品 | 类型标签 | 评分 |
+                |---|---|---|
+                | 降世神通：七个避风港 第一季 | 战斗、奇幻、原创（元素系新 Avatar 故事） | 6.5 |
+                | 桃源暗鬼 ～日光・华严之泷篇～ | 战斗、奇幻、热血、漫画改（鬼与桃太郎之争） | 5.3 |
+                | 某暗部的少女共栖 | 战斗、科幻、校园、奇幻、百合（学园都市外传） | 6.8 |
+
+                ### 推理 / 日常 / 治愈系
+                - **《药屋少女的呢喃 第三季》**（7.0 分）— 推理、悬疑、恋爱、日常（后宫药师猫猫的故事）
+                  - 推荐优先追更，口碑稳居今天第一梯队
+                - **《罗小黑战记 学前篇》**（7.7 分）— 原创、战斗、治愈（萌系治愈向）
+
+                ---
+
+                > 小贴士：点击底部卡片可直接进详情页或长按标记追番状态，也可以用 `AVPlayer` 直接起播。
+                """,
+                modelID: "deepseek-flash",
+                providerKind: .deepseek,
+                personaID: yui.id,
+                state: .completed
+            )
+        ]
+
+        try await attachSnapshot(
+            of: ZStack {
+                AIChatSnapshotBackdrop()
+                IOSAIChatView(model: model, onClose: {}, onOpenSettings: {})
+            },
+            name: "ai-markdown-table-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: ZStack {
+                AIChatSnapshotBackdrop()
+                IOSAIChatView(model: model, onClose: {}, onOpenSettings: {})
+            },
+            name: "ai-markdown-table-dark",
+            scheme: .dark
+        )
+
+        // Bubble rhythm snapshot: user sakura-pink pill + short compact gray bubble + rich list bubble (light & dark)
+        let rhythmConv = AIConversationRecord(title: "早报与气泡节奏", personaID: yui.id)
+        model.ai.conversations = [rhythmConv]
+        model.ai.activeConversationID = rhythmConv.id
+        model.ai.messages = [
+            AIMessageRecord(
+                conversationID: rhythmConv.id,
+                role: .user,
+                content: "是我刚才切了片源订阅，不用管了",
+                personaID: yui.id
+            ),
+            AIMessageRecord(
+                conversationID: rhythmConv.id,
+                role: .assistant,
+                content: "好，那这条就闭环了，不再提。",
+                modelID: "deepseek-flash",
+                providerKind: .deepseek,
+                personaID: yui.id,
+                state: .completed
+            ),
+            AIMessageRecord(
+                conversationID: rhythmConv.id,
+                role: .assistant,
+                content: """
+                早上好，今天的追番早报来啦。
+
+                - **《药屋少女的呢喃 第三季》**：今晚 23:00 更新第 12 话，推理与日常节奏都很稳，建议优先看。
+                - **《罗小黑战记 学前篇》**：新话已上线，温柔治愈系首选。
+                - **《某暗部的少女共栖》**：学园都市外传线推进到新篇章，作画状态在线。
+                """,
+                modelID: "deepseek-flash",
+                providerKind: .deepseek,
+                personaID: yui.id,
+                state: .completed
+            )
+        ]
+
+        try await attachSnapshot(
+            of: ZStack {
+                AIChatSnapshotBackdrop()
+                IOSAIChatView(model: model, onClose: {}, onOpenSettings: {})
+            },
+            name: "ai-chat-bubble-style-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: ZStack {
+                AIChatSnapshotBackdrop()
+                IOSAIChatView(model: model, onClose: {}, onOpenSettings: {})
+            },
+            name: "ai-chat-bubble-style-dark",
+            scheme: .dark
+        )
+
+        // Searchable model picker sheet snapshot (light & dark) for multi-model providers (> 8 models)
+        model.ai.selectProvider(.openai)
+        model.ai.updateActiveProfile { profile in
+            profile.discoveredModels = [
+                AIModelDescriptor(id: "gpt-5.4", displayName: "OpenAI GPT-5.4", supportsVision: true, supportsNativeWebSearch: true, supportsThinking: true),
+                AIModelDescriptor(id: "gpt-5.4-mini", displayName: "OpenAI GPT-5.4 Mini", supportsVision: true, supportsThinking: true),
+                AIModelDescriptor(id: "gpt-5.2", displayName: "OpenAI GPT-5.2", supportsVision: true, supportsThinking: true),
+                AIModelDescriptor(id: "gpt-4.1", displayName: "OpenAI GPT-4.1", supportsVision: true, supportsThinking: false),
+                AIModelDescriptor(id: "gpt-4.1-mini", displayName: "OpenAI GPT-4.1 Mini", supportsVision: true, supportsThinking: false),
+                AIModelDescriptor(id: "o4-mini", displayName: "OpenAI o4-mini", supportsVision: true, supportsThinking: true),
+                AIModelDescriptor(id: "o3", displayName: "OpenAI o3", supportsVision: true, supportsThinking: true),
+                AIModelDescriptor(id: "gpt-4o", displayName: "OpenAI GPT-4o", supportsVision: true, supportsThinking: false),
+                AIModelDescriptor(id: "gpt-4o-mini", displayName: "OpenAI GPT-4o Mini", supportsVision: true, supportsThinking: false)
+            ]
+            profile.modelID = "gpt-5.4"
+        }
+        try await attachSnapshot(
+            of: ZStack {
+                AIChatSnapshotBackdrop()
+                IOSAIModelPickerSheet(ai: model.ai, onDismiss: {})
+            },
+            name: "ai-model-picker-sheet-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: ZStack {
+                AIChatSnapshotBackdrop()
+                IOSAIModelPickerSheet(ai: model.ai, onDismiss: {})
+            },
+            name: "ai-model-picker-sheet-dark",
+            scheme: .dark
+        )
+
+        // Player watch-along drawer renders the shared compact Markdown view too.
+        let subject = Subject(
+            id: "bgm-400602",
+            bgmSubjectId: 400602,
+            title: "葬送的芙莉莲",
+            originalTitle: "葬送のフリーレン",
+            tagline: "勇者一行讨伐魔王后的旅程。",
+            synopsis: "勇者一行讨伐魔王后的旅程。",
+            year: 2023,
+            season: "2023 秋",
+            genres: ["奇幻", "冒险"],
+            posterAsset: nil,
+            backdropAsset: nil,
+            accentHex: "FB7299",
+            rating: 8.6,
+            totalEpisodes: 28,
+            weekday: 5,
+            broadcastTime: "23:00",
+            followState: .watching,
+            updateState: .available,
+            isSeasonPick: true
+        )
+        let episode = Episode(
+            id: "ep-1",
+            bgmEpisodeId: 1,
+            subjectID: subject.id,
+            number: 1,
+            sort: 1,
+            title: "旅程的终点",
+            synopsis: "",
+            durationSeconds: 1440,
+            airDate: .now,
+            availability: .available
+        )
+        let playerConv = AIConversationRecord(title: "陪看笔记", personaID: yui.id)
+        model.ai.conversations = [playerConv]
+        model.ai.activeConversationID = playerConv.id
+        model.ai.messages = [
+            AIMessageRecord(
+                conversationID: playerConv.id,
+                role: .user,
+                content: "帮我整理一下本集出场的几位主要角色",
+                personaID: yui.id
+            ),
+            AIMessageRecord(
+                conversationID: playerConv.id,
+                role: .assistant,
+                content: """
+                #### 本集出场要点（无后续剧透）
+                | 角色 | 定位 | 声优 |
+                |---|---|---|
+                | **芙莉莲** | 精灵魔法使 | 种崎敦美 |
+                | **辛美尔** | 勇者 | 冈本信彦 |
+
+                - **《葬送的芙莉莲》**第一集重点铺垫“时间尺度的差异”。
+
+                ```json
+                {"episode": 1, "spoiler_shield": "strict"}
+                ```
+                """,
+                modelID: "deepseek-flash",
+                providerKind: .deepseek,
+                personaID: yui.id,
+                state: .completed
+            )
+        ]
+
+        try await attachSnapshot(
+            of: IOSPlayerAICompanionDrawer(
+                model: model,
+                subject: subject,
+                episode: episode,
+                allEpisodes: [episode],
+                episodeLabel: "第 1 话",
+                currentTimeSeconds: 320,
+                isDockedLandscape: false,
+                containerWidth: 402,
+                trailingSafeInset: 0,
+                onCaptureFrame: { nil },
+                onDismiss: {}
+            ),
+            name: "ai-player-drawer-markdown-dark",
+            scheme: .dark
+        )
+    }
+
+    func testDetailAndTagBrowseMaintainNeutralTintOutsideTabView() async throws {
+        let suite = "doki.ios.tint-consistency.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let model = AppModel(defaults: defaults, environment: .testing(credentials: InMemoryCredentialStore()))
+        model.usesFixtures = true
+
+        func decodeSubject(_ id: Int, _ name: String, _ date: String) throws -> Subject {
+            let json = #"{"id":\#(id),"type":2,"name":"\#(name)","name_cn":"\#(name)","date":"\#(date)","platform":"TV","summary":"凯瑟琳一家继续经营闹鬼酒店，与鬼魂及其他超自然存在打交道。","eps":8}"#
+            return try JSONDecoder().decode(CatalogSubject.self, from: Data(json.utf8)).subject()
+        }
+
+        let s1 = try decodeSubject(990101, "闹鬼酒店", "2025-04-01")
+        let s2 = try decodeSubject(990102, "闹鬼酒店 第二季", "2026-04-01")
+        model.catalogSubjects[s1.id] = s1
+        model.catalogSubjects[s2.id] = s2
+        model.catalogEpisodes[s2.id] = [
+            Episode(
+                id: "bgm-ep-99010201",
+                bgmEpisodeId: 99010201,
+                subjectID: s2.id,
+                number: 1,
+                sort: 1,
+                title: "第一话",
+                synopsis: "酒店迎来新的神秘住客。",
+                durationSeconds: 1440,
+                airDate: nil,
+                availability: .available
+            ),
+            Episode(
+                id: "bgm-ep-99010202",
+                bgmEpisodeId: 99010202,
+                subjectID: s2.id,
+                number: 2,
+                sort: 2,
+                title: "第二话",
+                synopsis: "阁楼传出奇怪的脚步声。",
+                durationSeconds: 1440,
+                airDate: nil,
+                availability: .available
+            )
+        ]
+
+        var cursor = CatalogSeriesCursor(rootID: 990101)
+        cursor.accept(990101, safe: true, isFilm: false, relations: try JSONDecoder().decode(
+            [CatalogRelation].self,
+            from: Data(#"[{"id":990102,"type":2,"name":"S2","relation":"续集"}]"#.utf8)
+        ))
+        cursor.accept(990102, safe: true, isFilm: false, relations: [])
+        model.subjectSeries[s1.id] = cursor
+        model.subjectSeries[s2.id] = cursor
+        model.relatedSources[s2.id] = model.catalogReadIdentity
+
+        XCTAssertEqual(
+            SubjectSeriesPresentation(
+                subject: s2,
+                seasonSeries: model.seasonSeries(for: s2.id),
+                allSeries: model.series(for: s2.id)
+            ).menuTitle,
+            "第 2 季"
+        )
+
+        // Render inside a bare NavigationStack (no parent TabView .tint) to verify
+        // season menu ("第 2 季 v") and episode actions never fall back to system blue.
+        try await attachSnapshot(
+            of: NavigationStack {
+                IOSSubjectDetailView(model: model, subjectID: s2.id)
+            },
+            name: "tint-detail-season-menu-outside-tabview",
+            scheme: .dark,
+            size: CGSize(width: 402, height: 1080)
+        )
+
+        // Render TagBrowseView inside a bare NavigationStack in both light & dark modes
+        // to verify the "形式 v" Menu capsule matches neutral primary styling.
+        let tag = model.library.subjects.first?.genres.first ?? "奇幻"
+        try await attachSnapshot(
+            of: NavigationStack {
+                IOSTagBrowseView(model: model, tag: tag)
+            },
+            name: "tint-tag-browse-outside-tabview-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: NavigationStack {
+                IOSTagBrowseView(model: model, tag: tag)
+            },
+            name: "tint-tag-browse-outside-tabview-dark",
+            scheme: .dark
+        )
+
+        // Verify Settings Form keeps iOS default system blue tint.
+        try await attachSnapshot(
+            of: NavigationStack {
+                SharedSettingsView(model: model)
+            },
+            name: "tint-settings-system-blue-light",
+            scheme: .light
+        )
+    }
+
+    func testAIMotionMathAndAnimatedStreamingSnapshots() async throws {
+        // 1. Verify gesture dismiss math and stagger bounds
+        XCTAssertEqual(IOSAIMotion.dismissProgress(for: -20), 0)
+        XCTAssertEqual(IOSAIMotion.dismissProgress(for: 0), 0)
+        XCTAssertEqual(IOSAIMotion.dismissProgress(for: 110, threshold: 220), 0.5, accuracy: 0.001)
+        XCTAssertEqual(IOSAIMotion.dismissProgress(for: 400, threshold: 220), 1.0, accuracy: 0.001)
+
+        XCTAssertFalse(IOSAIMotion.shouldDismiss(translationY: 40, predictedEndY: 80))
+        XCTAssertTrue(IOSAIMotion.shouldDismiss(translationY: 96, predictedEndY: 100))
+        XCTAssertTrue(IOSAIMotion.shouldDismiss(translationY: 30, predictedEndY: 170))
+
+        XCTAssertEqual(IOSAIMotion.staggerDelay(index: 0), 0)
+        XCTAssertEqual(IOSAIMotion.staggerDelay(index: 2, step: 0.04, maxDelay: 0.2), 0.08, accuracy: 0.0001)
+        XCTAssertEqual(IOSAIMotion.staggerDelay(index: 20, step: 0.04, maxDelay: 0.2), 0.2, accuracy: 0.0001)
+
+        // 2. Snapshot live tool-streaming + avatar aura ring + tea-party partner avatar (light, dark, reduceMotion)
+        let suite = "doki.ios.ai.motion.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let model = AppModel(defaults: defaults, environment: .testing(credentials: InMemoryCredentialStore()))
+        _ = model.ai.saveAPIKey("sk-motion-preview", for: model.ai.activeProfile)
+
+        let avatarData = Self.makeSnapshotAvatarData()
+        let p1 = AIPersona(
+            id: "persona-motion-1",
+            name: "芙莉莲",
+            customAvatarData: avatarData,
+            workTitle: "葬送的芙莉莲"
+        )
+        let p2 = AIPersona(
+            id: "persona-motion-2",
+            name: "菲伦",
+            customAvatarData: avatarData,
+            workTitle: "葬送的芙莉莲"
+        )
+        model.ai.upsertPersona(p1, activate: true)
+        model.ai.upsertPersona(p2, activate: false)
+        model.ai.teaPartySecondPersonaID = p2.id
+
+        let conv = AIConversationRecord(title: "茶话会实时检索中", personaID: p1.id)
+        model.ai.conversations = [conv]
+        model.ai.activeConversationID = conv.id
+        model.ai.isStreaming = true
+        model.ai.activeToolStatus = "正在检索 Bangumi 本季高分新番…"
+        model.ai.messages = [
+            AIMessageRecord(
+                conversationID: conv.id,
+                role: .user,
+                content: "帮我看看今晚有哪些在追的番更新，顺便聊聊亮点！",
+                personaID: p1.id
+            ),
+            AIMessageRecord(
+                conversationID: conv.id,
+                role: .assistant,
+                content: "",
+                modelID: "deepseek-flash",
+                providerKind: .deepseek,
+                personaID: p1.id,
+                state: .streaming
+            )
+        ]
+
+        try await attachSnapshot(
+            of: ZStack {
+                AIChatSnapshotBackdrop()
+                IOSAIChatView(model: model, onClose: {}, onOpenSettings: {})
+            },
+            name: "ai-motion-streaming-tea-party-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: ZStack {
+                AIChatSnapshotBackdrop()
+                IOSAIChatView(model: model, onClose: {}, onOpenSettings: {})
+            },
+            name: "ai-motion-streaming-tea-party-dark",
+            scheme: .dark
+        )
+        try await attachSnapshot(
+            of: ZStack {
+                AIChatSnapshotBackdrop()
+                IOSAIChatView(model: model, onClose: {}, onOpenSettings: {})
+                    .environment(\.dokiVisualEffectsLevel, .minimal)
+            },
+            name: "ai-motion-reduce-motion-dark",
+            scheme: .dark
+        )
+    }
+
+    /// Synthetic avatar image to verify the circular crop + custom upload preference in snapshots.
+    private static func makeSnapshotAvatarData() -> Data {
+        let size = CGSize(width: 180, height: 180)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let image = renderer.image { context in
+            UIColor(red: 0.98, green: 0.72, blue: 0.80, alpha: 1).setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            UIColor.white.withAlphaComponent(0.92).setFill()
+            context.cgContext.fillEllipse(in: CGRect(x: 54, y: 34, width: 72, height: 72))
+            UIColor(red: 0.30, green: 0.39, blue: 0.58, alpha: 1).setFill()
+            context.cgContext.fillEllipse(in: CGRect(x: 42, y: 102, width: 96, height: 84))
+        }
+        return image.pngData() ?? Data()
+    }
+
+    private func attachSnapshot<V: View>(
+        of view: V,
+        name: String,
+        scheme: ColorScheme,
+        size: CGSize = CGSize(width: 402, height: 874)
+    ) async throws {
+        let windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let host = UIHostingController(rootView: view.environment(\.colorScheme, scheme))
+        let window = windowScene.map(UIWindow.init(windowScene:)) ?? UIWindow(frame: CGRect(origin: .zero, size: size))
+        window.frame = CGRect(origin: .zero, size: size)
+        window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        host.view.frame = CGRect(origin: .zero, size: size)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(300))
+
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let image = renderer.image { _ in
+            window.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: true)
+        }
+        let data = try XCTUnwrap(image.pngData())
+        XCTAssertGreaterThan(data.count, 10_000, "Snapshot \(name) appears blank")
+        let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
+
+
+private struct AIChatSnapshotBackdrop: View {
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [
+                    Color(red: 1.0, green: 0.78, blue: 0.45),
+                    Color(red: 0.98, green: 0.45, blue: 0.55),
+                    Color(red: 0.34, green: 0.42, blue: 0.92)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            VStack(alignment: .leading, spacing: 14) {
+                RoundedRectangle(cornerRadius: 28)
+                    .fill(.white.opacity(0.55))
+                    .frame(height: 190)
+                HStack(spacing: 12) {
+                    RoundedRectangle(cornerRadius: 18)
+                        .fill(.white.opacity(0.42))
+                        .frame(width: 110, height: 150)
+                    VStack(alignment: .leading, spacing: 8) {
+                        RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.45)).frame(width: 190, height: 18)
+                        RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.35)).frame(width: 150, height: 14)
+                        RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.35)).frame(width: 170, height: 14)
+                    }
+                }
+                Spacer()
+            }
+            .padding(20)
+            .padding(.top, 44)
+        }
+        .ignoresSafeArea()
+    }
+}

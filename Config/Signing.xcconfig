@@ -1,0 +1,5 @@
+// Shared signing configuration for open-source and local builds.
+// Leave DOKI_DEVELOPMENT_TEAM empty in git so contributors can build for Simulator
+// and ad-hoc macOS without signing errors. For physical device / Release builds,
+// copy Config/Signing.local.example.xcconfig to .local/Signing.xcconfig (gitignored).
+#include? "../.local/Signing.xcconfig"

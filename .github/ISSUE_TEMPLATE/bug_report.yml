@@ -1,0 +1,57 @@
+name: Bug 反馈 / Bug Report
+description: 反馈在 Apple TV、iPhone 或 Mac 上遇到的异常、闪退或界面问题
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请留意：
+        - **请勿在 Issue 中粘贴个人 Token、API Key、Cookie 或密码**。
+        - **请勿讨论或索要具体第三方盗版片源站点**；片源规则格式问题请参阅 `Sources/OnlineRules/README.md`。
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 受影响的平台 / Platform
+      options:
+        - iPhone (iOS)
+        - Apple Silicon Mac (macOS)
+        - Apple TV (tvOS)
+        - 共享核心 / 多端通用
+        - SyncServer / Cloudflare Relay / 脚本
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 系统版本与设备 / OS & Device
+      placeholder: 例如：iPhone 17 / iOS 26.2，或 MacBook Air M2 / macOS 26.2，Xcode 27.3
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤 / Description & Steps to Reproduce
+      placeholder: |
+        1. 打开 ...
+        2. 点击 ...
+        3. 观察到 ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期行为 / Expected Behavior
+      placeholder: 原本期望发生什么？
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: 截图或脱敏日志（可选） / Screenshots or Sanitized Logs
+      description: 上传截图前请确保已遮挡个人账号名、Token 或私有域名。
+  - type: checkboxes
+    id: terms
+    attributes:
+      label: 提交前确认 / Checklist
+      options:
+        - label: 我已确认内容中不包含任何 API Key、Token、Cookie 或第三方盗版站点链接
+          required: true

@@ -1,0 +1,613 @@
+import SwiftUI
+import DokiCore
+import DokiUI
+import DokiAppCore
+
+enum MacDiscoverPalette {
+    static let horizontalInset: CGFloat = MacDesignTokens.horizontalInset
+
+    static func canvasBackground(for scheme: ColorScheme, pureBlackDark: Bool) -> Color {
+        MacDesignTokens.canvas(for: scheme, pureBlack: pureBlackDark)
+    }
+
+    static func cardShadowColor(for scheme: ColorScheme, hovering: Bool) -> Color {
+        MacDesignTokens.cardShadow(for: scheme, hovering: hovering)
+    }
+
+    static func cardStroke(for scheme: ColorScheme, hovering: Bool) -> Color {
+        MacDesignTokens.hairline(for: scheme, hovering: hovering)
+    }
+}
+
+struct MacShelfHeader<Trailing: View>: View {
+    let title: String
+    var badge: String? = nil
+    var titleAccessibilityID: String? = nil
+    @ViewBuilder var trailing: () -> Trailing
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(title)
+                .font(.system(size: 20, weight: .bold))
+                .tracking(-0.2)
+                .foregroundStyle(.primary)
+                .modifier(OptionalAccessibilityID(id: titleAccessibilityID))
+
+            if let badge, !badge.isEmpty {
+                Text(badge)
+                    .font(.caption2.weight(.bold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        MacDesignTokens.surface2(for: scheme, reduceTransparency: reduceTransparency),
+                        in: Capsule()
+                    )
+                    .overlay {
+                        Capsule().strokeBorder(MacDesignTokens.hairline(for: scheme), lineWidth: 0.5)
+                    }
+            }
+
+            Spacer(minLength: 12)
+
+            trailing()
+        }
+        .padding(.horizontal, MacDiscoverPalette.horizontalInset)
+    }
+}
+
+extension MacShelfHeader where Trailing == EmptyView {
+    init(title: String, badge: String? = nil, titleAccessibilityID: String? = nil) {
+        self.init(title: title, badge: badge, titleAccessibilityID: titleAccessibilityID) {
+            EmptyView()
+        }
+    }
+}
+
+private struct OptionalAccessibilityID: ViewModifier {
+    let id: String?
+    func body(content: Content) -> some View {
+        if let id {
+            content.accessibilityIdentifier(id)
+        } else {
+            content
+        }
+    }
+}
+
+struct MacHorizontalRail<Content: View>: View {
+    var horizontalMargin: CGFloat = MacDiscoverPalette.horizontalInset
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            content()
+        }
+        .contentMargins(.horizontal, horizontalMargin, for: .scrollContent)
+    }
+}
+
+struct MacShelfTrailingLabel: View {
+    let title: String
+    @Environment(\.dokiReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Text(title)
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.bold))
+                .offset(x: hovering && !reduceMotion ? 3 : 0)
+        }
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(hovering ? Color.primary : .secondary)
+        .animation(reduceMotion ? nil : MacMotion.micro, value: hovering)
+        .onHover { hovering = $0 }
+    }
+}
+
+/// Continue-watching card for macOS Discover: preserves the 16:9 episode still
+/// contract with desktop hover elevation and centered frosted play affordance.
+struct MacContinueStillCard: View {
+    @Bindable var model: AppModel
+    let item: ContinueWatchingItem
+    var width: CGFloat = 268
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dokiPureBlackDark) private var pureBlack
+    @Environment(\.dokiReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    private var artHeight: CGFloat { (width * 9 / 16).rounded() }
+
+    private var stillURL: URL? {
+        model.episodeStillURL(
+            subjectID: item.subject.id,
+            episodeID: item.episode.bgmEpisodeId
+        )
+    }
+
+    private var showsProgress: Bool {
+        !item.isNextEpisode && item.durationSeconds.isFinite && item.durationSeconds > 0
+    }
+
+    @ViewBuilder
+    private var artwork: some View {
+        if let stillURL {
+            DokiArtworkView(
+                assetName: nil,
+                title: item.episodeLine,
+                accentHex: item.subject.accentHex,
+                remoteURL: stillURL,
+                retainWhileLoading: true,
+                pixelLimit: DirectTMDBClient.episodeStillPixelLimit,
+                animateTransition: true
+            )
+        } else {
+            ZStack {
+                LinearGradient(
+                    colors: [
+                        DokiTheme.accent(hex: item.subject.accentHex).opacity(0.58),
+                        Color(dokiHex: "12141B")
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                HStack {
+                    Spacer()
+                    Text(String(format: "%02.0f", item.episode.sort))
+                        .font(.system(size: 46, weight: .black, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.18))
+                }
+                .padding(.trailing, 14)
+            }
+        }
+    }
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                ZStack(alignment: .bottom) {
+                    artwork
+                        .scaleEffect(hovering && !reduceMotion ? 1.035 : 1.0)
+                        .frame(width: width, height: artHeight)
+
+                    if hovering {
+                        Color.black.opacity(0.24)
+                            .frame(width: width, height: artHeight)
+                            .allowsHitTesting(false)
+                            .transition(.opacity)
+
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(.black)
+                            .frame(width: 44, height: 44)
+                            .background(Color.white.opacity(0.94), in: Circle())
+                            .shadow(color: .black.opacity(0.28), radius: 8, y: 2)
+                            .frame(width: width, height: artHeight)
+                            .allowsHitTesting(false)
+                            .transition(.opacity.combined(with: .scale(scale: 0.84)))
+                    }
+
+                    if showsProgress {
+                        DokiEdgeProgressBar(
+                            fraction: item.fraction,
+                            tint: DokiTheme.accent,
+                            height: 3
+                        )
+                    }
+                }
+                .frame(width: width, height: artHeight)
+                .clipShape(RoundedRectangle(cornerRadius: MacDesignTokens.stillRadius, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: MacDesignTokens.stillRadius, style: .continuous)
+                        .strokeBorder(
+                            MacDiscoverPalette.cardStroke(for: scheme, hovering: hovering),
+                            lineWidth: hovering ? 1.2 : 0.75
+                        )
+                }
+                .scaleEffect(hovering && !reduceMotion ? 1.018 : 1.0)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.subject.title)
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(item.episodeLine)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if let remaining = item.remainingText {
+                            Text(remaining)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .fixedSize()
+                        }
+                    }
+                }
+                .frame(width: width, alignment: .leading)
+            }
+        }
+        .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.98))
+        .macDebouncedHover(isHovering: $hovering)
+        .accessibilityIdentifier("continue-\(item.id)")
+        .accessibilityLabel(Text("继续观看 \(item.subject.title)，\(item.episodeLine)"))
+        .accessibilityValue(Text(item.accessibilityProgressValue))
+        .contextMenu {
+            Button(item.playTitle, action: action)
+            Button("从继续观看隐藏") { model.hideFromContinueWatching(item) }
+        }
+    }
+}
+
+struct MacPosterCard: View {
+    let subject: Subject
+    var width: CGFloat = 152
+    var height: CGFloat = 228
+    var model: AppModel?
+    var subtitle: String? = nil
+    var isFollowed: Bool = false
+    var airingStatus: (text: String, isAired: Bool)? = nil
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dokiPureBlackDark) private var pureBlack
+    @Environment(\.dokiReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    private var computedSubtitle: String? {
+        if let subtitle, !subtitle.isEmpty { return subtitle }
+        var parts: [String] = []
+        if subject.year > 0 { parts.append(String(subject.year)) }
+        if let firstGenre = subject.genres.first, !firstGenre.isEmpty {
+            parts.append(firstGenre)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        let cardContent = VStack(alignment: .leading, spacing: 7) {
+            ZStack(alignment: .topTrailing) {
+                DokiArtworkView(
+                    assetName: subject.posterAsset,
+                    title: subject.title,
+                    accentHex: subject.accentHex,
+                    remoteURL: subject.preferredCardPosterURL,
+                    retainWhileLoading: true,
+                    pixelLimit: MacDesignTokens.cardPosterPixelLimit,
+                    animateTransition: true
+                )
+                .scaleEffect(hovering && !reduceMotion ? 1.028 : 1.0)
+                .frame(width: width, height: height)
+
+                HStack(alignment: .top) {
+                    if isFollowed {
+                        Circle()
+                            .fill(DokiTheme.accent)
+                            .frame(width: 8, height: 8)
+                            .overlay {
+                                Circle()
+                                    .strokeBorder(.white.opacity(0.9), lineWidth: 1.25)
+                            }
+                            .padding(8)
+                            .accessibilityLabel("在追")
+                    }
+                    Spacer(minLength: 0)
+                    if let rating = subject.rating, rating > 0 {
+                        HStack(spacing: 3) {
+                            Image(systemName: "star.fill")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(MacDesignTokens.rating(for: .dark))
+                            Text(String(format: "%.1f", rating))
+                                .font(.caption2.weight(.bold).monospacedDigit())
+                                .foregroundStyle(.white)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(.black.opacity(0.68), in: Capsule())
+                        .padding(7)
+                    }
+                }
+
+                if hovering {
+                    LinearGradient(
+                        colors: [.clear, .black.opacity(0.60)],
+                        startPoint: .center,
+                        endPoint: .bottom
+                    )
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                }
+            }
+            .frame(width: width, height: height)
+            .clipShape(RoundedRectangle(cornerRadius: MacDesignTokens.posterRadius, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: MacDesignTokens.posterRadius, style: .continuous)
+                    .strokeBorder(
+                        MacDiscoverPalette.cardStroke(for: scheme, hovering: hovering),
+                        lineWidth: hovering ? 1.25 : 0.75
+                    )
+            }
+            .scaleEffect(hovering && !reduceMotion ? 1.025 : 1.0)
+
+            VStack(alignment: .leading, spacing: 3) {
+                if let airingStatus {
+                    let statusColor: Color = airingStatus.isAired
+                        ? Color(red: 0.16, green: 0.66, blue: 0.36)
+                        : (airingStatus.text.hasPrefix("稍后") ? Color(red: 0.88, green: 0.50, blue: 0.10) : .secondary)
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(statusColor)
+                            .frame(width: 6, height: 6)
+                        Text(airingStatus.text)
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(statusColor)
+                            .lineLimit(1)
+                    }
+                }
+                Text(subject.title)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                if let meta = computedSubtitle {
+                    Text(meta)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(width: width, alignment: .leading)
+        }
+
+        return ZStack(alignment: .topTrailing) {
+            if let model {
+                Button {
+                    model.pushMacSubject(subject.id)
+                } label: {
+                    cardContent
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.976))
+            } else {
+                NavigationLink(value: AppRoute.subject(subject.id)) {
+                    cardContent
+                }
+                .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.976))
+            }
+
+            if hovering, let model {
+                HStack(spacing: 7) {
+                    let currentlyFollowed = model.hasCollection(for: subject)
+                    Button {
+                        if reduceMotion {
+                            model.setFollowState(subject, state: currentlyFollowed ? .planned : .watching)
+                        } else {
+                            withAnimation(MacMotion.micro) {
+                                model.setFollowState(subject, state: currentlyFollowed ? .planned : .watching)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: currentlyFollowed ? "checkmark" : "plus")
+                            .font(.system(size: 11, weight: .bold))
+                            .contentTransition(.symbolEffect(.replace))
+                            .foregroundStyle(.white)
+                            .frame(width: 30, height: 30)
+                            .background(Color.black.opacity(0.62), in: Circle())
+                            .overlay {
+                                Circle().strokeBorder(.white.opacity(0.32), lineWidth: 0.75)
+                            }
+                    }
+                    .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.90))
+                    .help(currentlyFollowed ? "已加入追番" : "加入在看")
+
+                    let playIntent = model.externalPlayIntent(for: subject)
+                    if playIntent.isPlayable {
+                        Button {
+                            model.playSubjectExternally(subject)
+                        } label: {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(.black)
+                                .frame(width: 34, height: 34)
+                                .background(Color.white.opacity(0.96), in: Circle())
+                                .shadow(color: .black.opacity(0.32), radius: 6, y: 2)
+                        }
+                        .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.90))
+                        .help(playIntent.helpText)
+                    }
+                }
+                .padding(9)
+                .frame(width: width, height: height, alignment: .bottomTrailing)
+                .transition(.opacity.combined(with: .scale(scale: 0.86)))
+            }
+        }
+        .macDebouncedHover(animation: MacDesignTokens.hoverSpring, isHovering: $hovering)
+        .onChange(of: hovering) { _, isHovering in
+            if isHovering { model?.preheatHoverChapters(subjectID: subject.id) }
+            else { model?.cancelHoverChapterPreheat(subjectID: subject.id) }
+        }
+        .contextMenu {
+            macSubjectContextMenu(subject: subject, model: model)
+        }
+        .accessibilityIdentifier("poster-\(subject.id)")
+    }
+}
+
+/// Netflix-inspired horizontal TOP 10 card with oversized stylized rank digit
+/// stroked and filled with the active anime theme color, tucked behind the poster edge.
+struct MacTopTenCard<NumberFill: View>: View {
+    let rank: Int
+    let subject: Subject
+    let model: AppModel
+    var posterWidth: CGFloat = 144
+    var posterHeight: CGFloat = 216
+    @ViewBuilder var numberFill: () -> NumberFill
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dokiPureBlackDark) private var pureBlack
+    @Environment(\.dokiReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    private var glyphGeometry: DokiTightGlyph.Geometry {
+        DokiTightGlyph.geometry(
+            for: "\(rank)",
+            fontSize: 114,
+            tracking: rank >= 10 ? -8 : 0
+        )
+    }
+
+    private var numeralOverlap: CGFloat {
+        rank >= 10 ? 6 : 10
+    }
+
+    private var rankBadge: some View {
+        let glyph = glyphGeometry
+        let isTopThree = rank <= 3
+        let strokeColor: Color = if scheme == .dark {
+            isTopThree ? MacDesignTokens.accent(for: .dark).opacity(0.90) : .white.opacity(0.72)
+        } else {
+            isTopThree ? MacDesignTokens.accent(for: .light).opacity(0.88) : Color.black.opacity(0.48)
+        }
+        let fillColor = MacDesignTokens.canvas(for: scheme, pureBlack: pureBlack)
+        let shape = DokiTightNumeralShape(geometry: glyph)
+        return ZStack {
+            shape
+                .stroke(strokeColor, style: StrokeStyle(lineWidth: 3.2, lineJoin: .round))
+            shape
+                .fill(fillColor)
+        }
+        .frame(width: glyph.size.width, height: glyph.size.height)
+        .offset(y: hovering && !reduceMotion ? -3 : 0)
+        .accessibilityHidden(true)
+    }
+
+    var body: some View {
+        let glyph = glyphGeometry
+        let posterLeading = max(0, glyph.size.width - numeralOverlap)
+
+        VStack(alignment: .leading, spacing: 6) {
+            ZStack(alignment: .bottomLeading) {
+                rankBadge
+                    .zIndex(0)
+
+                ZStack(alignment: .topTrailing) {
+                    Button {
+                        model.pushMacSubject(subject.id)
+                    } label: {
+                        ZStack(alignment: .topTrailing) {
+                            DokiArtworkView(
+                                assetName: subject.posterAsset,
+                                title: subject.title,
+                                accentHex: subject.accentHex,
+                                remoteURL: subject.preferredCardPosterURL,
+                                retainWhileLoading: true,
+                                pixelLimit: MacDesignTokens.cardPosterPixelLimit,
+                                animateTransition: true
+                            )
+                            .scaleEffect(hovering && !reduceMotion ? 1.03 : 1.0)
+                            .frame(width: posterWidth, height: posterHeight)
+
+                            if let rating = subject.rating, rating > 0 {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "star.fill")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(MacDesignTokens.rating(for: .dark))
+                                    Text(String(format: "%.1f", rating))
+                                        .font(.caption2.weight(.bold).monospacedDigit())
+                                        .foregroundStyle(.white)
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(.black.opacity(0.68), in: Capsule())
+                                .padding(7)
+                            }
+                        }
+                        .frame(width: posterWidth, height: posterHeight)
+                        .clipShape(RoundedRectangle(cornerRadius: MacDesignTokens.posterRadius, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: MacDesignTokens.posterRadius, style: .continuous)
+                                .strokeBorder(
+                                    MacDiscoverPalette.cardStroke(for: scheme, hovering: hovering),
+                                    lineWidth: hovering ? 1.25 : 0.75
+                                )
+                        }
+                        .scaleEffect(hovering && !reduceMotion ? 1.025 : 1.0)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.976))
+
+                    if hovering {
+                        let playIntent = model.externalPlayIntent(for: subject)
+                        if playIntent.isPlayable {
+                            Button {
+                                model.playSubjectExternally(subject)
+                            } label: {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(.black)
+                                    .frame(width: 34, height: 34)
+                                    .background(Color.white.opacity(0.95), in: Circle())
+                                    .shadow(color: .black.opacity(0.32), radius: 6, y: 2)
+                            }
+                            .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.90))
+                            .help(playIntent.helpText)
+                            .padding(9)
+                            .frame(width: posterWidth, height: posterHeight, alignment: .bottomTrailing)
+                            .transition(.opacity.combined(with: .scale(scale: 0.86)))
+                        }
+                    }
+                }
+                .padding(.leading, posterLeading)
+                .zIndex(1)
+            }
+            .frame(width: posterLeading + posterWidth, height: posterHeight, alignment: .bottomLeading)
+
+            Text(subject.title)
+                .font(.callout.weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .frame(width: posterWidth, alignment: .leading)
+                .padding(.leading, posterLeading)
+        }
+        .macDebouncedHover(isHovering: $hovering)
+        .onChange(of: hovering) { _, isHovering in
+            if isHovering { model.preheatHoverChapters(subjectID: subject.id) }
+            else { model.cancelHoverChapterPreheat(subjectID: subject.id) }
+        }
+        .contextMenu {
+            macSubjectContextMenu(subject: subject, model: model)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text("热播第 \(rank) 名，\(subject.title)"))
+        .accessibilityIdentifier("top10-\(rank)-\(subject.id)")
+    }
+}
+
+@MainActor
+@ViewBuilder
+func macSubjectContextMenu(subject: Subject, model: AppModel?) -> some View {
+    if let model {
+        let playIntent = model.externalPlayIntent(for: subject)
+        Menu("追番状态") {
+            FollowStatusChoices(model: model, subject: subject, accessibilityIDPrefix: "context-follow-state")
+        }
+        if playIntent.isPlayable {
+            Button {
+                model.playSubjectExternally(subject)
+            } label: {
+                Label(playIntent.buttonTitle, systemImage: "play.fill")
+            }
+        }
+        Button {
+            model.openSubjectFromAnyTab(subject.id)
+        } label: {
+            Label("查看详情", systemImage: "info.circle")
+        }
+    }
+}

@@ -1,0 +1,119 @@
+import Foundation
+import Testing
+@testable import DokiPlayback
+
+@Suite("Audio DSP, Sleep Timer, External Subtitles, Silent Stall & Preferences")
+struct AudioAndPlaybackFeaturesTests {
+    @Test("AudioEnhancementConfiguration computes requiresAudioTap and clamps range")
+    func audioConfigurationClamping() {
+        let def = AudioEnhancementConfiguration()
+        #expect(def.isDefault)
+        #expect(!def.requiresAudioTap)
+
+        let boosted = AudioEnhancementConfiguration(mode: .standard, gain: 2.5, syncOffsetMs: 900)
+        #expect(boosted.gain == 2.0)
+        #expect(boosted.syncOffsetMs == 500)
+        #expect(boosted.requiresAudioTap)
+
+        let negSync = AudioEnhancementConfiguration(mode: .standard, gain: 1.0, syncOffsetMs: -250)
+        #expect(!negSync.requiresAudioTap)
+        #expect(negSync.syncOffsetMs == -250)
+    }
+
+    @Test("AudioDSPProcessor vocalClarity boosts 2.4kHz speech, nightMode limits peaks, positive delay shifts impulse")
+    func audioDSPBehavior() {
+        // 1. Positive sync delay ring buffer test (+10ms @ 48kHz = 480 samples)
+        let delayProc = AudioDSPProcessor(configuration: AudioEnhancementConfiguration(mode: .standard, gain: 1.0, syncOffsetMs: 10))
+        delayProc.prepare(sampleRate: 48_000, channels: 1)
+        var impulse = [Float](repeating: 0, count: 1024)
+        impulse[0] = 0.8
+        impulse.withUnsafeMutableBufferPointer { buf in
+            delayProc.processChannel(0, samples: buf.baseAddress!, frameCount: buf.count)
+        }
+        #expect(abs(impulse[0]) < 0.001)
+        #expect(abs(impulse[480] - 0.8) < 0.001)
+
+        // 2. Vocal clarity EQ boosts 2.4kHz relative to 1.0
+        let vocalProc = AudioDSPProcessor(configuration: AudioEnhancementConfiguration(mode: .vocalClarity, gain: 1.0))
+        vocalProc.prepare(sampleRate: 48_000, channels: 1)
+        var sine = (0..<2048).map { i -> Float in
+            0.25 * sinf(2.0 * .pi * 2400.0 * Float(i) / 48_000.0)
+        }
+        let inRMS = sqrt(sine.suffix(1024).reduce(Float(0)) { $0 + $1 * $1 } / 1024.0)
+        sine.withUnsafeMutableBufferPointer { buf in
+            vocalProc.processChannel(0, samples: buf.baseAddress!, frameCount: buf.count)
+        }
+        let outRMS = sqrt(sine.suffix(1024).reduce(Float(0)) { $0 + $1 * $1 } / 1024.0)
+        #expect(outRMS > inRMS)
+
+        // 3. Night mode DRC + soft limiter keeps peaks safely under 0.99 while lifting quiet signal
+        let nightProc = AudioDSPProcessor(configuration: AudioEnhancementConfiguration(mode: .nightMode, gain: 1.8))
+        nightProc.prepare(sampleRate: 48_000, channels: 1)
+        var burst = [Float](repeating: 0.95, count: 1024)
+        burst.withUnsafeMutableBufferPointer { buf in
+            nightProc.processChannel(0, samples: buf.baseAddress!, frameCount: buf.count)
+        }
+        #expect((burst.max() ?? 10) <= 0.99)
+    }
+
+    @Test("SleepTimerFadeCalculator computes smooth quadratic fade in last 25 seconds")
+    func sleepTimerFade() {
+        #expect(SleepTimerFadeCalculator.volumeMultiplier(remainingSeconds: 40) == 1.0)
+        #expect(SleepTimerFadeCalculator.volumeMultiplier(remainingSeconds: 25) == 1.0)
+        let mid = SleepTimerFadeCalculator.volumeMultiplier(remainingSeconds: 12.5)
+        #expect(mid > 0.24 && mid < 0.26)
+        #expect(SleepTimerFadeCalculator.volumeMultiplier(remainingSeconds: 0) == 0.0)
+        #expect(SleepTimerFadeCalculator.formatRemaining(125) == "2:05")
+    }
+
+    @Test("ExternalSubtitleParser handles SRT and WebVTT with tags, BOM, and time offset search")
+    func externalSubtitleParsing() throws {
+        let srt = "\u{FEFF}1\r\n00:00:01,500 --> 00:00:04,000\r\n<i>第一行字幕</i>\r\n{\\an8}第二行\r\n\r\n2\r\n00:01:02,000 --> 00:01:05,250\r\n第62秒台词\r\n"
+        let track = try #require(ExternalSubtitleParser.parse(string: srt, fileName: "ep01.srt"))
+        #expect(track.cues.count == 2)
+        #expect(track.activeText(at: 2.0) == "第一行字幕\n第二行")
+        #expect(track.activeText(at: 5.0) == nil)
+        #expect(track.activeText(at: 64.0, offsetSeconds: 1.5) == "第62秒台词")
+
+        let vtt = "WEBVTT\n\n00:10.500 --> 00:14.000 align:start\nWebVTT 台词\n"
+        let vttTrack = try #require(ExternalSubtitleParser.parse(string: vtt, fileName: "ep01.vtt"))
+        #expect(vttTrack.cues.count == 1)
+        #expect(vttTrack.activeText(at: 11.0) == "WebVTT 台词")
+    }
+
+    @Test("SilentStallRescueTracker recovers once then offers backup source switch")
+    func silentStallTracker() {
+        var tracker = SilentStallRescueTracker(stallThresholdSeconds: 6.0)
+        // Normal playback progressing
+        #expect(tracker.recordProgress(mediaTime: 10.0, deltaWallSeconds: 1.0, isPlaying: true, isUserScrubbing: false, hasPresentedVideo: true) == .none)
+        #expect(tracker.recordProgress(mediaTime: 11.0, deltaWallSeconds: 1.0, isPlaying: true, isUserScrubbing: false, hasPresentedVideo: true) == .none)
+
+        // Frozen for 6.5s across two ticks -> attemptLightweightRecovery
+        #expect(tracker.recordProgress(mediaTime: 11.01, deltaWallSeconds: 3.5, isPlaying: true, isUserScrubbing: false, hasPresentedVideo: true) == .none)
+        #expect(tracker.recordProgress(mediaTime: 11.02, deltaWallSeconds: 3.0, isPlaying: true, isUserScrubbing: false, hasPresentedVideo: true) == .attemptLightweightRecovery)
+
+        // Still frozen another 6.5s -> offerBackupSourceSwitch
+        #expect(tracker.recordProgress(mediaTime: 11.02, deltaWallSeconds: 6.5, isPlaying: true, isUserScrubbing: false, hasPresentedVideo: true) == .offerBackupSourceSwitch)
+        // Does not repeat spam
+        #expect(tracker.recordProgress(mediaTime: 11.02, deltaWallSeconds: 10.0, isPlaying: true, isUserScrubbing: false, hasPresentedVideo: true) == .none)
+    }
+
+    @Test("PlaybackPreferences preserves legacy JSON defaults and round-trips new preferences")
+    func playbackPreferencesBackwardCompatibility() throws {
+        let legacyJSON = #"{"autoPlayNextEpisode":true,"skipIntroSeconds":90}"#.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(PlaybackPreferences.self, from: legacyJSON)
+        #expect(decoded.doubleTapSeekSeconds == 10)
+        #expect(decoded.matchDynamicRangeHDROnly == false)
+        #expect(decoded.showDanmakuEnergyCurve == true)
+
+        var updated = decoded
+        updated.doubleTapSeekSeconds = 15
+        updated.matchDynamicRangeHDROnly = true
+        updated.showDanmakuEnergyCurve = false
+        let reencoded = try JSONEncoder().encode(updated)
+        let roundTrip = try JSONDecoder().decode(PlaybackPreferences.self, from: reencoded)
+        #expect(roundTrip.doubleTapSeekSeconds == 15)
+        #expect(roundTrip.matchDynamicRangeHDROnly == true)
+        #expect(roundTrip.showDanmakuEnergyCurve == false)
+    }
+}

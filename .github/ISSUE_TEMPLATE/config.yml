@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 使用问答与社区交流 (GitHub Discussions)
+    url: https://github.com/Yaronluo/Doki/discussions
+    about: 配置疑问、使用心得、片源与自建服务交流请前往讨论区
+  - name: 贡献与 AI 协作开发指南 (CONTRIBUTING)
+    url: https://github.com/Yaronluo/Doki/blob/main/CONTRIBUTING.md
+    about: 环境搭建、TMDB/弹弹play 配置、可选服务端部署与 PR 规范
+  - name: 片源聚合订阅分仓 (doki-sources)
+    url: https://github.com/Yaronluo/doki-sources
+    about: 独立维护的公开聚合订阅链接与规则打包
+  - name: 安全漏洞私下上报 (Security Advisory)
+    url: https://github.com/Yaronluo/Doki/security/advisories/new
+    about: 发现安全或凭据边界问题请通过私密通道上报

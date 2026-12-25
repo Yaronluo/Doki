@@ -1,0 +1,55 @@
+# 当前状态（唯一实时事实摘要）
+
+> 最后更新：2026-12-25（`IOS-AI-MOTION-POLISH-001` 为 iOS 看板娘全链路实装克制灵动的 Apple 原生动画体系：新增 `IOSAIMotion` 弹簧预设与手势数学、`IOSAIPressableStyle` 轻按压、头像流式呼吸环与茶话会双头像切镜、呼吸三点+柔光扫字+多步工具垂直轮播与连续旋转披露栏；升级全屏背景全出血零白边进出与顶栏下拉跟手关、半屏上下文 Sheet 原生 `.large` 无缝展开零闪回、富卡片/系列路线/大图预览与历史/契约/模型二级 Sheet 原生 `.navigationTransition(.zoom)`、底栏发送↔停止原地符号形变与按压触感及播放器陪看快门截帧反馈，全量支持 `dokiReduceMotion` 降级且零流式抖动；iOS `AICompanionIOSTests` 7/7 + `AICompanionWalkthroughUITests` 3/3 与真实联网全出血零白边终图实看全绿）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md）。
+
+## 1. 三端与共享模块状态
+
+| 目标 / 模块 | 定位与核心实现 | 当前验证层级 | 已知缺口 / 未验项 |
+|---|---|---|---|
+| **Apple TV (`DokiTV`，tvOS 26.0+)** | 独立 tvOS App（1080p/4K）；原生焦点墙 `TVContentWall`、4K 客厅放映大厅放送页（无黑罩焦点剧照舞台、悬浮光学日期刻带、16:9 ON-AIR 横滑带与 Play 键直播）、AVKit 播放器（带值原生传输栏菜单 + Info 面板「章节 / 本集 / 选集」Tab + 纯文字左上角播放信息角标）、TopShelf、CoreText 精灵弹幕、圆角微晶格加载、影院厂牌殿堂与人物编年史 | `verified`（模拟器单元/UI 回归 + 真实联网/夹具深浅色终图实看） | 实体 Apple TV 4K 尚未用最新构建重装；完整集长播与全站 VoiceOver 待验 |
+| **iPhone (`DokiiOS`，iOS 26.0+)** | 独立 iPhone App（全系自适应，暂不含 iPad 多栏）；`TabView` + 触摸 B 方案深色液态玻璃播放器、ON-AIR 放映台放送页（动态溶色焦点舞台、左上角点击/长按展开的扇形上下滑动日期转盘、时段幕章光纤时间轴与一周排片星盘）、离线缓存+弹幕快照、无头 `WKWebView` 嗅探、Widget/灵动岛、深彩影院详情与厂牌柔焦品牌画幕/16:9 展卷、人物编年史 | `verified`（模拟器单元/UI 回归 + 真实联网与夹具浅/深色终图实看） | 实体 iPhone 未重装；M8 实体机实网/5G/灵动岛验收暂未开启 |
+| **Apple Silicon Mac (`DokiMac`，macOS 26.0+)** | 原生桌面客户端（`arm64`）；`NavigationSplitView`、广播导播台放送页（动态溶色 62/38 ON-AIR 监视器 + UP NEXT 队列、24h 悬停光轨、时段台/一周排片矩双视图与原生右侧 `.inspector` 快检抽屉）、`Settings`、`AVPlayerView` + 右侧 3-Tab 抽屉、悬浮小窗、菜单栏助手、本地视频挂弹幕、Spotlight、动态主题溶色厂牌页 | `verified`（本机 `DokiMacTests` 单元/离线快照 + `cua-driver` 后台真实联网实图 + `Personal` 增量 `-O` 安装包 `~/Applications/Doki.app`） | ad-hoc Debug 跑 `DokiMacUITests` 仍偶发 `SecurityAgent`（日常以 `cua-driver` 闭环） |
+| **共享包 (`Packages/`)** | `DokiCore`、`DokiAI`、`DokiPlayback`、`DokiDanmaku`、`DokiAppCore`、`DokiUI`、`DokiVideoEnhance`（7 个纯 Swift 包，含 `DokiAITests` 与 `DokiUITests`） | `verified`（主机 `swift test` 全量通过） | `AppModel.swift` 仍较庞大，后续可继续按域解耦子模型 |
+| **外部片源订阅与服务** | 主仓库与开源安装包零内置真实片源（见 [Sources/OnlineRules/README.md](../../Sources/OnlineRules/README.md)）；三端多聚合 HTTPS 订阅（兼容 Doki / Animeko `mediaSources` / MacCMS，自动跳过 BT/RSS）、`doki://subscribe` 预览确认、全构建档位可选默认订阅注入；Bangumi 两档纯 Swift 路线（云端加速/官方直连）+ TMDB-First + 弹弹play + `SyncServer` v4（含 `source_subscription`） | `DokiCore`/`DokiAppCore`/`SyncServer`/三端构建与视觉快照均通过；安装包零内置规则已核验 | 尚未配置线上外部聚合链接进行端到端实网订阅拉取与实播验收；全端已移除 Doki Connect、Go ECH 与发送弹幕 |
+
+## 2. 构建与平台基线（开源友好 + 无风扇限核）
+
+- **系统与设备基线（ADR-271）**：三端最低系统统一 **`26.0`**（原生 Liquid Glass / Apple 低延迟超分 API），基于最新正式版 **Xcode 27.3 / iOS 27.3 / tvOS 27.3 / macOS 27.3** SDK 构建验证；支持全系 iPhone（iOS 26.0+）、Apple Silicon Mac（macOS 26.0+）与 Apple TV（tvOS 26.0+），本机已同步升级至 **iOS 27.3 / tvOS 27.3** 模拟器运行时；`project.yml` 已剥离硬编码 Team ID 改为 `.local/Signing.xcconfig` 可选注入，lane 脚本自动匹配最新可用模拟器。
+- **Xcode / CLI 限核**：本机 Xcode 并发编译数已设为 `4`（`IDEBuildOperationMaxNumberOfConcurrentCompileTasks = 4`）；`tv-lane.sh` / `ios-lane.sh` / `mac-lane.sh` 共用 `scripts/lib/lane-common.sh`，默认 `-jobs ${DOKI_BUILD_JOBS:-4}`、`COMPILER_INDEX_STORE_ENABLE=NO` 且以 `nice -n 10` 降级编译优先级，避免无风扇 M2 过热卡顿（高配机型可覆盖 `DOKI_BUILD_JOBS`）。
+- **配置分层**：[`project.yml`](../../project.yml) 已关闭未使用的 `ENABLE_PREVIEWS` / `ENABLE_DEBUG_DYLIB` / `SWIFT_EMIT_LOC_STRINGS`；`Personal` 改用 `SWIFT_COMPILATION_MODE: singlefile` + `dwarf`（增量 `-O`）；仅 `Release` 保留 `wholemodule` + `dwarf-with-dsym`；新增只编 App 的 `DokiMacApp` scheme；全仓已移除 Go ECH 静态库编译与链接，回归纯 Swift 构建，`Embed built-in relay configuration` 位于 `postCompileScripts`。
+- **实网 Opt-in 管理**：三端均配有 `scripts/{tv,ios,mac}-opt-in-tests.txt` 并支持 `--skip-opt-in`，与代码中 `XCTSkipUnless` 保持同步校验。
+
+## 3. 近期关键变更（近 8 批）
+
+| 日期 | 任务 ID | 状态 | 一句话摘要 | 详情 |
+|---|---|---|---|---|
+| 2026-12-25 | `PRIVACY-SANITIZE-001` | `verified` | 开源发布前全仓 P0/P1 隐私脱敏（清理脚本硬编码 VPS IP/SSH 路径、`SyncServer`/`Server` 文档、代码与测试中的个人 UID/昵称/路径/内网 IP 及全部归档日志中的个人域名/UDID/端口）并加固 `check-docs.py` 全仓文档+源码隐私门禁；`DokiCore` 556/556、`DokiAppCore` 264/264、`DokiMacTests` 13/13、`SyncServer` 13/13、`scripts/tests` 102/102 与零残留复扫全绿 | [WORK_LOG](WORK_LOG.md) |
+| 2026-12-25 | `DOCS-README-OPENSOURCE-001` | `verified` | 面向 GitHub 开源发布全面升级 [README.md](../../README.md) 与 [README.en.md](../../README.en.md) 并补充根目录 [LICENSE](../../LICENSE)（MIT）：采集 23 张 100% 真实联网（Bangumi + TMDB + 弹弹play）脱敏三端高清截图替换全部演示夹具图（三端全覆盖详情/厂牌/放送/片库/AI 看板娘，Mac/TV/iPhone 均支持 GitHub 浅/深色 `<picture>` 切换）；`check-docs.py`、`sync-opt-in-tests.py --check` 与 `acceptance.py check` 全绿 | [WORK_LOG](WORK_LOG.md) |
+| 2026-12-25 | `IOS-AI-MOTION-POLISH-001` | `verified` | 为 iOS 看板娘全链路实装克制灵动的 Apple 原生动画：全屏背景全出血零白边进出与顶栏下拉跟手关、半屏上下文 Sheet 原生 `.large` 无缝展开零闪回、富卡片/大图/二级 Sheet 接入 `.navigationTransition(.zoom)`、流式头像呼吸环+茶话会双头像+工具轮播流光、底栏原地符号形变与按压触感及播放器陪看快门反馈，全量降级 `dokiReduceMotion`；iOS 7/7 + UITest 3/3 与真实联网零白边终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
+| 2026-12-25 | `IOS-AI-ORB-GEMINI-001` | `verified` | 对标 Gemini 右上角镜框质感将全站 5 个 iOS 页面（首页 / 放送 / 我的 / 番剧详情 / 厂牌）看板娘入口升级为独立 `44×44` 液态玻璃圆钮 `IOSAIToolbarButton`（`36pt` 头像 + `4pt` 细镜框环，或 `18.5pt` 樱紫流光星标），多按钮页经 `ToolbarSpacer(.fixed)` 独立成圆；iOS 28/28 与真实白底海报/五页双态终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
+| 2026-12-25 | `IOS-AI-BUTTON-UNIFY-001` | `verified` | 全站 5 个 iOS 页面（首页 / 放送 / 我的 / 番剧详情 / 厂牌）右上角看板娘入口统一收口为共享紧凑纯图标 `IOSAIToolbarGlyph`（有头像显示原色圆形 `IOSAIAvatar`，默认显示樱紫流光 `sparkles`），自然融入各页原生 iOS 26 液态玻璃工具栏；iOS 28/28 + 真实联网首页与五页双态终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
+| 2026-12-25 | `IOS-SWIPE-LIST-FIX-001` | `verified` | 修复全站 6 处 `.swipeActions` 删除按钮因继承 `.tint(Color.primary)` 在深色下变纯白空块的问题（显式 `.tint(.red)` + `trash` 图标），并消除历史对话、角色契约库、选择模型三处 `.insetGrouped` 列表激活行圆角胶囊嵌套在矩形 `listRowBackground` 内的双层套娃；iOS 7/7（含深/浅色真实左滑截图）、macOS 13/13 全绿 | [WORK_LOG](WORK_LOG.md) |
+| 2026-12-25 | `IOS-DISCOVER-CHROME-AI-001` | `verified` | 移除 iOS 首页滚动后自绘矩形毛玻璃 `floatingTopBar` 遮盖，改用原生透明导航栏 + iOS 26 顶部柔和滚动边缘；右上角 AI 入口重设计为原生工具栏 Liquid Glass「看板娘」胶囊（默认樱紫流光星标 / 契约角色圆形头像）；iOS 单元+快照 28/28、真实联网 UI 走查 1/1 与浅深色/白底海报/滚动终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
+| 2026-12-25 | `IOS-TINT-CONSISTENCY-001` | `verified` | 修复 iOS 从全屏/半屏 AI 聊天页、账号 Sheet 等非 `TabView` 栈推入番剧详情/标签/人物/厂牌/播放历史页时因丢失 `.tint(Color.primary)` 导致「第 N 季 ⌄」、单集 `···`、Bangumi 链接、标签「形式 ⌄」菜单变蓝的问题，同时保留设置页及 AI 内联设置页系统默认蓝；iOS 回归 7/7 + 跨栈终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
+| 2026-12-25 | `AI-SPOILER-SHIELD-REMOVE-001` | `verified` | 彻底移除看板娘防剧透（剧透盾）功能：删除 `AISpoilerShieldLevel` / `AISpoilerProgressHint` / `defaultSpoilerShieldLevel` / `spoilerHints` 与分集/短评遮蔽，兼容解码历史角色 JSON，全端清理设置/角色编辑/空态/横幅/播放器陪看文案与选项；主机 `DokiAI` 33/33、`DokiAppCore` 264/264、iOS 6/6 + 终图实看、macOS 13/13 全绿 | [WORK_LOG](WORK_LOG.md) |
+| 2026-12-25 | `IOS-AI-CHAT-UX-TIDY-001` | `verified` | 精修 iOS 看板娘聊天页菜单与交互：顶栏菜单收拢角色与模型为固定紧凑结构（>8 模型弹出新建可搜索磨砂 `IOSAIModelPickerSheet`，零拉长零截断）、左下 `+` 去重只管发图与快捷玩法、底栏右侧深度思考与发送/停止按钮并存不互斥、AI 气泡顶部思考与工具查询合并为单行可展开披露栏、半屏左上角统一为历史会话并微调居中回底圆钮间距与高光边；iOS 6/6 + 浅深色多模型/披露/底栏终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
+| 2026-12-25 | `IOS-AI-CHAT-STYLE-001` | `verified` | 重设计 iOS 看板娘聊天页并保留原有磨砂玻璃透底舞台（无底部 Tab 栏）：沿用 `IOSAIGlassStage` 与液态玻璃富卡片，新增顶/底通透渐进羽化穿透、悬浮居中大头像+下叠紧凑名字玻璃胶囊菜单、右侧樱花粉泡与左侧霜白微透气泡（短回复紧贴宽度、表格分层、单人模式去冗余小头像）、居中樱花粉回底圆钮（修 `visibleRect` 底部误显）与单行 Liquid Glass 胶囊输入框（左侧 `+` 收拢相册/思考/模型/设置菜单）；iOS `AICompanionIOSTests` 5/5 + `AICompanionWalkthroughUITests` 1/1 + 浅深色透底终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
+| 2026-12-25 | `AI-MARKDOWN-FORMAT-001` | `verified` | 升级看板娘 Markdown 渲染与手机端排版：新增纯 Swift 6 `AIMarkdownParser`（GFM 表格 + 流式半截防闪烁、H1–H6、分隔线、嵌套/任务列表、合并引用、代码块、中文标点安全加粗/行内代码/链接）、抽离共享 `IOSAIMarkdownView`（显式列宽霜面玻璃表格 + 一键复制代码块）同步接入全屏/半屏聊天与播放器陪看抽屉，并在 System Prompt 引导手机竖屏优先用分组列表；`DokiAI` 33/33、`DokiAppCore` 264/264、iOS `AICompanionIOSTests` 5/5 + 浅深色/陪看终图实看、macOS 编译全绿 | [WORK_LOG](WORK_LOG.md) |
+| 2026-12-25 | `AI-AGENT-AUDIT-FIX-001` | `verified` | 一次性修复看板娘 Agent 全栈 21 项审计缺陷（协议层 Responses 双发/非思考模型 400/Anthropic 签名/重定向安全/搜源负分与 SSRF、状态机结构化取消/茶话会去重/裁剪首条 user/>200KB 加载竞态/SQLite 事务回滚、工具层 `query` 优先级/剧透盾与隐私闭环/`mergeCatalog`/实体混淆与筛选、iOS 导航与上下文/滚动/播放器陪看生命周期与 4Hz 重绘/TMDB 融合分集翻译/记忆表单）；主机 918/918、真实 DeepSeek+Bangumi 6/6、iOS 8/8 + 实图/录屏实看、Mac 13/13 全绿 | [WORK_LOG](WORK_LOG.md) |
+| 2026-12-25 | `AI-CHAT-NAV-STREAM-CARD-FIX-001` | `verified` | 修复 iOS 看板娘卡片进详情返回闪现其他页面（独立 `NavigationStack` + 透明背景桥接保留玻璃透底）、流式输出上下滑动抽搐（`.onScrollPhaseChange` 拖拽立停追底 + 50ms delta 合批 + 90ms 节流 + `VStack` + 播放器抽屉同步）与番剧卡片比文字先出现（暂存卡片待正文完成/有效收尾再呈现并补回 `activeToolStatus`）；主机 287/287、iOS 4/4 + 2/2 + 10fps 返回抽帧实看、Mac 13/13 | [WORK_LOG](WORK_LOG.md) |
+| 2026-12-25 | `AI-COMPANION-NAV-LOGIC-FIX-001` | `verified` | 修复 iOS 看板娘卡片进入详情后返回不恢复原会话、`openSubjectFromAnyTab` 切 Tab 丢栈、播放历史本地栈冲突；统一 `dokiPushRoute`；修上下文横幅/隐私/清除/新建解绑、富卡片按来源分组与播放语义、AI 工具严格未看过滤与最高已看集红线、设置类路由直达；主机 285/285、iOS AI 8/8、Mac 13/13、真实 DeepSeek + Bangumi 6/6 | [WORK_LOG](WORK_LOG.md) |
+| 2026-12-24 | `AI-COMPANION-BUGFIX-001` | `verified` | 一次性修复看板娘全栈 28 项已核实缺陷（协议层 #9–#15、状态机/上下文/工具 #1–#8 & #18–#24、iOS 聊天/播放器 #16–#17、持久化/翻译/茶话会/微吐槽 #26–#28 与片源发现 #25），补齐协议与模型层回归测试（`DokiAI` 24/24、`DokiAppCore` 255/255、`AICompanionIOSTests` 4/4） | [WORK_LOG](WORK_LOG.md) |
+| 2026-12-24 | `AI-AGENT-INTELLIGENCE-001` | `verified` | 全面重构看板娘 Agent 智能与工具箱：实时日期/季度锚点、跨轮卡片指代记忆、4 协议 `tool_choice: "none"`、通用联网 `web_search`、新增 `get_studio_works`/`browse_anime_catalog`、重写高分标签推荐并补齐详情演职员/分集/短评与整周放送；主机 267/267 与 DeepSeek 6 题实网问答全绿 | [WORK_LOG](WORK_LOG.md) |
+| 2026-12-24 | `IOS-AI-GREETING-VARIANTS-001` | `verified` | 聊天空态问候语多条随机：内置看板娘 / 角色契约各 10 条模板（角色带 `{name}` 插值），进入空态随机抽一条、普通重绘不闪动、角色切换/改名重抽；新增单元测试覆盖模板唯一性与随机渲染 | [WORK_LOG](WORK_LOG.md) |
+| 2026-12-24 | `IOS-AI-AVATAR-NAME-001` | `verified` | AI 伴侣整体改名「看板娘」；头像改回圆形（顶部对齐），角色编辑器新增相册头像上传（方形 512px JPEG 存入 `AIPersona.customAvatarData`，优先于远程图，可恢复默认）；聊天/角色/历史/搜索头像统一圆形；设置标题/入口/无障碍标签/错误文案与测试同步 | [WORK_LOG](WORK_LOG.md) |
+| 2026-12-24 | `IOS-AI-SETTINGS-TIDY-001` | `verified` | iOS AI 伴侣设置页重排为 8 个清晰分区（模型 / API 密钥与连接 / 联网寻源 / 隐私与剧透 / 陪看与记忆 / 资料翻译 / 自定义接口 / 数据与重置），文案与脚注精简、供应商说明与能力胶囊移脚注、破坏性操作集中；iOS 玻璃 chrome + 霜面分组行 + 聊天内设置 sheet 透底，macOS 保持原生 Form | [WORK_LOG](WORK_LOG.md) |
+| 2026-12-24 | `IOS-AI-MENU-TIDY-001` | `verified` | iOS AI 聊天顶栏菜单排版整理：全条目统一图标列，创意玩法收进子菜单，茶话会/模型/深度思考文案精简合并区块，模型名去掉重复 provider 前缀；保留全部回调与 accessibility id | [WORK_LOG](WORK_LOG.md) |
+| 2026-12-24 | `IOS-AI-PERSONA-GLASS-001` | `verified` | iOS AI 伴侣「角色契约」sheet 玻璃化：透明玻璃底 + 自定义标题头（关闭/新增菜单）+ 玻璃搜索框；48pt 圆角方形顶部对齐头像不再裁脸、两行副标题、当前看板娘主题色高亮、微调按钮 44pt、霜面分组卡与提示卡；搜索/空/失败态统一，保留防抖搜索、契约切换、导入新建与左滑删除 | [WORK_LOG](WORK_LOG.md) |
+| 2026-12-24 | `IOS-AI-HISTORY-POLISH-001` | `verified` | iOS AI 伴侣「历史对话」sheet 精修：玻璃透明 sheet + 自定义大标题头（计数副标题、玻璃关闭/新建钮）、36pt 角色头像、标题两行、当前对话主题色高亮、相对时间与底部左滑提示；保留原生 `insetGrouped` 自动高度与左滑删除，空态重做；新增 4 张历史快照 | [WORK_LOG](WORK_LOG.md) |
+| 2026-12-24 | `IOS-AI-CHAT-GLASS-001` | `verified` | iOS AI 伴侣聊天页重设计为「玻璃浮岛」：全屏聊天由 `fullScreenCover` 改根层玻璃浮层透出当前页面（半屏 sheet 同样透底），顶栏/消息/角色头像改圆角方形顶部对齐，横向混排卡片改为单一玻璃面板内可长高的纵向结果表（番剧/厂牌/角色分组 + 长按追番状态），对话流、空态与输入栏统一去噪；`AICompanionIOSTests` 3/3 + `AICompanionWalkthroughUITests` 3/3 全绿 | [WORK_LOG](WORK_LOG.md) |
+
+## 4. 下一步与明确缺口
+
+1. **实体机覆盖重装**：待用户授权后重装实体 Apple TV 4K 与实体 iPhone 17，并按需开启 M8 真机联调（实网破盾、长播、灵动岛/Widget）。
+2. **Mac UI 自动化签名**：若需高频跑 `DokiMacUITests`，待 Apple Developer 协议生效后为 Debug 切换 Automatic 签名以消除 `SecurityAgent` 弹窗。
+3. **共享层持续解耦**：后续可按需继续将 `AppModel.swift` 拆分为独立 `@Observable` 子模型并评估把 `App/AppleShared` 沉淀进 Swift Package。

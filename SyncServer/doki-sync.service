@@ -1,0 +1,19 @@
+[Unit]
+Description=Doki lightweight progress & playback-history sync server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=doki-sync
+WorkingDirectory=/opt/doki-sync
+Environment=DOKI_SYNC_HOST=0.0.0.0
+Environment=DOKI_SYNC_PORT=8790
+Environment=DOKI_SYNC_DB=/opt/doki-sync/doki-sync.db
+EnvironmentFile=-/opt/doki-sync/sync.env
+ExecStart=/usr/bin/python3 /opt/doki-sync/server.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

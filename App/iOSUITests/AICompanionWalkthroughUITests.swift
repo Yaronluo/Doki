@@ -1,0 +1,541 @@
+import UIKit
+import XCTest
+
+final class AICompanionWalkthroughUITests: XCTestCase {
+    private var screenshotDir: String? {
+        ProcessInfo.processInfo.environment["DOKI_WALKTHROUGH_SCREENSHOT_DIR"]
+    }
+
+    override func setUpWithError() throws {
+        continueAfterFailure = true
+        if let dir = screenshotDir, !dir.isEmpty {
+            try FileManager.default.createDirectory(
+                atPath: dir,
+                withIntermediateDirectories: true
+            )
+        }
+    }
+
+    private func snap(_ name: String) {
+        let shot = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        if let dir = screenshotDir, !dir.isEmpty {
+            let url = URL(fileURLWithPath: dir).appendingPathComponent("\(name).png")
+            try? shot.pngRepresentation.write(to: url)
+        }
+    }
+
+    private func dismissAuthIfNeeded(_ app: XCUIApplication) {
+        let skipByID = app.descendants(matching: .any)["auth-skip"]
+        let skipByLabel = app.buttons["暂不登录，继续使用"]
+        if skipByID.waitForExistence(timeout: 2.5) {
+            skipByID.tap()
+        } else if skipByLabel.waitForExistence(timeout: 1.5) {
+            skipByLabel.tap()
+        }
+    }
+
+    private func scrollToElement(_ element: XCUIElement, in app: XCUIApplication, maxSwipes: Int = 8) -> Bool {
+        for _ in 0..<maxSwipes {
+            if element.exists && element.isHittable {
+                return true
+            }
+            app.swipeUp()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        }
+        return element.exists
+    }
+
+    @MainActor
+    func testRealUserEndToEndWalkthroughLight() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchEnvironment["DOKI_UI_TESTING"] = "1"
+        app.launchEnvironment["DOKI_TEST_CREDENTIAL_NAMESPACE"] = "ai-walkthrough-live"
+        app.launchArguments = ["--demo-skip-auth", "--demo-light"]
+        app.launch()
+        defer { app.terminate() }
+
+        dismissAuthIfNeeded(app)
+
+        // 1. Discover real home screen
+        XCTAssertTrue(
+            app.descendants(matching: .any)["discover-root"].waitForExistence(timeout: 20),
+            "Discover root should appear"
+        )
+        RunLoop.current.run(until: Date().addingTimeInterval(2.5))
+        snap("01-discover-home")
+
+        // 2. Tap Discover top-right AI button (or MyDoki if hero not ready)
+        let discoverAI = app.buttons["ios-discover-open-ai-chat"].firstMatch
+        if discoverAI.waitForExistence(timeout: 4) && discoverAI.isHittable {
+            discoverAI.tap()
+        } else {
+            let profileTab = app.tabBars.buttons["我的"].firstMatch
+            XCTAssertTrue(profileTab.waitForExistence(timeout: 6))
+            profileTab.tap()
+            let myAI = app.buttons["ios-open-ai-chat"].firstMatch
+            XCTAssertTrue(myAI.waitForExistence(timeout: 6))
+            myAI.tap()
+        }
+
+        XCTAssertTrue(
+            app.descendants(matching: .any)["ios-ai-chat-root"].waitForExistence(timeout: 8),
+            "AI chat should open"
+        )
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        snap("02-ai-chat-unconfigured")
+
+        // 3. Tap "前往配置 API Key" -> test PendingRootModal transition!
+        let configBtn = app.buttons["ios-ai-configure-button"].firstMatch
+        if configBtn.waitForExistence(timeout: 4) {
+            configBtn.tap()
+            let settingsRoot = app.descendants(matching: .any)["settings-ai-root"]
+            let openedSettings = settingsRoot.waitForExistence(timeout: 8)
+            snap("03-ai-settings-from-cta")
+            XCTAssertTrue(openedSettings, "Tapping configure CTA in AI chat MUST open AI settings")
+        } else {
+            // Already configured in persistent simulator state; open settings via MyDoki
+            app.buttons["ios-ai-close-button"].firstMatch.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+            app.tabBars.buttons["我的"].firstMatch.tap()
+            app.buttons["ios-open-settings"].firstMatch.tap()
+            app.buttons["settings-ai"].firstMatch.tap()
+            XCTAssertTrue(app.descendants(matching: .any)["settings-ai-root"].waitForExistence(timeout: 8))
+            snap("03-ai-settings-from-cta")
+        }
+
+        // 4. Inspect AI Settings top, enter test DeepSeek API key & save
+        let keyField = app.descendants(matching: .any)["ai-api-key-field"].firstMatch
+        if keyField.waitForExistence(timeout: 5) {
+            keyField.tap()
+            keyField.typeText("sk-walkthrough-deepseek-test-key-001")
+            let saveBtn = app.buttons["ai-save-key-button"].firstMatch
+            if saveBtn.waitForExistence(timeout: 3) {
+                saveBtn.tap()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            }
+        }
+        snap("04-ai-settings-key-saved")
+
+        // 5. Scroll down AI Settings to inspect middle and bottom sections
+        app.swipeUp()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        snap("05-ai-settings-mid")
+
+        // 6. Open Memories Manager and add a real memory
+        let memoriesLink = app.buttons["ai-memories-link"].firstMatch
+        if scrollToElement(memoriesLink, in: app, maxSwipes: 4) {
+            memoriesLink.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+            snap("06-ai-memories-initial")
+
+            let memField = app.textFields.matching(
+                NSPredicate(format: "identifier != 'ios-ai-input-field'")
+            ).firstMatch
+            if memField.waitForExistence(timeout: 3) {
+                memField.tap()
+                memField.typeText("喜欢京阿尼和日常治愈番")
+                let saveMem = app.buttons["保存记忆"].firstMatch
+                if saveMem.waitForExistence(timeout: 3) {
+                    saveMem.tap()
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+                }
+            }
+            snap("07-ai-memories-added")
+            // Back to AI Settings
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        }
+
+        // Scroll bottom of AI Settings
+        app.swipeUp()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        snap("11-ai-settings-bottom")
+
+        // Close Settings cleanly whether opened inline ("完成") or pushed from Settings ("<" -> "关闭")
+        if app.buttons["完成"].firstMatch.waitForExistence(timeout: 1.5) {
+            app.buttons["完成"].firstMatch.tap()
+        } else if app.buttons["关闭"].firstMatch.waitForExistence(timeout: 1.5) {
+            app.buttons["关闭"].firstMatch.tap()
+        } else {
+            // Pop back to root Settings then tap "关闭"
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            if app.buttons["关闭"].firstMatch.waitForExistence(timeout: 3) {
+                app.buttons["关闭"].firstMatch.tap()
+            }
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.7))
+
+        // Open full-screen AI Chat if we returned to MyDoki/Discover
+        if !app.descendants(matching: .any)["ios-ai-chat-root"].exists {
+            let myAI = app.buttons["ios-open-ai-chat"].firstMatch
+            let discoverAIBtn = app.buttons["ios-discover-open-ai-chat"].firstMatch
+            if myAI.waitForExistence(timeout: 2) && myAI.isHittable {
+                myAI.tap()
+            } else if discoverAIBtn.waitForExistence(timeout: 2) && discoverAIBtn.isHittable {
+                discoverAIBtn.tap()
+            }
+        }
+        XCTAssertTrue(
+            app.descendants(matching: .any)["ios-ai-chat-root"].waitForExistence(timeout: 6),
+            "Full AI chat should be open"
+        )
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        snap("15-ai-chat-ready-light")
+
+        // 12. Open Header Model & Persona Menu
+        let modelMenu = app.buttons["ios-ai-model-menu"].firstMatch
+        if modelMenu.waitForExistence(timeout: 4) {
+            modelMenu.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            snap("16-ai-chat-header-menu")
+            // Dismiss menu by tapping top-left area or empty region
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)).tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        }
+
+        // 13. Open Persona Sheet from empty state CTA
+        let personaCTA = app.buttons["ios-ai-open-persona-cta"].firstMatch
+        if personaCTA.waitForExistence(timeout: 4) {
+            personaCTA.tap()
+            XCTAssertTrue(
+                app.descendants(matching: .any)["ios-ai-persona-sheet"].waitForExistence(timeout: 6),
+                "Persona sheet should open"
+            )
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            snap("17-persona-sheet")
+
+            // Create custom persona
+            let addMenu = app.buttons["ios-ai-persona-add-menu"].firstMatch
+            if addMenu.waitForExistence(timeout: 3) {
+                addMenu.tap()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+                snap("18-persona-add-menu")
+                let createCustom = app.buttons["新建原创角色"].firstMatch
+                if createCustom.waitForExistence(timeout: 3) {
+                    createCustom.tap()
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+                    snap("19-persona-editor")
+                    let cancelBtn = app.buttons["取消"].firstMatch
+                    if cancelBtn.waitForExistence(timeout: 3) {
+                        cancelBtn.tap()
+                        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+                    }
+                }
+            }
+
+            // Close Persona sheet
+            let closePersona = app.buttons["ios-ai-persona-close-button"].firstMatch
+            if closePersona.waitForExistence(timeout: 3) {
+                closePersona.tap()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+            }
+        }
+
+        // 14. Open Conversations Sheet
+        let convBtn = app.buttons["ios-ai-conversations-button"].firstMatch
+        if convBtn.waitForExistence(timeout: 4) {
+            convBtn.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+            snap("20-conversations-sheet")
+            // Dismiss sheet
+            let closeConv = app.buttons["关闭"].firstMatch
+            if closeConv.waitForExistence(timeout: 3) {
+                closeConv.tap()
+            } else {
+                app.swipeDown()
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        }
+
+        // 15. Type in composer with keyboard up!
+        let inputField = app.descendants(matching: .any)["ios-ai-input-field"].firstMatch
+        if inputField.waitForExistence(timeout: 4) {
+            inputField.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+            inputField.typeText("帮我查一下京阿尼有哪些高分代表作")
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+            snap("21-ai-chat-typing-keyboard")
+        }
+
+        // Close AI Chat
+        let closeAIChat = app.buttons["ios-ai-close-button"].firstMatch
+        XCTAssertTrue(closeAIChat.waitForExistence(timeout: 4))
+        closeAIChat.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+
+        // 16. Broadcast tab + contextual half-screen AI sheet + expand fullscreen
+        let calendarTab = app.tabBars.buttons["放送"].firstMatch
+        if calendarTab.waitForExistence(timeout: 5) {
+            calendarTab.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+            snap("25-broadcast-tab")
+
+            let askAI = app.buttons["问看板娘"].firstMatch
+            if askAI.waitForExistence(timeout: 5) {
+                askAI.tap()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.7))
+                snap("26-broadcast-context-sheet")
+
+                let expandFull = app.buttons["ios-ai-expand-fullscreen"].firstMatch
+                if expandFull.waitForExistence(timeout: 4) {
+                    expandFull.tap()
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+                    snap("27-context-expanded-fullscreen")
+                    XCTAssertTrue(
+                        app.descendants(matching: .any)["ios-ai-chat-root"].exists,
+                        "Expand fullscreen from context sheet MUST open full-screen AI chat"
+                    )
+                    app.buttons["ios-ai-close-button"].firstMatch.tap()
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+                }
+            }
+        }
+
+        // 17. MyDoki tab + Real Subject Detail (via Discover Hero)
+        let profileTab = app.tabBars.buttons["我的"].firstMatch
+        if profileTab.waitForExistence(timeout: 5) {
+            profileTab.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+            snap("28-mydoki")
+        }
+
+        let discoverTab = app.tabBars.buttons["首页"].firstMatch
+        if discoverTab.waitForExistence(timeout: 5) {
+            discoverTab.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+            let heroBtn = app.buttons["hero-detail-button"].firstMatch
+            if heroBtn.waitForExistence(timeout: 6) {
+                heroBtn.tap()
+                if app.descendants(matching: .any)["detail-root"].waitForExistence(timeout: 12) {
+                    RunLoop.current.run(until: Date().addingTimeInterval(2.0))
+                    snap("29-subject-detail-top")
+                    let askDetailAI = app.buttons["问看板娘"].firstMatch
+                    if askDetailAI.waitForExistence(timeout: 5) {
+                        askDetailAI.tap()
+                        RunLoop.current.run(until: Date().addingTimeInterval(0.7))
+                        snap("30-subject-context-sheet")
+                        app.buttons["ios-ai-close-button"].firstMatch.tap()
+                        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+                    }
+                    app.swipeUp()
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+                    snap("31-subject-detail-mid")
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testRealUserWalkthroughPlayerAndDarkMode() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchEnvironment["DOKI_UI_TESTING"] = "1"
+        app.launchEnvironment["DOKI_TEST_CREDENTIAL_NAMESPACE"] = "ai-walkthrough-live"
+        app.launchArguments = [
+            "--demo-fixtures", "--demo-skip-auth", "--demo-dark",
+            "--demo-route", "player",
+            "--demo-subject", "demo-subject-01",
+            "--demo-episode", "2",
+            "--demo-start-at", "120"
+        ]
+        app.launch()
+        defer { app.terminate() }
+
+        let playerRoot = app.descendants(matching: .any)["ios-player-root"]
+        XCTAssertTrue(playerRoot.waitForExistence(timeout: 20), "Player should open")
+        RunLoop.current.run(until: Date().addingTimeInterval(2.5))
+
+        // Tap screen if controls auto-hid
+        let aiPlayerBtn = app.buttons["ios-player-ai-companion"].firstMatch
+        if !aiPlayerBtn.exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)).tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        }
+        snap("32-player-hud-dark")
+        XCTAssertTrue(aiPlayerBtn.waitForExistence(timeout: 8), "Player AI Companion button should exist in HUD")
+
+        aiPlayerBtn.tap()
+        let drawer = app.descendants(matching: .any)["ios-player-ai-drawer"].firstMatch
+        let sheet = app.descendants(matching: .any)["ios-player-ai-sheet"].firstMatch
+        let opened = drawer.waitForExistence(timeout: 6) || sheet.waitForExistence(timeout: 2)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        snap("33-player-ai-drawer-open")
+        XCTAssertTrue(opened, "Player AI drawer should open")
+
+        // Tap Capture Frame button -> verify real frame capture works!
+        let captureBtn = app.buttons["ios-player-ai-capture-button"].firstMatch
+        if captureBtn.waitForExistence(timeout: 4) {
+            captureBtn.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+            snap("34-player-ai-frame-captured")
+        }
+
+        // Toggle Watch-Along button
+        let watchAlongBtn = app.buttons["ios-player-ai-watchalong-toggle"].firstMatch
+        if watchAlongBtn.waitForExistence(timeout: 4) {
+            watchAlongBtn.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            snap("35-player-ai-watchalong-toggled")
+        }
+    }
+
+    @MainActor
+    func testRealUserWalkthroughDarkModeSurfaces() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchEnvironment["DOKI_UI_TESTING"] = "1"
+        app.launchEnvironment["DOKI_TEST_CREDENTIAL_NAMESPACE"] = "ai-walkthrough-live"
+        app.launchArguments = ["--demo-skip-auth", "--demo-dark"]
+        app.launch()
+        defer { app.terminate() }
+
+        dismissAuthIfNeeded(app)
+        XCTAssertTrue(app.descendants(matching: .any)["discover-root"].waitForExistence(timeout: 20))
+        RunLoop.current.run(until: Date().addingTimeInterval(2.0))
+        snap("36-dark-discover")
+
+        let discoverAI = app.buttons["ios-discover-open-ai-chat"].firstMatch
+        if discoverAI.waitForExistence(timeout: 4) && discoverAI.isHittable {
+            discoverAI.tap()
+        } else {
+            app.tabBars.buttons["我的"].firstMatch.tap()
+            app.buttons["ios-open-ai-chat"].firstMatch.tap()
+        }
+
+        XCTAssertTrue(app.descendants(matching: .any)["ios-ai-chat-root"].waitForExistence(timeout: 8))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        snap("38-dark-ai-chat-ready")
+
+        let personaCTA = app.buttons["ios-ai-open-persona-cta"].firstMatch
+        if personaCTA.waitForExistence(timeout: 3) {
+            personaCTA.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            snap("39-dark-persona-sheet")
+            let closeDarkPersona = app.buttons["ios-ai-persona-close-button"].firstMatch
+            if closeDarkPersona.waitForExistence(timeout: 3) {
+                closeDarkPersona.tap()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+            }
+        }
+
+        let convBtn = app.buttons["ios-ai-conversations-button"].firstMatch
+        if convBtn.waitForExistence(timeout: 3) {
+            convBtn.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            snap("40-dark-conversations-sheet")
+        }
+    }
+
+
+    @MainActor
+    func testAICardNavigationReturnsToCompanionAndContextClearSticks() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchEnvironment["DOKI_UI_TESTING"] = "1"
+        app.launchEnvironment["DOKI_TEST_CREDENTIAL_NAMESPACE"] = "ai-nav-return"
+        app.launchArguments = [
+            "--demo-fixtures", "--demo-skip-auth", "--demo-light",
+            "--demo-open-ai-chat", "--demo-ai-sample-messages", "--demo-ai-related-cards"
+        ]
+        app.launch()
+        defer { app.terminate() }
+
+        let chatRoot = app.descendants(matching: .any)["ios-ai-chat-root"]
+        XCTAssertTrue(chatRoot.waitForExistence(timeout: 15), "AI chat should open with fixture conversation")
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        snap("50-ai-grouped-cards-context")
+        let banner = app.descendants(matching: .any)["ios-ai-context-banner"]
+        XCTAssertTrue(banner.waitForExistence(timeout: 5), "Context banner should be visible")
+
+        // Pick a subject row that sits cleanly below the floating header/context banner
+        // (matching what a user visibly taps) and opens detail inside the companion's own
+        // NavigationStack without exposing the underlying tab bar.
+        let subjectRows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'ios-ai-subject-row-'"))
+        XCTAssertTrue(subjectRows.firstMatch.waitForExistence(timeout: 5), "Grouped subject card row should exist")
+        let topObstructionMaxY = banner.exists ? banner.frame.maxY + 8 : 160
+        let tappableRow: XCUIElement = {
+            for idx in 0..<subjectRows.count {
+                let candidate = subjectRows.element(boundBy: idx)
+                if candidate.exists && candidate.isHittable && candidate.frame.minY >= topObstructionMaxY {
+                    return candidate
+                }
+            }
+            return subjectRows.firstMatch
+        }()
+        tappableRow.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["detail-root"].waitForExistence(timeout: 12), "Tapping a card should push detail")
+        RunLoop.current.run(until: Date().addingTimeInterval(1.2))
+        snap("51-ai-pushed-detail")
+        XCTAssertFalse(chatRoot.isHittable, "Companion root should be behind detail inside the navigation stack")
+        XCTAssertFalse(app.tabBars.firstMatch.isHittable, "Underlying tab bar must stay covered while navigating from AI chat")
+
+        // Back pops directly to the companion with zero flash of the underlying Discover tab.
+        let backButton = app.navigationBars.buttons.firstMatch
+        XCTAssertTrue(backButton.waitForExistence(timeout: 5), "Detail should have a back button")
+        backButton.tap()
+        XCTAssertTrue(chatRoot.waitForExistence(timeout: 8), "Back from detail must restore the companion")
+        XCTAssertFalse(app.tabBars.firstMatch.isHittable, "Tab bar must stay hidden after returning to AI chat")
+        XCTAssertTrue(banner.waitForExistence(timeout: 5), "Context banner should survive the round trip")
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        snap("52-ai-returned-to-companion")
+
+        // Clearing the context must stick (no fallback to initialPageContext).
+        let clearButton = app.buttons["ios-ai-clear-context-button"].firstMatch
+        XCTAssertTrue(clearButton.waitForExistence(timeout: 4))
+        clearButton.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        XCTAssertFalse(banner.exists, "Cleared context banner must disappear")
+        snap("53-ai-context-cleared")
+
+        // New chat also starts unbound.
+        app.buttons["ios-ai-new-chat-button"].firstMatch.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        XCTAssertFalse(banner.exists, "New chat must not inherit the old work context")
+    }
+
+    @MainActor
+    func testAISwipeDeleteRevealsRedDestructiveActionWithoutOuterBox() throws {
+        XCUIDevice.shared.orientation = .portrait
+
+        for (modeArg, prefix) in [("--demo-dark", "60-dark"), ("--demo-light", "61-light")] {
+            let app = XCUIApplication()
+            app.launchEnvironment["DOKI_UI_TESTING"] = "1"
+            app.launchEnvironment["DOKI_TEST_CREDENTIAL_NAMESPACE"] = "ai-swipe-check-\(prefix)"
+            app.launchArguments = [
+                "--demo-fixtures", "--demo-skip-auth", modeArg,
+                "--demo-open-ai-chat", "--demo-ai-sample-messages"
+            ]
+            app.launch()
+            defer { app.terminate() }
+
+            XCTAssertTrue(
+                app.descendants(matching: .any)["ios-ai-chat-root"].waitForExistence(timeout: 15),
+                "AI chat root should appear"
+            )
+            let convBtn = app.buttons["ios-ai-conversations-button"].firstMatch
+            XCTAssertTrue(convBtn.waitForExistence(timeout: 6), "History button should exist")
+            convBtn.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+
+            let firstCell = app.cells.firstMatch
+            XCTAssertTrue(firstCell.waitForExistence(timeout: 6), "Conversation cell should exist")
+            snap("\(prefix)-history-rest")
+
+            // Controlled partial left swipe so the trailing destructive action stays open.
+            let start = firstCell.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+            let end = firstCell.coordinate(withNormalizedOffset: CGVector(dx: 0.38, dy: 0.5))
+            start.press(forDuration: 0.05, thenDragTo: end)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+            snap("\(prefix)-history-swiped")
+
+            let deleteBtn = app.buttons["删除"].firstMatch
+            XCTAssertTrue(deleteBtn.waitForExistence(timeout: 3), "Destructive swipe delete button should be visible")
+        }
+    }
+}

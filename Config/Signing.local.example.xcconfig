@@ -1,0 +1,3 @@
+// Copy to .local/Signing.xcconfig (gitignored, chmod 600) to enable Automatic signing
+// on your physical Apple devices or Release archives without editing project.yml.
+DOKI_DEVELOPMENT_TEAM = YOUR_APPLE_TEAM_ID

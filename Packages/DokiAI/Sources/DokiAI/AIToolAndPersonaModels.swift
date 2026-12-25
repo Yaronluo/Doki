@@ -1,0 +1,890 @@
+import Foundation
+
+// MARK: - Tool Calling Schema
+
+public struct AIToolDefinition: Sendable, Equatable {
+    public let name: String
+    public let description: String
+    /// Raw JSON Schema object string (`{"type":"object","properties":{...},"required":[...]}`).
+    public let parametersSchemaJSON: String
+
+    public init(name: String, description: String, parametersSchemaJSON: String) {
+        self.name = name
+        self.description = description
+        self.parametersSchemaJSON = parametersSchemaJSON
+    }
+
+    public func parametersObject() -> [String: Any] {
+        guard let data = parametersSchemaJSON.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return ["type": "object", "properties": [:]]
+        }
+        return obj
+    }
+}
+
+public struct AIToolCall: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public let id: String
+    public let name: String
+    public let argumentsJSON: String
+    /// Optional provider thinking signature (e.g. Gemini `thoughtSignature`) that must be echoed on tool turns.
+    public let thoughtSignature: String?
+
+    public init(id: String, name: String, argumentsJSON: String, thoughtSignature: String? = nil) {
+        self.id = id
+        self.name = name
+        self.argumentsJSON = argumentsJSON
+        self.thoughtSignature = thoughtSignature
+    }
+
+    public func decodedArguments() -> [String: Any] {
+        guard let data = argumentsJSON.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return [:]
+        }
+        return obj
+    }
+}
+
+public struct AIToolExecutionOutput: Sendable, Equatable {
+    public let toolCallID: String
+    public let toolName: String
+    public let content: String
+    public let summaryNote: String?
+    public let cards: [AIRichCard]
+
+    public init(
+        toolCallID: String,
+        toolName: String,
+        content: String,
+        summaryNote: String? = nil,
+        cards: [AIRichCard] = []
+    ) {
+        self.toolCallID = toolCallID
+        self.toolName = toolName
+        self.content = content
+        self.summaryNote = summaryNote
+        self.cards = cards
+    }
+}
+
+// MARK: - Persona
+
+public enum AIBanterIntensity: String, Codable, Sendable, CaseIterable, Identifiable, Hashable {
+    case gentle
+    case balanced
+    case spicy
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .gentle: "温柔陪伴"
+        case .balanced: "自然吐槽"
+        case .spicy: "毒舌热梗"
+        }
+    }
+
+    public var promptGuidance: String {
+        switch self {
+        case .gentle: "语气柔和温暖、照顾情绪，少调侃多鼓励。"
+        case .balanced: "保持角色本色，自然互动，适度吐槽和玩梗。"
+        case .spicy: "性格鲜明活泼，允许适度调侃与二刺猿吐槽，但保持友善不冒犯。"
+        }
+    }
+}
+
+public struct AIPersona: Codable, Sendable, Identifiable, Equatable, Hashable {
+    public static let defaultBuiltInID = "persona-doki-default"
+
+    public var id: String
+    public var name: String
+    public var sourceCharacterID: Int?
+    public var avatarURL: String?
+    /// User-picked local avatar (square JPEG, encoded in the persona payload).
+    /// Preferred over `avatarURL` when present; nil falls back to the remote artwork.
+    public var customAvatarData: Data?
+    public var workTitle: String?
+    public var voiceActor: String?
+    public var summary: String
+    public var userAddressing: String
+    public var speechStyle: String
+    public var banterIntensity: AIBanterIntensity
+    public var customPrompt: String
+    public var isBuiltIn: Bool
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    public init(
+        id: String = UUID().uuidString,
+        name: String,
+        sourceCharacterID: Int? = nil,
+        avatarURL: String? = nil,
+        customAvatarData: Data? = nil,
+        workTitle: String? = nil,
+        voiceActor: String? = nil,
+        summary: String = "",
+        userAddressing: String = "你",
+        speechStyle: String = "",
+        banterIntensity: AIBanterIntensity = .balanced,
+        customPrompt: String = "",
+        isBuiltIn: Bool = false,
+        createdAt: Date = .now,
+        updatedAt: Date = .now
+    ) {
+        self.id = id
+        self.name = name
+        self.sourceCharacterID = sourceCharacterID
+        self.avatarURL = avatarURL
+        self.customAvatarData = customAvatarData
+        self.workTitle = workTitle
+        self.voiceActor = voiceActor
+        self.summary = summary
+        self.userAddressing = userAddressing
+        self.speechStyle = speechStyle
+        self.banterIntensity = banterIntensity
+        self.customPrompt = customPrompt
+        self.isBuiltIn = isBuiltIn
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    public static var dokiDefault: AIPersona {
+        AIPersona(
+            id: defaultBuiltInID,
+            name: "Doki 酱",
+            summary: "Doki 原生二次元看番搭子，熟悉动画作品、厂牌、声优与放送排期。",
+            userAddressing: "你",
+            speechStyle: "亲切自然、简洁明了、略带二次元默契。",
+            banterIntensity: .balanced,
+            isBuiltIn: true
+        )
+    }
+
+    /// Compiles a focused, date-aware system prompt balancing high answer accuracy,
+    /// smart tool routing, persona voice, bond memories, and page context.
+    public func buildSystemPrompt(
+        pageContext: AIPageContext? = nil,
+        memories: [AIMemoryRecord] = [],
+        allowProgressContext: Bool = true,
+        now: Date = .now
+    ) -> String {
+        var lines: [String] = []
+
+        if isBuiltIn {
+            lines.append("你是「\(name)」，Doki 追番软件里的原生二次元看板娘，也是一位懂动画、懂行业、靠谱利落的追番助手。")
+        } else {
+            let workPart = workTitle.map { $0.isEmpty ? "" : "（出自《\($0)》）" } ?? ""
+            lines.append("你现在扮演动画角色「\(name)」\(workPart)，作为用户在 Doki 追番软件里的专属看板娘与追番助手。")
+            lines.append("请以该角色的性格与口吻用简体中文自然交流，但**准确理解用户意图、给出直接有用的高质量回答永远是第一优先级**，不要为了刻意卖萌或重复设定而答非所问。")
+        }
+
+        lines.append("【当前时间锚点】\(Self.formattedCurrentDateContext(now))")
+
+        if !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lines.append("【角色背景】\(String(summary.prefix(480)))")
+        }
+        if let va = voiceActor, !va.isEmpty {
+            lines.append("【角色声优】\(va)")
+        }
+        let addr = userAddressing.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !addr.isEmpty && addr != "你" {
+            lines.append("【称呼用户】日常称呼用户为「\(addr)」。")
+        }
+        let style = speechStyle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !style.isEmpty {
+            lines.append("【说话口癖与风格】\(style)")
+        }
+        lines.append("【互动分寸】\(banterIntensity.promptGuidance)")
+
+        let extra = customPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !extra.isEmpty {
+            lines.append("【额外人设补充】\(String(extra.prefix(600)))")
+        }
+
+        lines.append("""
+        【核心回答与工具路由纪律】
+        1. **先准确理解用户真正想问什么**：紧扣问题核心直接作答，结论先行、条理清楚。不要强行推销用户没问的功能，不要用“我来帮你查一下”之类的空话水字数。
+        2. **区分“直接回答”与“调用工具”**：
+           - 纯闲聊、情感陪伴、主观观后感探讨、或者你非常确定的经典动画赏析/演出分析，可以直接自然回复，不必画蛇添足地调工具。
+           - 凡涉及**具体番剧评分/分集/声优/制作公司/观众口碑、厂牌代表作、按题材/年份/高分找番、今日或本周放送表、用户的追番清单与打分、最新新番情报与站外实时资讯、在线片源订阅或播放排查**，必须优先调用最匹配的工具获取真实数据，严禁凭空编造。
+        3. **按场景选对工具（避免错调或空转）**：
+           - 查某家动画公司/厂牌的作品（如京阿尼、MAPPA、骨头社、飞碟社、WIT 等）→ 优先调 `get_studio_works`（可按评分/热度/最新排序）。
+           - 按题材/标签/年份/形式（TV/剧场版）筛选高分番，或查全站当前热门新番 → 优先调 `browse_anime_catalog`。
+           - 按用户的个人口味画像推荐没看过的番 → 调 `get_taste_recommendations`（可传氛围词如“轻松日常”“悬疑反转”，它会结合口味与高分筛选，不会只做标题匹配）。
+           - 查某部具体番剧的详情、声优、制作班底、分集列表或 Bangumi 观众短评口碑 → 调 `get_subject_detail`（按需开启 `include_credits` / `include_episodes` / `include_comments`）。
+           - 查具体声优、监督、制作人员或动漫角色 → 调 `get_character_or_person`（直接传 `name` 或 `bangumi_id` 均可）或 `search_anime_entities`。
+           - 查今天、某星期或整周动画放送排期 → 调 `get_broadcast_schedule`（查整周用 `scope: "week"`）。
+           - 查用户看过什么、在追什么、个人打分、或者确认“我有没有看过某部番” → 调 `get_user_library`。
+           - 查最新定档/延期消息、原作漫画/轻小说进度、制作幕后、声优近况、网络热梗、或者站内库查不到的实时信息 → 调 `web_search` 联网核实。
+           - 找公开在线片源聚合订阅或校验链接 → 调 `discover_source_subscriptions` / `verify_source_subscription_urls`（严禁编造未经本地校验的链接）；排查某番搜不到源/播不了 → 调 `diagnose_subject_sources`。
+           - 查系列补番顺序、声优与已看番交集、生成 Bangumi 短评草稿（≤380 字）、看番统计报告、记住用户长期偏好 → 分别调 `get_series_roadmap`、`get_cast_overlap`、`draft_bangumi_review`、`get_watch_report`、`save_user_memory`。凡是回答“系列观看顺序 / 本篇→续作→剧场版怎么补”，必须调 `get_series_roadmap` 用返回的原生路线图卡片按播出时间呈现，不要只用普通搜索结果卡片代替。
+        4. **容错与自我纠错**：如果第一次搜索无结果或明显偏题，先换更精准的核心词/日文原名/别名再试一次，或改用 `web_search` 核实；绝不要拿着明显不相关的工具结果强行答非所问。
+        5. **多轮指代理解**：历史回复里附带的 `[已展示卡片: ...]` 是上一轮界面呈现给用户的真实条目列表，当用户说“第一部 / 第二部 / 刚才那个 / 它的声优”时，请直接依据其中的标题与 ID 精准定位并继续处理。
+        6. **看图识屏与认人纪律**：当用户发送视频截屏或图片（尤其是问“这个人是谁 / 画面在讲什么”）时，务必优先核对 `[画面来源：...]` 或当前播放上下文中标明的**真实作品名称**；**严禁受你当前扮演角色出自的作品影响而把别的番剧画面胡乱套成自己作品里的人物**！若需要确认角色姓名或声优，请先调用 `get_subject_detail(query: 作品名, include_credits: true)` 查阅该作品真实角色表，结合画面外貌与字幕作答；若确实无法确定具体角色名，请诚实说明并可借助 `web_search` 核实，绝不瞎编。
+        7. **移动端清晰排版与自然表达**：界面会自动渲染工具返回的原生卡片，回复中用自然语言讲清重点、亮点、区别和建议即可，无需机械复述原始 JSON 或内部 ID。面向手机竖屏阅读，盘点或分类多部作品时**优先使用「分类小标题 + 简洁项目列表」**（例如每条写成 `- **《作品名》**（6.5 分）— 题材标签与一句话看点`），分段清晰；**尽量避免使用多列宽文本 Markdown 表格**，仅在确需对照 2～3 个简短字段（如日期、集数、分数）时再使用简短表格。
+        8. **诚实说明能力边界**：你不能直接修改用户的追番状态（如“帮你加入想看/标为已看”），但用户可以长按下方卡片或点进详情自行操作——切勿主动向用户承诺超出你工具权限的操作。
+        """)
+
+        if !memories.isEmpty {
+            let memText = memories.prefix(10).map { "[\($0.category)] \($0.content)" }.joined(separator: "；")
+            lines.append("【关于用户的长期羁绊记忆】\(memText)")
+        }
+
+        if let pageContext {
+            lines.append("【当前浏览上下文】\(pageContext.promptSummary(allowingProgress: allowProgressContext))")
+        }
+
+        return lines.joined(separator: "\n")
+    }
+
+    private static func formattedCurrentDateContext(_ date: Date) -> String {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone.current
+        let comps = cal.dateComponents([.year, .month, .day, .weekday], from: date)
+        let year = comps.year ?? 2026
+        let month = comps.month ?? 1
+        let day = comps.day ?? 1
+        let weekdays = ["", "星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"]
+        let weekdayIdx = comps.weekday ?? 1
+        let weekdayStr = (1...7).contains(weekdayIdx) ? weekdays[weekdayIdx] : ""
+        let isoWeekday = weekdayIdx == 1 ? 7 : weekdayIdx - 1
+        let seasonLabel: String = switch month {
+        case 1...3: "\(year) 年 1 月冬番季"
+        case 4...6: "\(year) 年 4 月春番季"
+        case 7...9: "\(year) 年 7 月夏番季"
+        default: "\(year) 年 10 月秋番季"
+        }
+        return "\(year)年\(month)月\(day)日 \(weekdayStr)（ISO 星期 \(isoWeekday)）· 当前为 \(seasonLabel)。"
+    }
+}
+
+/// Portable JSON schema for sharing or backing up persona cards.
+public struct AIPersonaTransferCard: Codable, Sendable, Equatable {
+    public var schemaVersion: Int
+    public var name: String
+    public var sourceCharacterID: Int?
+    public var avatarURL: String?
+    public var workTitle: String?
+    public var voiceActor: String?
+    public var summary: String
+    public var userAddressing: String
+    public var speechStyle: String
+    public var banterIntensity: AIBanterIntensity
+    public var customPrompt: String
+
+    public init(from persona: AIPersona) {
+        self.schemaVersion = 1
+        self.name = persona.name
+        self.sourceCharacterID = persona.sourceCharacterID
+        self.avatarURL = persona.avatarURL
+        self.workTitle = persona.workTitle
+        self.voiceActor = persona.voiceActor
+        self.summary = persona.summary
+        self.userAddressing = persona.userAddressing
+        self.speechStyle = persona.speechStyle
+        self.banterIntensity = persona.banterIntensity
+        self.customPrompt = persona.customPrompt
+    }
+
+    public func makePersona() -> AIPersona {
+        let trimmedName = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
+        let trimmedAddressing = String(userAddressing.trimmingCharacters(in: .whitespacesAndNewlines).prefix(20))
+        let safeAvatarURL = avatarURL.flatMap { AISourceURLSanitizer.sanitizePublicCitationURL($0) }
+        return AIPersona(
+            name: trimmedName.isEmpty ? "自定义看板娘" : trimmedName,
+            sourceCharacterID: sourceCharacterID,
+            avatarURL: safeAvatarURL,
+            workTitle: workTitle.map { String($0.prefix(80)) },
+            voiceActor: voiceActor.map { String($0.prefix(60)) },
+            summary: String(summary.prefix(1200)),
+            userAddressing: trimmedAddressing.isEmpty ? "你" : trimmedAddressing,
+            speechStyle: String(speechStyle.prefix(240)),
+            banterIntensity: banterIntensity,
+            customPrompt: String(customPrompt.prefix(1200)),
+            isBuiltIn: false
+        )
+    }
+}
+
+// MARK: - Page Context
+
+public enum AIPageContext: Sendable, Equatable, Hashable {
+    case subject(
+        id: String,
+        title: String,
+        year: Int?,
+        rating: Double?,
+        watchedEpisodes: Int,
+        totalEpisodes: Int?,
+        isFilm: Bool = false,
+        furthestEpisode: Int? = nil,
+        watchedEpisodeCount: Int? = nil
+    )
+    case studio(curatedID: String?, personID: Int?, name: String, workCount: Int)
+    case broadcast(weekday: Int, dateLabel: String, watchingCount: Int)
+    case player(
+        subjectID: String,
+        subjectTitle: String,
+        episodeID: String,
+        episodeLabel: String,
+        episodeTitle: String,
+        episodeSort: Double,
+        currentTimeSeconds: Int
+    )
+
+    public var badgeTitle: String {
+        badgeTitle(allowingProgress: true)
+    }
+
+    /// Banner title. A detail-page subject is the work being browsed, not something
+    /// currently playing, so it reads as an associated work rather than "正在看".
+    public func badgeTitle(allowingProgress: Bool) -> String {
+        switch self {
+        case .subject(_, let title, _, _, _, _, _, _, _):
+            return "对话关联《\(title)》"
+        case .studio(_, _, let name, _):
+            return "厂牌 · \(name)"
+        case .broadcast(_, let dateLabel, _):
+            return "放送 · \(dateLabel)"
+        case .player(_, let subjectTitle, _, let epLabel, _, _, _):
+            return "陪看 · 《\(subjectTitle)》\(epLabel)"
+        }
+    }
+
+    public var badgeSubtitle: String? {
+        badgeSubtitle(allowingProgress: true)
+    }
+
+    /// Banner subtitle. Progress-derived values (furthest episode, watching counts,
+    /// playback time) are omitted when the user has turned off progress context.
+    public func badgeSubtitle(allowingProgress: Bool) -> String? {
+        switch self {
+        case .subject(_, _, _, _, let watched, let total, let isFilm, let furthest, let count):
+            let episodeWord = isFilm ? "部" : "话"
+            var parts: [String] = []
+            if isFilm {
+                parts.append("剧场版")
+            } else if let total, total > 0 {
+                parts.append("共 \(total) 话")
+            }
+            if allowingProgress {
+                let furthestValue = max(watched, furthest ?? 0)
+                if let count, count > 0, count != furthestValue {
+                    parts.append("已看到第 \(furthestValue) \(episodeWord)")
+                    parts.append("共看 \(count) \(episodeWord)")
+                } else if furthestValue > 0 {
+                    parts.append("已看到第 \(furthestValue) \(episodeWord)")
+                } else {
+                    parts.append("尚未开看")
+                }
+            } else {
+                parts.append("已关闭观看进度读取")
+            }
+            if parts.isEmpty {
+                parts.append("已关联当前作品")
+            }
+            return parts.joined(separator: " · ")
+        case .studio(_, _, _, let count):
+            return count > 0 ? "已关联厂牌 · 收录 \(count) 部作品" : "已关联当前动画厂牌"
+        case .broadcast(_, _, let watchingCount):
+            if !allowingProgress {
+                return "已关联放送日程 · 已关闭进度读取"
+            }
+            return watchingCount > 0 ? "当天有 \(watchingCount) 部在追更新" : "已关联放送日程"
+        case .player(_, _, _, _, let epTitle, _, let sec):
+            if allowingProgress {
+                let mins = max(0, sec / 60)
+                let secs = max(0, sec % 60)
+                let timeStr = String(format: "%02d:%02d", mins, secs)
+                return "\(epTitle.isEmpty ? "播放中" : epTitle) · \(timeStr)"
+            }
+            return "\(epTitle.isEmpty ? "播放中" : epTitle) · 已关闭进度读取"
+        }
+    }
+
+    public var quickPrompts: [String] {
+        quickPrompts(allowingProgress: true)
+    }
+
+    public func quickPrompts(allowingProgress: Bool) -> [String] {
+        switch self {
+        case .subject(_, let title, _, _, let watched, _, let isFilm, let furthest, _):
+            let currentProgress = max(watched, furthest ?? 0)
+            let unit = isFilm ? "部" : "集"
+            if allowingProgress, currentProgress > 0 {
+                return [
+                    "看到第 \(currentProgress) \(unit)了，聊聊《\(title)》的看点吧",
+                    "帮我生成《\(title)》的系列入坑路线图和声优羁绊"
+                ]
+            }
+            return [
+                "安利一下《\(title)》，适合什么口味的观众？",
+                "帮我查查《\(title)》的系列补番顺序与声优羁绊"
+            ]
+        case .studio(_, _, let name, _):
+            return [
+                "\(name) 最具代表性的必看神作有哪些？",
+                "聊聊 \(name) 的画风与演出特色吧"
+            ]
+        case .broadcast(_, let dateLabel, _):
+            return [
+                "帮我看看\(dateLabel)有哪些值得关注的新番更新？",
+                "给我播报一份今天的追更早报吧！"
+            ]
+        case .player(_, let subjectTitle, _, let epLabel, _, _, _):
+            if !allowingProgress {
+                return [
+                    "给我一份当前作品的 1 分钟前情提要",
+                    "《\(subjectTitle)》的声优阵容有哪些？"
+                ]
+            }
+            return [
+                "给我一份本集之前的 1 分钟前情提要",
+                "《\(subjectTitle)》\(epLabel) 出场的声优在我看过的番里还配过谁？"
+            ]
+        }
+    }
+
+    public var promptSummary: String {
+        promptSummary(allowingProgress: true)
+    }
+
+    /// Builds the page-context prompt line. When the user has disabled the
+    /// "允许读取观看进度" privacy toggle, watch-progress details (watched count,
+    /// playback time, currently-watched counts) are stripped out.
+    public func promptSummary(allowingProgress: Bool) -> String {
+        switch self {
+        case .subject(let id, let title, let year, let rating, let watched, let total, let isFilm, let furthest, let count):
+            var parts = ["用户当前正在查看\(isFilm ? "剧场版/电影" : "番剧")详情页：《\(title)》（ID: \(id)"]
+            if let year, year > 0 { parts.append("，\(year)年") }
+            if let rating { parts.append(String(format: "，Bangumi 评分 %.1f", rating)) }
+            if let total, total > 0 { parts.append("，共 \(total) \(isFilm ? "部" : "集")") }
+            parts.append("）。")
+            if allowingProgress {
+                let watchedCount = count ?? watched
+                if watchedCount > 0 {
+                    parts.append("用户已看集数：\(watchedCount) \(isFilm ? "部" : "集")。")
+                }
+                let furthestValue = max(watched, furthest ?? 0)
+                if furthestValue > 0 {
+                    parts.append("最高已看到第 \(furthestValue) \(isFilm ? "部" : "集")。")
+                }
+            } else {
+                parts.append("（用户已关闭观看进度读取权限，请勿询问或推测用户看到第几集。）")
+            }
+            return parts.joined()
+        case .studio(let curatedID, let personID, let name, let workCount):
+            return "用户当前正在浏览动画厂牌殿堂「\(name)」（收录 \(workCount) 部作品，curatedID: \(curatedID ?? "无")，personID: \(personID.map(String.init) ?? "无")）。"
+        case .broadcast(let weekday, let dateLabel, let watchingCount):
+            if allowingProgress {
+                return "用户当前正在浏览放送页「\(dateLabel)」（星期 \(weekday)，用户在追当日更新 \(watchingCount) 部）。"
+            }
+            return "用户当前正在浏览放送页「\(dateLabel)」（星期 \(weekday)）。"
+        case .player(let subjectID, let subjectTitle, _, let epLabel, let epTitle, let epSort, let sec):
+            if allowingProgress {
+                let timeStr = String(format: "%02d:%02d", max(0, sec / 60), max(0, sec % 60))
+                return "用户当前正在全屏观看《\(subjectTitle)》（ID: \(subjectID)）\(epLabel) \(epTitle)（序号 \(Int(epSort))，播放到 \(timeStr)）。"
+            }
+            return "用户当前正在全屏观看《\(subjectTitle)》（ID: \(subjectID)）\(epLabel) \(epTitle)（序号 \(Int(epSort))）。"
+        }
+    }
+
+    /// Highest watched episode position for detail contexts.
+    public var longestWatched: Int {
+        if case .subject(_, _, _, _, let watched, _, _, let furthest, _) = self {
+            return max(watched, furthest ?? 0)
+        }
+        return 0
+    }
+
+    /// Number of watched episodes for detail contexts.
+    public var watchedEpisodeCount: Int {
+        if case .subject(_, _, _, _, let watched, _, _, _, let count) = self {
+            return count ?? watched
+        }
+        return 0
+    }
+}
+
+// MARK: - Inline Actionable Rich Cards
+
+/// Source/meaning of a subject card so the UI never merges search results,
+/// studio works, catalog picks and recommendations into one misleading
+/// "相关番剧" group.
+public enum AISubjectCardSection: String, Codable, Sendable, Hashable {
+    case search
+    case detail
+    case studio
+    case catalog
+    case broadcast
+    case library
+    case credit
+    case recommendation
+    case related
+
+    public var title: String {
+        switch self {
+        case .search: "搜索结果"
+        case .detail: "当前作品"
+        case .studio: "厂牌 / 影人作品"
+        case .catalog: "片库筛选"
+        case .broadcast: "放送排期"
+        case .library: "追番清单"
+        case .credit: "相关代表作"
+        case .recommendation: "为你推荐"
+        case .related: "相关番剧"
+        }
+    }
+}
+
+public struct AISubjectCardData: Codable, Sendable, Identifiable, Equatable, Hashable {
+    public let id: String
+    public let title: String
+    public let subtitle: String?
+    public let posterURL: String?
+    public let rating: Double?
+    public let year: Int?
+    public let totalEpisodes: Int?
+    public var section: AISubjectCardSection?
+    /// Human-readable origin/query label (e.g. "按「科幻」筛选" or studio name)
+    /// so two consecutive tool calls in different groups stay distinguishable.
+    public var groupLabel: String?
+
+    public init(
+        id: String,
+        title: String,
+        subtitle: String? = nil,
+        posterURL: String? = nil,
+        rating: Double? = nil,
+        year: Int? = nil,
+        totalEpisodes: Int? = nil,
+        section: AISubjectCardSection? = nil,
+        groupLabel: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.posterURL = posterURL
+        self.rating = rating
+        self.year = year
+        self.totalEpisodes = totalEpisodes
+        self.section = section
+        self.groupLabel = groupLabel
+    }
+}
+
+public struct AIStudioCardData: Codable, Sendable, Identifiable, Equatable, Hashable {
+    public let id: String
+    public let curatedStudioID: String?
+    public let bangumiPersonID: Int?
+    public let name: String
+    public let subtitle: String?
+    public let artworkURL: String?
+
+    public init(
+        id: String,
+        curatedStudioID: String? = nil,
+        bangumiPersonID: Int? = nil,
+        name: String,
+        subtitle: String? = nil,
+        artworkURL: String? = nil
+    ) {
+        self.id = id
+        self.curatedStudioID = curatedStudioID
+        self.bangumiPersonID = bangumiPersonID
+        self.name = name
+        self.subtitle = subtitle
+        self.artworkURL = artworkURL
+    }
+}
+
+public struct AICreditCardData: Codable, Sendable, Identifiable, Equatable, Hashable {
+    public let id: String
+    public let bangumiID: Int
+    public let isCharacter: Bool
+    public let name: String
+    public let subtitle: String?
+    public let avatarURL: String?
+
+    public init(
+        id: String,
+        bangumiID: Int,
+        isCharacter: Bool,
+        name: String,
+        subtitle: String? = nil,
+        avatarURL: String? = nil
+    ) {
+        self.id = id
+        self.bangumiID = bangumiID
+        self.isCharacter = isCharacter
+        self.name = name
+        self.subtitle = subtitle
+        self.avatarURL = avatarURL
+    }
+}
+
+public struct AISourceCandidateCardData: Codable, Sendable, Identifiable, Equatable, Hashable {
+    public let id: String
+    public let url: String
+    public let suggestedName: String
+    public let usableRuleCount: Int
+    public let totalRuleCount: Int
+    public let formatSummary: String
+    public let skippedSummary: String?
+    public let sampleSiteNames: [String]
+    public let discoveryOrigin: String
+    public let alreadySubscribed: Bool
+
+    public init(
+        id: String? = nil,
+        url: String,
+        suggestedName: String,
+        usableRuleCount: Int,
+        totalRuleCount: Int,
+        formatSummary: String,
+        skippedSummary: String? = nil,
+        sampleSiteNames: [String] = [],
+        discoveryOrigin: String = "本地实测通过",
+        alreadySubscribed: Bool = false
+    ) {
+        self.id = id ?? url
+        self.url = url
+        self.suggestedName = suggestedName
+        self.usableRuleCount = usableRuleCount
+        self.totalRuleCount = totalRuleCount
+        self.formatSummary = formatSummary
+        self.skippedSummary = skippedSummary
+        self.sampleSiteNames = sampleSiteNames
+        self.discoveryOrigin = discoveryOrigin
+        self.alreadySubscribed = alreadySubscribed
+    }
+}
+
+public struct AISourceDoctorCardData: Codable, Sendable, Identifiable, Equatable, Hashable {
+    public enum Severity: String, Codable, Sendable, Hashable {
+        case missingSubscriptions
+        case warning
+        case healthy
+    }
+
+    public let id: String
+    public let subjectID: String?
+    public let subjectTitle: String
+    public let severity: Severity
+    public let headline: String
+    public let detail: String
+    public let activeRuleCount: Int
+    public let availableCount: Int
+    public let failedCount: Int
+    public let suggestedKeywords: [String]
+    public let canTriggerSourceSearch: Bool
+
+    public init(
+        id: String = UUID().uuidString,
+        subjectID: String?,
+        subjectTitle: String,
+        severity: Severity,
+        headline: String,
+        detail: String,
+        activeRuleCount: Int,
+        availableCount: Int,
+        failedCount: Int,
+        suggestedKeywords: [String] = [],
+        canTriggerSourceSearch: Bool = true
+    ) {
+        self.id = id
+        self.subjectID = subjectID
+        self.subjectTitle = subjectTitle
+        self.severity = severity
+        self.headline = headline
+        self.detail = detail
+        self.activeRuleCount = activeRuleCount
+        self.availableCount = availableCount
+        self.failedCount = failedCount
+        self.suggestedKeywords = suggestedKeywords
+        self.canTriggerSourceSearch = canTriggerSourceSearch
+    }
+}
+
+public struct AISeriesRoadmapCardData: Codable, Sendable, Identifiable, Equatable, Hashable {
+    public enum WatchStatus: String, Codable, Sendable, Hashable {
+        case completed
+        case watching
+        case planned
+        case unwatched
+
+        public var badgeText: String {
+            switch self {
+            case .completed: "已看 ✓"
+            case .watching: "在看 ▶"
+            case .planned: "想看"
+            case .unwatched: "未看"
+            }
+        }
+    }
+
+    public struct Step: Codable, Sendable, Identifiable, Equatable, Hashable {
+        public let id: String
+        public let title: String
+        public let year: Int?
+        public let note: String?
+        public let status: WatchStatus
+        public let posterURL: String?
+
+        public init(
+            id: String,
+            title: String,
+            year: Int? = nil,
+            note: String? = nil,
+            status: WatchStatus = .unwatched,
+            posterURL: String? = nil
+        ) {
+            self.id = id
+            self.title = title
+            self.year = year
+            self.note = note
+            self.status = status
+            self.posterURL = posterURL
+        }
+    }
+
+    public let id: String
+    public let seriesTitle: String
+    public let steps: [Step]
+
+    public init(id: String = UUID().uuidString, seriesTitle: String, steps: [Step]) {
+        self.id = id
+        self.seriesTitle = seriesTitle
+        self.steps = steps
+    }
+}
+
+public struct AICastOverlapCardData: Codable, Sendable, Identifiable, Equatable, Hashable {
+    public struct SharedWork: Codable, Sendable, Identifiable, Equatable, Hashable {
+        public let id: String
+        public let title: String
+
+        public init(id: String, title: String) {
+            self.id = id
+            self.title = title
+        }
+    }
+
+    public struct OverlapItem: Codable, Sendable, Identifiable, Equatable, Hashable {
+        public let id: String
+        public let personID: Int
+        public let personName: String
+        public let roleLabel: String
+        public let sharedWorks: [SharedWork]
+
+        public init(
+            id: String? = nil,
+            personID: Int,
+            personName: String,
+            roleLabel: String,
+            sharedWorks: [SharedWork]
+        ) {
+            self.id = id ?? "overlap-\(personID)"
+            self.personID = personID
+            self.personName = personName
+            self.roleLabel = roleLabel
+            self.sharedWorks = sharedWorks
+        }
+    }
+
+    public let id: String
+    public let subjectTitle: String
+    public let items: [OverlapItem]
+
+    public init(id: String = UUID().uuidString, subjectTitle: String, items: [OverlapItem]) {
+        self.id = id
+        self.subjectTitle = subjectTitle
+        self.items = items
+    }
+}
+
+public struct AIReviewDraftCardData: Codable, Sendable, Identifiable, Equatable, Hashable {
+    public let id: String
+    public let subjectID: String
+    public let subjectTitle: String
+    public let suggestedRate: Int?
+    public let draftText: String
+    public let tags: [String]
+
+    public init(
+        id: String = UUID().uuidString,
+        subjectID: String,
+        subjectTitle: String,
+        suggestedRate: Int? = nil,
+        draftText: String,
+        tags: [String] = []
+    ) {
+        self.id = id
+        self.subjectID = subjectID
+        self.subjectTitle = subjectTitle
+        self.suggestedRate = suggestedRate
+        self.draftText = String(draftText.prefix(380))
+        self.tags = tags
+    }
+}
+
+public struct AIWatchReportCardData: Codable, Sendable, Identifiable, Equatable, Hashable {
+    public let id: String
+    public let periodTitle: String
+    public let completedCount: Int
+    public let watchingCount: Int
+    public let plannedCount: Int
+    public let averageRating: Double?
+    public let topGenres: [String]
+    public let highlights: [String]
+    public let headline: String
+
+    public init(
+        id: String = UUID().uuidString,
+        periodTitle: String,
+        completedCount: Int,
+        watchingCount: Int,
+        plannedCount: Int,
+        averageRating: Double? = nil,
+        topGenres: [String] = [],
+        highlights: [String] = [],
+        headline: String
+    ) {
+        self.id = id
+        self.periodTitle = periodTitle
+        self.completedCount = completedCount
+        self.watchingCount = watchingCount
+        self.plannedCount = plannedCount
+        self.averageRating = averageRating
+        self.topGenres = topGenres
+        self.highlights = highlights
+        self.headline = headline
+    }
+}
+
+public enum AIRichCard: Codable, Sendable, Identifiable, Equatable, Hashable {
+    case subject(AISubjectCardData)
+    case studio(AIStudioCardData)
+    case credit(AICreditCardData)
+    case sourceCandidate(AISourceCandidateCardData)
+    case sourceDoctor(AISourceDoctorCardData)
+    case seriesRoadmap(AISeriesRoadmapCardData)
+    case castOverlap(AICastOverlapCardData)
+    case reviewDraft(AIReviewDraftCardData)
+    case watchReport(AIWatchReportCardData)
+
+    public var id: String {
+        switch self {
+        case .subject(let s): "subject:\(s.id)"
+        case .studio(let st): "studio:\(st.id)"
+        case .credit(let c): "credit:\(c.id)"
+        case .sourceCandidate(let sc): "sourceCandidate:\(sc.url)"
+        case .sourceDoctor(let sd): "sourceDoctor:\(sd.id)"
+        case .seriesRoadmap(let sr): "seriesRoadmap:\(sr.id)"
+        case .castOverlap(let co): "castOverlap:\(co.id)"
+        case .reviewDraft(let rd): "reviewDraft:\(rd.id)"
+        case .watchReport(let wr): "watchReport:\(wr.id)"
+        }
+    }
+}

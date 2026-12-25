@@ -1,0 +1,2446 @@
+#if os(iOS)
+import SwiftUI
+import UIKit
+import PhotosUI
+import DokiCore
+import DokiUI
+import DokiAI
+import DokiAppCore
+
+private struct IOSAIImagePreviewPayload: Identifiable {
+    let id = UUID()
+    let image: UIImage
+    let caption: String?
+    let sourceID: String
+}
+
+/// Full-screen theater or half-height contextual sheet for the Doki AI companion.
+struct IOSAIChatView: View {
+    @Bindable var model: AppModel
+    var initialPageContext: AIPageContext? = nil
+    var isContextSheet: Bool = false
+    var isPresentedInSheet: Bool = false
+    var zoomNamespace: Namespace.ID? = nil
+    var zoomCoordinator: IOSZoomCoordinator? = nil
+    var canPullToDismiss: Bool = false
+    var onClose: () -> Void
+    var onOpenSettings: () -> Void
+    var onNavigateRoute: ((AppRoute) -> Void)? = nil
+    var onExpandFullScreen: (() -> Void)? = nil
+    /// Root hook so explicitly clearing the page banner also clears the staged
+    /// initial context and the conversation's remembered work association.
+    var onClearPageContext: (() -> Void)? = nil
+    /// Root hook for clearing only the staged initial context (e.g. when starting
+    /// a new chat or picking another conversation) without erasing the previous
+    /// conversation's remembered work association.
+    var onClearStagedContext: (() -> Void)? = nil
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dokiPureBlackDark) private var pureBlack
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
+    @Environment(\.dokiReduceMotion) private var reduceMotion
+
+    @Namespace private var aiSheetZoom
+
+    @State private var inputText = ""
+    @State private var showConversationsSheet = false
+    @State private var showPersonaSheet = false
+    @State private var personaSheetZoomSource = "ai-sheet-header-menu"
+    @State private var showModelPickerSheet = false
+    @State private var showInlineSettings = false
+    @State private var subscriptionPreviewQueue: [AISourceCandidateCardData] = []
+    @State private var activePreviewCandidate: AISourceCandidateCardData?
+    @State private var lastSubscriptionCommitted = false
+    @State private var isAutoFollowEnabled = true
+    @State private var lastScrolledConversationID: String?
+    @State private var didApplyInitialContext = false
+    @State private var subscriptionQueueTask: Task<Void, Never>?
+    @State private var scrollPhase: ScrollPhase = .idle
+    @State private var distanceFromBottom: CGFloat = 0
+    @State private var pendingAutoScrollTask: Task<Void, Never>?
+    @State private var lastAutoScrollAt: ContinuousClock.Instant = .now
+    @State private var pendingReviewDraft: AIReviewDraftCardData?
+    @State private var copiedMessageID: String?
+    @State private var stagedAttachment: AIImageAttachment?
+    @State private var stagedThumbnail: UIImage?
+    @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var showPhotoPicker = false
+    @State private var imagePreviewPayload: IOSAIImagePreviewPayload?
+    @State private var isPreparingPhoto = false
+    @State private var stagePresented = false
+    @State private var pullDismissOffset: CGFloat = 0
+    @State private var baselineMessageIDs: Set<String> = []
+    @State private var sendHapticTrigger = 0
+    @State private var dismissHapticTrigger = 0
+    @State private var richCardHapticTrigger = 0
+    @FocusState private var isInputFocused: Bool
+
+    private var ai: AICompanionModel { model.ai }
+    private var activePersona: AIPersona { ai.activePersona }
+    private var currentContext: AIPageContext? { ai.activePageContext }
+    private var isMultiPersonaConversation: Bool {
+        if ai.teaPartySecondPersonaID != nil { return true }
+        let distinctAssistantPersonas = Set(
+            ai.messages
+                .filter { $0.role == .assistant }
+                .compactMap(\.personaID)
+                .filter { !$0.isEmpty }
+        )
+        return distinctAssistantPersonas.count > 1
+    }
+
+    private let defaultStarterPrompts: [(icon: String, title: String, prompt: String)] = [
+        ("sparkles.tv.fill", "今晚有什么更新？", "帮我查一下今天有哪些动画放送更新，有没有我在追的？"),
+        ("globe", "帮我找在线片源", "帮我联网找几个能看新番的公开聚合订阅链接，先在本地实测校验再发我"),
+        ("magnifyingglass", "站内查番与厂牌", "帮我查一下京阿尼的代表作，推荐几部高分作品"),
+        ("brain.head.profile", "我的追番清单", "看看我目前「在看」清单里有哪些番，给我聊聊看番建议")
+    ]
+
+    private var pullDismissProgress: CGFloat {
+        IOSAIMotion.dismissProgress(for: pullDismissOffset)
+    }
+
+    private var chatContentPhase: Int {
+        if !ai.isActiveProviderReady { return 0 }
+        if ai.messages.isEmpty { return 1 }
+        return 2
+    }
+
+    var body: some View {
+        ZStack {
+            // Keep the full-bleed glass stage pinned to screen edges at 1.0 scale so
+            // open/close and pull-to-dismiss animations never expose white window gutters.
+            IOSAIGlassStage(
+                scheme: scheme,
+                pureBlack: pureBlack,
+                reduceTransparency: reduceTransparency,
+                isStreamingActive: ai.isStreaming
+            )
+            .opacity(pullDismissOffset > 0 ? Double(1 - pullDismissProgress * 0.55) : 1)
+
+            Group {
+                if !ai.isActiveProviderReady {
+                    unconfiguredEmptyState
+                        .transition(.opacity)
+                } else if ai.messages.isEmpty {
+                    readyEmptyState
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .opacity.combined(with: .scale(scale: 0.985, anchor: .top))
+                        )
+                } else {
+                    messageList
+                        .transition(.opacity)
+                }
+            }
+            .animation(IOSAIMotion.animation(.smooth, reduceMotion: reduceMotion), value: chatContentPhase)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                floatingTopChrome
+                    .opacity(stagePresented ? 1 : 0)
+                    .offset(y: stagePresented || reduceMotion ? 0 : -10)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                floatingComposerBar
+                    .opacity(stagePresented ? 1 : 0)
+                    .offset(y: stagePresented || reduceMotion ? 0 : 14)
+            }
+            .scaleEffect(
+                stagePresented || reduceMotion ? 1 : 0.975,
+                anchor: .topTrailing
+            )
+            .scaleEffect(
+                pullDismissOffset > 0 && !reduceMotion ? max(0.94, 1 - pullDismissProgress * 0.06) : 1,
+                anchor: .top
+            )
+            .offset(y: pullDismissOffset > 0 ? pullDismissOffset * 0.68 : 0)
+            .opacity(pullDismissOffset > 0 ? Double(1 - pullDismissProgress * 0.34) : 1)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItem, matching: .images)
+        .sheet(isPresented: $showConversationsSheet) {
+            IOSAIConversationsSheet(
+                ai: ai,
+                onConversationChanged: {
+                    onClearStagedContext?()
+                },
+                onDismiss: {
+                    showConversationsSheet = false
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .presentationBackground(.clear)
+            .iosAISheetZoomDestination(
+                sourceID: "ai-sheet-conversations",
+                in: aiSheetZoom,
+                reduceMotion: reduceMotion
+            )
+        }
+        .sheet(isPresented: $showPersonaSheet) {
+            IOSAIPersonaSheet(model: model) {
+                showPersonaSheet = false
+            }
+            .presentationDetents([.large])
+            .presentationBackground(.clear)
+            .iosAISheetZoomDestination(
+                sourceID: personaSheetZoomSource,
+                in: aiSheetZoom,
+                reduceMotion: reduceMotion
+            )
+        }
+        .sheet(isPresented: $showModelPickerSheet) {
+            IOSAIModelPickerSheet(ai: ai) {
+                showModelPickerSheet = false
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .presentationBackground(.clear)
+            .iosAISheetZoomDestination(
+                sourceID: "ai-sheet-header-menu",
+                in: aiSheetZoom,
+                reduceMotion: reduceMotion
+            )
+        }
+        .sheet(isPresented: $showInlineSettings) {
+            NavigationStack {
+                SharedAISettingsView(model: model)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("完成") { showInlineSettings = false }
+                                .fontWeight(.semibold)
+                        }
+                    }
+            }
+            .tint(nil)
+            .presentationBackground(.clear)
+        }
+        .sheet(item: $activePreviewCandidate, onDismiss: {
+            if lastSubscriptionCommitted {
+                lastSubscriptionCommitted = false
+                advanceSubscriptionPreviewQueue()
+            } else {
+                subscriptionPreviewQueue.removeAll()
+            }
+        }) { candidate in
+            SourceSubscriptionImportSheet(
+                model: model,
+                initialURL: candidate.url,
+                initialName: candidate.suggestedName
+            ) { sub in
+                lastSubscriptionCommitted = true
+                model.showToast("已添加订阅：\(sub.name)")
+            }
+        }
+        .sheet(item: $pendingReviewDraft) { draft in
+            if !draft.subjectID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               let subject = model.subject(id: draft.subjectID) {
+                SharedCollectionEditorSheet(
+                    model: model,
+                    subject: subject,
+                    prefilledComment: draft.draftText,
+                    prefilledRate: draft.suggestedRate,
+                    prefilledTags: draft.tags
+                )
+                .dokiToastOverlay(model: model)
+            } else {
+                Text("未能定位到该番剧，已取消回填。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding()
+            }
+        }
+        .fullScreenCover(item: $imagePreviewPayload) { payload in
+            IOSAIImageLightboxView(
+                image: payload.image,
+                caption: payload.caption,
+                onDismiss: {
+                    imagePreviewPayload = nil
+                }
+            )
+            .iosAISheetZoomDestination(
+                sourceID: payload.sourceID,
+                in: aiSheetZoom,
+                reduceMotion: reduceMotion
+            )
+        }
+        .onChange(of: selectedPhotoItem) { _, item in
+            guard let item else { return }
+            Task { @MainActor in
+                defer { selectedPhotoItem = nil }
+                isPreparingPhoto = true
+                defer { isPreparingPhoto = false }
+                guard let raw = try? await item.loadTransferable(type: Data.self),
+                      let uiImage = UIImage(data: raw) else {
+                    model.showToast("无法读取这张图片，换一张再试试")
+                    return
+                }
+                let profile = ai.activeProfile
+                let willUseVision = profile.currentModelDescriptor.supportsVision || profile.providerKind == .deepseek
+                guard let attachment = await IOSPlayerFrameBridge.prepareAttachment(
+                    from: uiImage,
+                    caption: nil,
+                    needsOCRFallback: !willUseVision
+                ) else {
+                    model.showToast("图片压缩失败，请重试")
+                    return
+                }
+                withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
+                    stagedAttachment = attachment
+                    stagedThumbnail = uiImage
+                }
+            }
+        }
+        .onAppear {
+            ai.reloadForCurrentScopeIfNeeded()
+            baselineMessageIDs = Set(ai.messages.map(\.id))
+            if !stagePresented {
+                withAnimation(IOSAIMotion.animation(.stage, reduceMotion: reduceMotion)) {
+                    stagePresented = true
+                }
+            }
+            if !didApplyInitialContext {
+                didApplyInitialContext = true
+                if let initialPageContext, ai.activePageContext == nil {
+                    ai.activePageContext = initialPageContext
+                } else if initialPageContext == nil {
+                    ai.restoreActiveConversationContextIfNeeded()
+                }
+            }
+        }
+        .onChange(of: ai.activeConversationID) { _, _ in
+            baselineMessageIDs = Set(ai.messages.map(\.id))
+        }
+        .onChange(of: ai.messages.isEmpty) { _, isEmpty in
+            if isEmpty {
+                lastScrolledConversationID = nil
+                baselineMessageIDs = []
+            }
+        }
+        .onChange(of: ai.isStreaming) { wasStreaming, isStreaming in
+            if wasStreaming && !isStreaming, let last = ai.messages.last, !last.richCards.isEmpty {
+                richCardHapticTrigger &+= 1
+            }
+        }
+        .onDisappear {
+            subscriptionQueueTask?.cancel()
+            subscriptionQueueTask = nil
+            pullDismissOffset = 0
+        }
+        .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.65), trigger: sendHapticTrigger)
+        .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.5), trigger: dismissHapticTrigger)
+        .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.45), trigger: richCardHapticTrigger)
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .tint(Color.primary)
+        .accessibilityIdentifier("ios-ai-chat-root")
+    }
+
+    // MARK: - Floating Top Chrome
+
+    private var floatingTopChrome: some View {
+        VStack(spacing: 4) {
+            chatHeader
+
+            if let ctx = currentContext {
+                contextBanner(ctx)
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .move(edge: .top).combined(with: .opacity)
+                    )
+            }
+        }
+        .animation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion), value: currentContext != nil)
+        .animation(IOSAIMotion.animation(.stage, reduceMotion: reduceMotion), value: isContextSheet)
+        .background(
+            IOSAIEdgeBlurVeil(
+                edge: .top,
+                scheme: scheme,
+                pureBlack: pureBlack,
+                reduceTransparency: reduceTransparency
+            )
+            .ignoresSafeArea(edges: .top)
+        )
+        .simultaneousGesture(headerPullDismissGesture)
+    }
+
+    private var headerPullDismissGesture: some Gesture {
+        DragGesture(minimumDistance: 14)
+            .onChanged { value in
+                guard canPullToDismiss, !isContextSheet else { return }
+                let dy = value.translation.height
+                let dx = abs(value.translation.width)
+                guard dy > 0, dy > dx * 1.1 else { return }
+                pullDismissOffset = dy
+            }
+            .onEnded { value in
+                guard canPullToDismiss, !isContextSheet, pullDismissOffset > 0 else { return }
+                if IOSAIMotion.shouldDismiss(
+                    translationY: value.translation.height,
+                    predictedEndY: value.predictedEndTranslation.height
+                ) {
+                    dismissHapticTrigger &+= 1
+                    isInputFocused = false
+                    pullDismissOffset = 0
+                    onClose()
+                } else {
+                    withAnimation(IOSAIMotion.animation(.gesture, reduceMotion: reduceMotion)) {
+                        pullDismissOffset = 0
+                    }
+                }
+            }
+    }
+
+    // MARK: - Chat Header
+
+    private var chatHeader: some View {
+        let avatarSize: CGFloat = isContextSheet ? 44 : 58
+        let buttonTopOffset: CGFloat = max(0, (avatarSize - 44) / 2)
+
+        return ZStack(alignment: .top) {
+            HStack(alignment: .center, spacing: 10) {
+                Button {
+                    isInputFocused = false
+                    showConversationsSheet = true
+                } label: {
+                    Image(systemName: "equal")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(IOSAIPressableStyle(pressedScale: 0.90))
+                .iosDetailGlassSurface(
+                    in: Circle(),
+                    interactive: true,
+                    reduceTransparency: reduceTransparency,
+                    scheme: scheme
+                )
+                .iosAISheetZoomSource(id: "ai-sheet-conversations", in: aiSheetZoom)
+                .accessibilityLabel("历史会话")
+                .accessibilityIdentifier("ios-ai-conversations-button")
+
+                Spacer(minLength: 0)
+
+                HStack(spacing: 0) {
+                    if isContextSheet, let onExpandFullScreen {
+                        Button(action: onExpandFullScreen) {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(IOSAIPressableStyle(pressedScale: 0.90))
+                        .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                        .accessibilityLabel("全屏展开")
+                        .accessibilityIdentifier("ios-ai-expand-fullscreen")
+                    } else {
+                        Button {
+                            // Start a fresh unbound chat while preserving the previous
+                            // conversation's remembered work context for later revisits.
+                            onClearStagedContext?()
+                            ai.createNewConversation(context: nil)
+                            isInputFocused = false
+                        } label: {
+                            Image(systemName: "square.and.pencil")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(IOSAIPressableStyle(pressedScale: 0.90))
+                        .disabled(ai.messages.isEmpty && !ai.isStreaming)
+                        .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                        .accessibilityLabel("新建对话")
+                        .accessibilityIdentifier("ios-ai-new-chat-button")
+                    }
+
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(IOSAIPressableStyle(pressedScale: 0.90))
+                    .accessibilityLabel("关闭")
+                    .accessibilityIdentifier("ios-ai-close-button")
+                }
+                .iosDetailGlassSurface(
+                    in: Capsule(),
+                    interactive: false,
+                    reduceTransparency: reduceTransparency,
+                    scheme: scheme
+                )
+            }
+            .padding(.top, buttonTopOffset)
+
+            headerPersonaAndModelMenu(avatarSize: avatarSize)
+        }
+        .padding(.horizontal, IOSMetrics.horizontalPadding)
+        .padding(.top, isPresentedInSheet ? (isContextSheet ? 10 : 16) : 4)
+        .padding(.bottom, 6)
+    }
+
+    // MARK: - Context Banner (Detail / Studio / Broadcast)
+
+    private func contextBanner(_ ctx: AIPageContext) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "sparkles")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(IOSPalette.accent)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(ctx.badgeTitle(allowingProgress: ai.allowProgressContext))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                if let subtitle = ctx.badgeSubtitle(allowingProgress: ai.allowProgressContext) {
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
+                    if let onClearPageContext {
+                        onClearPageContext()
+                    } else {
+                        ai.clearPageContext()
+                    }
+                }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(.tertiary)
+            }
+            .buttonStyle(IOSAIPressableStyle(pressedScale: 0.90))
+            .accessibilityLabel("清除页面上下文")
+            .accessibilityIdentifier("ios-ai-clear-context-button")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(
+                    scheme == .dark
+                        ? Color(white: 0.16).opacity(reduceTransparency ? 1.0 : 0.92)
+                        : Color.white.opacity(reduceTransparency ? 1.0 : 0.90)
+                )
+        )
+        .iosDetailGlassSurface(
+            in: RoundedRectangle(cornerRadius: 18, style: .continuous),
+            interactive: false,
+            reduceTransparency: reduceTransparency,
+            scheme: scheme
+        )
+        .padding(.horizontal, IOSMetrics.horizontalPadding)
+        .padding(.top, 6)
+        .padding(.bottom, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("ios-ai-context-banner")
+    }
+
+    // MARK: - Header Persona & Model Selector
+
+    private static let inlineMenuItemThreshold = 8
+
+    private func headerPersonaAndModelMenu(avatarSize: CGFloat) -> some View {
+        let models = ai.activeProfile.effectiveModels
+        let currentModelLabel = compactModelName(ai.activeProfile.currentModelDescriptor)
+
+        return Menu {
+            Section {
+                Menu {
+                    ForEach(ai.personas.prefix(Self.inlineMenuItemThreshold)) { persona in
+                        Button {
+                            ai.selectPersona(persona.id)
+                        } label: {
+                            Label(
+                                persona.name,
+                                systemImage: persona.id == activePersona.id ? "checkmark" : "person.crop.circle"
+                            )
+                        }
+                    }
+
+                    Divider()
+
+                    Button {
+                        isInputFocused = false
+                        personaSheetZoomSource = "ai-sheet-header-menu"
+                        showPersonaSheet = true
+                    } label: {
+                        Label(
+                            ai.personas.count > Self.inlineMenuItemThreshold
+                                ? "全部角色与契约库（\(ai.personas.count) 位）…"
+                                : "角色契约库…",
+                            systemImage: "person.crop.circle.badge.plus"
+                        )
+                    }
+                } label: {
+                    Label("切换看板娘 · \(activePersona.name)", systemImage: "person.crop.circle")
+                }
+
+                if ai.personas.count >= 2 {
+                    Menu {
+                        Button {
+                            ai.teaPartySecondPersonaID = nil
+                        } label: {
+                            Label(
+                                "单人对话",
+                                systemImage: ai.teaPartySecondPersonaID == nil ? "checkmark" : "person"
+                            )
+                        }
+
+                        ForEach(ai.personas.filter { $0.id != activePersona.id }) { partner in
+                            Button {
+                                ai.teaPartySecondPersonaID = partner.id
+                            } label: {
+                                Label(
+                                    partner.name,
+                                    systemImage: ai.teaPartySecondPersonaID == partner.id
+                                        ? "checkmark"
+                                        : "person.fill"
+                                )
+                            }
+                        }
+                    } label: {
+                        Label("双人茶话会", systemImage: "person.2")
+                    }
+                }
+
+                creativePlaySubmenu
+            }
+
+            Section {
+                if models.count <= Self.inlineMenuItemThreshold {
+                    Menu {
+                        ForEach(models) { descriptor in
+                            Button {
+                                ai.updateActiveProfile { $0.modelID = descriptor.id }
+                            } label: {
+                                Label(
+                                    compactModelName(descriptor),
+                                    systemImage: descriptor.id == ai.activeProfile.modelID ? "checkmark" : "cpu"
+                                )
+                            }
+                        }
+
+                        if ai.activeProfile.providerKind.supportsModelDiscovery {
+                            Divider()
+                            Button {
+                                Task { await ai.refreshModelsForActiveProfile() }
+                            } label: {
+                                Label("刷新模型列表", systemImage: "arrow.clockwise")
+                            }
+                        }
+                    } label: {
+                        Label("模型 · \(currentModelLabel)", systemImage: "cpu")
+                    }
+                } else {
+                    Button {
+                        isInputFocused = false
+                        showModelPickerSheet = true
+                    } label: {
+                        Label("模型 · \(currentModelLabel)（\(models.count)）…", systemImage: "cpu")
+                    }
+                }
+
+                if ai.activeProfile.providerKind != .appleFoundation {
+                    Button {
+                        ai.updateActiveProfile { $0.thinkingEnabled.toggle() }
+                    } label: {
+                        Label(
+                            ai.activeProfile.thinkingEnabled ? "深度思考 · 开" : "深度思考 · 关",
+                            systemImage: ai.activeProfile.thinkingEnabled
+                                ? "brain.head.profile.fill"
+                                : "brain.head.profile"
+                        )
+                    }
+                }
+            }
+
+            Section {
+                Button {
+                    isInputFocused = false
+                    showInlineSettings = true
+                } label: {
+                    Label("模型与 API 设置…", systemImage: "slider.horizontal.3")
+                }
+            }
+        } label: {
+            let teaPartyPartner = ai.teaPartySecondPersonaID.flatMap { id in
+                ai.personas.first(where: { $0.id == id })
+            }
+            VStack(spacing: isContextSheet ? -7 : -10) {
+                ZStack {
+                    if let partner = teaPartyPartner {
+                        IOSAIAvatar(persona: partner, size: avatarSize * 0.62)
+                            .overlay(
+                                Circle().stroke(
+                                    scheme == .dark ? Color.white.opacity(0.22) : Color.white.opacity(0.95),
+                                    lineWidth: 1.5
+                                )
+                            )
+                            .shadow(
+                                color: Color.black.opacity(scheme == .dark ? 0.28 : 0.10),
+                                radius: 5,
+                                y: 2
+                            )
+                            .offset(x: avatarSize * 0.44, y: 2)
+                            .transition(
+                                reduceMotion
+                                    ? .opacity
+                                    : .asymmetric(
+                                        insertion: .scale(scale: 0.6).combined(with: .opacity),
+                                        removal: .scale(scale: 0.6).combined(with: .opacity)
+                                    )
+                            )
+                    }
+
+                    IOSAIAvatarAuraRing(size: avatarSize, isActive: ai.isStreaming)
+
+                    IOSAIAvatar(persona: activePersona, size: avatarSize)
+                        .id(activePersona.id)
+                        .overlay(
+                            Circle().stroke(
+                                scheme == .dark ? Color.white.opacity(0.18) : Color.white.opacity(0.95),
+                                lineWidth: isContextSheet ? 1.5 : 2
+                            )
+                        )
+                        .shadow(
+                            color: Color.black.opacity(scheme == .dark ? 0.30 : 0.09),
+                            radius: 8,
+                            y: 3
+                        )
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .scale(scale: 0.88).combined(with: .opacity)
+                        )
+                }
+                .animation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion), value: activePersona.id)
+                .animation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion), value: teaPartyPartner?.id)
+
+                Text(headerBadgeTitle)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .contentTransition(.numericText())
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5)
+                    .background(
+                        Capsule().fill(
+                            scheme == .dark
+                                ? Color(white: 0.16).opacity(reduceTransparency ? 1.0 : 0.72)
+                                : Color.white.opacity(reduceTransparency ? 1.0 : 0.78)
+                        )
+                    )
+                    .iosDetailGlassSurface(
+                        in: Capsule(),
+                        interactive: true,
+                        reduceTransparency: reduceTransparency,
+                        scheme: scheme
+                    )
+                    .shadow(
+                        color: Color.black.opacity(scheme == .dark ? 0.28 : 0.08),
+                        radius: 6,
+                        y: 2
+                    )
+                    .fixedSize(horizontal: true, vertical: false)
+                    .animation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion), value: headerBadgeTitle)
+            }
+            .contentShape(Rectangle())
+        }
+        .iosAISheetZoomSource(id: "ai-sheet-header-menu", in: aiSheetZoom)
+        .accessibilityLabel("\(activePersona.name)，\(headerModelSubtitle)")
+        .accessibilityHint("切换看板娘、模型与玩法")
+        .accessibilityIdentifier("ios-ai-model-menu")
+    }
+
+    @ViewBuilder
+    private var creativePlaySubmenu: some View {
+        Menu {
+            creativePlayButtons
+        } label: {
+            Label("创意玩法", systemImage: "sparkles")
+        }
+    }
+
+    @ViewBuilder
+    private var creativePlayButtons: some View {
+        Button {
+            sendPrompt("给我播报一份今天的追更早报吧，看看今晚我追的番和热门新番更新！")
+        } label: {
+            Label("今日追更早报", systemImage: "newspaper")
+        }
+        .disabled(!ai.isActiveProviderReady)
+
+        Button {
+            sendPrompt("帮我生成一份我的月度宅力报告，统计已看、在追与口味基因！")
+        } label: {
+            Label("月度宅力报告", systemImage: "chart.bar.xaxis")
+        }
+        .disabled(!ai.isActiveProviderReady)
+
+        Button {
+            sendPrompt("按我的追番口味画像，帮我推荐几部还没看过的电子榨菜下饭番！")
+        } label: {
+            Label("电子榨菜片单", systemImage: "wand.and.stars")
+        }
+        .disabled(!ai.isActiveProviderReady)
+
+        Button {
+            sendPrompt("我们来玩「片荒猜番小游戏」吧！你先从站内选一部高分番剧给出 3 条不剧透的线索让我猜！")
+        } label: {
+            Label("片荒猜番", systemImage: "gamecontroller")
+        }
+        .disabled(!ai.isActiveProviderReady)
+
+        Button {
+            sendPrompt("我想用模糊记忆找一部很久以前看过的番，请先问我 3 个最关键的记忆线索，帮我锁定番名！")
+        } label: {
+            Label("记忆寻番", systemImage: "magnifyingglass.circle")
+        }
+        .disabled(!ai.isActiveProviderReady)
+    }
+
+    private var headerBadgeTitle: String {
+        let raw: String
+        if let partnerID = ai.teaPartySecondPersonaID,
+           let partner = ai.personas.first(where: { $0.id == partnerID }) {
+            raw = "\(activePersona.name) · \(partner.name)"
+        } else {
+            raw = activePersona.name
+        }
+        if raw.count > 12 {
+            return String(raw.prefix(11)) + "…"
+        }
+        return raw
+    }
+
+    /// Keeps model rows single-line inside the menu: the provider is already the
+    /// section title, so drop the repeated "DeepSeek " prefix.
+    private func compactModelName(_ descriptor: AIModelDescriptor) -> String {
+        let full = descriptor.displayName
+        let provider = ai.activeProfile.providerKind.displayName
+        if full.hasPrefix(provider + " ") {
+            return String(full.dropFirst(provider.count + 1))
+        }
+        return full
+    }
+
+    private var headerModelSubtitle: String {
+        var parts = [ai.activeProfile.currentModelDescriptor.displayName]
+        if let partnerID = ai.teaPartySecondPersonaID,
+           let partner = ai.personas.first(where: { $0.id == partnerID }) {
+            parts.append("茶话会 · \(partner.name)")
+        } else if ai.activeProfile.thinkingEnabled && ai.activeProfile.providerKind != .appleFoundation {
+            parts.append("思考")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    // MARK: - Empty States
+
+    private var unconfiguredEmptyState: some View {
+        ScrollView {
+            VStack(spacing: 22) {
+                Spacer(minLength: isContextSheet ? 28 : 96)
+
+                VStack(spacing: 8) {
+                    Text("连接你的看板娘")
+                        .font(.title2.weight(.bold))
+                    Text("配置 DeepSeek、OpenAI、Claude、Gemini 或本地 Ollama 后即可畅聊。密钥仅加密保存在本机钥匙串。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .lineSpacing(3)
+                        .padding(.horizontal, 18)
+                }
+
+                VStack(spacing: 12) {
+                    Button {
+                        showInlineSettings = true
+                    } label: {
+                        Text("前往配置模型")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: 240)
+                            .padding(.vertical, 13)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .tint(IOSPalette.accent)
+                    .accessibilityIdentifier("ios-ai-configure-button")
+
+                    Button("在系统设置中打开") {
+                        isInputFocused = false
+                        onOpenSettings()
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, IOSMetrics.horizontalPadding)
+            .padding(.bottom, 40)
+        }
+        .accessibilityIdentifier("ios-ai-empty-unconfigured")
+    }
+
+    private var readyEmptyState: some View {
+        ScrollView {
+            VStack(spacing: isContextSheet ? 12 : 24) {
+                if !isContextSheet {
+                    Spacer(minLength: 44)
+
+                    VStack(spacing: 6) {
+                        IOSAIEmptyStateGreeting(persona: activePersona)
+                        Text(ai.activeProfile.currentModelDescriptor.displayName)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .iosAIStaggerEntrance(index: 0)
+                } else {
+                    HStack(spacing: 6) {
+                        Text("快捷提问")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(ai.activeProfile.currentModelDescriptor.displayName)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.top, 10)
+                    .padding(.horizontal, 2)
+                }
+
+                if let ctx = currentContext {
+                    promptPanel(
+                        prompts: ctx.quickPrompts(allowingProgress: ai.allowProgressContext).map { (icon: "sparkles", title: $0, prompt: $0) }
+                    )
+                } else {
+                    VStack(spacing: 14) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("试试这样问")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 4)
+                            promptPanel(
+                                prompts: defaultStarterPrompts.map { (icon: $0.icon, title: $0.title, prompt: $0.prompt) }
+                            )
+                        }
+
+                        Button {
+                            personaSheetZoomSource = "ai-sheet-persona-cta"
+                            showPersonaSheet = true
+                        } label: {
+                            Label("去角色契约库召唤喜欢的番剧角色", systemImage: "person.crop.circle.badge.plus")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(IOSPalette.accent)
+                                .padding(.vertical, 6)
+                        }
+                        .buttonStyle(IOSAIPressableStyle())
+                        .iosAISheetZoomSource(id: "ai-sheet-persona-cta", in: aiSheetZoom)
+                        .iosAIStaggerEntrance(index: 5)
+                        .accessibilityIdentifier("ios-ai-open-persona-cta")
+                    }
+                }
+            }
+            .padding(.horizontal, IOSMetrics.horizontalPadding)
+            .padding(.bottom, 28)
+        }
+        .accessibilityIdentifier("ios-ai-empty-ready")
+    }
+
+    private func promptPanel(prompts: [(icon: String, title: String, prompt: String)]) -> some View {
+        IOSAIPanel(cornerRadius: 24) {
+            ForEach(Array(prompts.enumerated()), id: \.offset) { index, item in
+                if index > 0 { IOSAIPanelDivider(leadingInset: 50) }
+                Button {
+                    sendPrompt(item.prompt)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: item.icon)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(IOSPalette.accent)
+                            .frame(width: 24)
+                        Text(item.title)
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .multilineTextAlignment(.leading)
+                            .lineLimit(2)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 13)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(IOSAIPressableStyle())
+                .iosAIStaggerEntrance(index: index + 1)
+            }
+        }
+    }
+
+    // MARK: - Message Stream (Soft Bubble Conversation + Rich Cards)
+
+    private struct ChatScrollSnapshot: Equatable {
+        let offsetY: Int
+        let distanceFromBottom: Int
+    }
+
+    private var messageList: some View {
+        ScrollViewReader { proxy in
+            ZStack(alignment: .bottom) {
+                ScrollView {
+                    let messages = ai.messages
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                            let prevRole = index > 0 ? messages[index - 1].role : nil
+                            let topGap: CGFloat = {
+                                guard let prevRole else { return 0 }
+                                return prevRole == message.role ? 10 : 18
+                            }()
+                            let rowPersona = ai.persona(for: message.personaID)
+                            let showSpeakerHeader = isMultiPersonaConversation
+                                || (message.personaID != nil && rowPersona.id != activePersona.id)
+
+                            let isNewlyAdded = !baselineMessageIDs.contains(message.id)
+
+                            IOSAIMessageRow(
+                                model: model,
+                                message: message,
+                                persona: rowPersona,
+                                showSpeakerHeader: showSpeakerHeader,
+                                activeToolStatus: message.id == messages.last?.id ? ai.activeToolStatus : nil,
+                                scheme: scheme,
+                                isCopied: copiedMessageID == message.id,
+                                animateEntrance: isNewlyAdded,
+                                zoomNamespace: zoomNamespace,
+                                zoomCoordinator: zoomCoordinator,
+                                imageZoomNamespace: aiSheetZoom,
+                                onCopy: {
+                                    UIPasteboard.general.string = message.visibleText
+                                    withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
+                                        copiedMessageID = message.id
+                                    }
+                                    Task {
+                                        try? await Task.sleep(for: .seconds(1.5))
+                                        if copiedMessageID == message.id {
+                                            withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
+                                                copiedMessageID = nil
+                                            }
+                                        }
+                                    }
+                                },
+                                onOpenImage: { att, sourceID in
+                                    if let img = IOSPlayerAttachmentImageCache.image(for: message.id, base64Data: att.base64Data) {
+                                        imagePreviewPayload = IOSAIImagePreviewPayload(
+                                            image: img,
+                                            caption: att.caption,
+                                            sourceID: sourceID
+                                        )
+                                    }
+                                },
+                                onRetry: message.id == messages.last?.id && message.role == .assistant && !ai.isStreaming
+                                    ? { ai.retryLastMessage() }
+                                    : nil,
+                                onNavigate: { route in
+                                    handleNavigate(route)
+                                },
+                                onPlaySubject: { subject in
+                                    isInputFocused = false
+                                    if isContextSheet {
+                                        onClose()
+                                    }
+                                    Task { await model.playSubjectFromAI(subject) }
+                                },
+                                onPreviewSubscriptions: { selected in
+                                    beginSubscriptionPreviewQueue(selected)
+                                },
+                                onRetrySourceKeyword: { subjectID, keyword in
+                                    isInputFocused = false
+                                    onClose()
+                                    model.applySourceDoctorKeyword(keyword, for: subjectID)
+                                },
+                                onRequestSourceSearch: { subjectTitle in
+                                    sendPrompt("帮我联网找几个能看《\(subjectTitle)》或新番的公开聚合订阅链接，先在本地实测校验再发我")
+                                },
+                                onApplyReviewDraft: { draft in
+                                    isInputFocused = false
+                                    if model.subject(id: draft.subjectID) != nil {
+                                        pendingReviewDraft = draft
+                                    } else {
+                                        Task {
+                                            if await model.ensureSubjectLoadedForAI(draft.subjectID) != nil {
+                                                pendingReviewDraft = draft
+                                            } else {
+                                                UIPasteboard.general.string = draft.draftText
+                                                model.showToast("已复制短评草稿")
+                                            }
+                                        }
+                                    }
+                                }
+                            )
+                            .padding(.top, topGap)
+                            .id(message.id)
+                        }
+                        Color.clear
+                            .frame(height: 12)
+                            .id("ai-chat-bottom")
+                    }
+                    .padding(.horizontal, IOSMetrics.horizontalPadding)
+                    .padding(.top, 12)
+                    .padding(.bottom, 22)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .onScrollPhaseChange { _, newPhase in
+                    scrollPhase = newPhase
+                    if newPhase == .interacting {
+                        // Immediately yield control to the user's finger: cancel any
+                        // queued auto-follow scroll so streaming never fights gestures.
+                        pendingAutoScrollTask?.cancel()
+                        pendingAutoScrollTask = nil
+                    } else if newPhase == .idle && distanceFromBottom <= Self.reengageAutoFollowThreshold {
+                        isAutoFollowEnabled = true
+                    }
+                }
+                .onScrollGeometryChange(for: ChatScrollSnapshot.self) { geo in
+                    ChatScrollSnapshot(
+                        offsetY: Int(geo.contentOffset.y.rounded()),
+                        distanceFromBottom: Int(Self.bottomDistance(geometry: geo).rounded())
+                    )
+                } action: { oldSnap, newSnap in
+                    distanceFromBottom = CGFloat(newSnap.distanceFromBottom)
+                    if scrollPhase == .interacting {
+                        // Detach auto-follow as soon as the user drags upward or moves
+                        // off the bottom edge—never wait for a 96pt drag threshold.
+                        if newSnap.offsetY < oldSnap.offsetY - 1 || newSnap.distanceFromBottom > Int(Self.reengageAutoFollowThreshold) {
+                            isAutoFollowEnabled = false
+                            pendingAutoScrollTask?.cancel()
+                            pendingAutoScrollTask = nil
+                        }
+                    } else if scrollPhase == .decelerating {
+                        if newSnap.distanceFromBottom > Int(Self.reengageAutoFollowThreshold) {
+                            isAutoFollowEnabled = false
+                        }
+                    } else if scrollPhase == .idle && newSnap.distanceFromBottom <= Int(Self.reengageAutoFollowThreshold) {
+                        isAutoFollowEnabled = true
+                    }
+                }
+                .onAppear {
+                    let currentConvKey = ai.activeConversationID ?? "__unsaved__"
+                    guard lastScrolledConversationID != currentConvKey else { return }
+                    lastScrolledConversationID = currentConvKey
+                    isAutoFollowEnabled = true
+                    scrollToBottom(proxy, animated: false)
+                }
+                .onDisappear {
+                    pendingAutoScrollTask?.cancel()
+                    pendingAutoScrollTask = nil
+                }
+                .onChange(of: ai.activeConversationID) { _, newID in
+                    lastScrolledConversationID = newID ?? "__unsaved__"
+                    isAutoFollowEnabled = true
+                    scrollToBottom(proxy, animated: false)
+                }
+                .onChange(of: ai.messages.last?.id) { _, _ in
+                    if isAutoFollowEnabled && scrollPhase == .idle {
+                        scrollToBottom(proxy, animated: !ai.isStreaming)
+                    }
+                }
+                .onChange(of: ai.messages.last?.content.count ?? 0) { _, _ in
+                    if ai.isStreaming {
+                        scheduleAutoFollowScroll(proxy)
+                    }
+                }
+                .onChange(of: ai.messages.last?.reasoningContent?.count ?? 0) { _, _ in
+                    if ai.isStreaming {
+                        scheduleAutoFollowScroll(proxy)
+                    }
+                }
+                .onChange(of: ai.messages.last?.richCards.count ?? 0) { _, count in
+                    if count > 0 && isAutoFollowEnabled && scrollPhase == .idle {
+                        scheduleAutoFollowScroll(proxy, immediate: true, animated: true)
+                    }
+                }
+                .onChange(of: ai.activeToolStatus) { _, _ in
+                    if ai.isStreaming {
+                        scheduleAutoFollowScroll(proxy)
+                    }
+                }
+
+                if distanceFromBottom > 120 && (!isAutoFollowEnabled || scrollPhase == .idle) {
+                    Button {
+                        isAutoFollowEnabled = true
+                        scrollToBottom(proxy, animated: true)
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(IOSAIChatStyle.scrollToBottomForeground(scheme: scheme))
+                            .frame(width: 34, height: 34)
+                            .background(
+                                Circle()
+                                    .fill(IOSAIChatStyle.scrollToBottomFill(scheme: scheme))
+                                    .overlay(
+                                        Circle().strokeBorder(
+                                            scheme == .dark
+                                                ? Color.white.opacity(0.24)
+                                                : Color.white.opacity(0.76),
+                                            lineWidth: 0.9
+                                        )
+                                    )
+                                    .shadow(
+                                        color: Color.black.opacity(scheme == .dark ? 0.34 : 0.14),
+                                        radius: 8,
+                                        y: 3
+                                    )
+                            )
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(IOSAIPressableStyle(pressedScale: 0.90))
+                    .padding(.bottom, 14)
+                    .accessibilityLabel("回到底部")
+                    .accessibilityIdentifier("ios-ai-scroll-to-bottom")
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .opacity.combined(with: .scale(scale: 0.86)).combined(with: .move(edge: .bottom))
+                    )
+                }
+            }
+            .animation(
+                IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion),
+                value: distanceFromBottom > 120 && (!isAutoFollowEnabled || scrollPhase == .idle)
+            )
+        }
+    }
+
+    static let reengageAutoFollowThreshold: CGFloat = 24
+
+    /// Computes distance in points from the current scroll position to the bottom of the stream
+    /// using SwiftUI's content-space `visibleRect`, which already accounts for top/bottom
+    /// `safeAreaInset` floating chrome without double-subtracting insets.
+    static func bottomDistance(geometry geo: ScrollGeometry) -> CGFloat {
+        max(0, geo.contentSize.height - geo.visibleRect.maxY)
+    }
+
+    private func scheduleAutoFollowScroll(
+        _ proxy: ScrollViewProxy,
+        immediate: Bool = false,
+        animated: Bool = false
+    ) {
+        guard isAutoFollowEnabled,
+              scrollPhase != .interacting,
+              scrollPhase != .decelerating else { return }
+
+        let elapsed = ContinuousClock.now - lastAutoScrollAt
+        if immediate || elapsed >= .milliseconds(90) {
+            pendingAutoScrollTask?.cancel()
+            pendingAutoScrollTask = nil
+            lastAutoScrollAt = .now
+            scrollToBottom(proxy, animated: animated)
+            return
+        }
+
+        if pendingAutoScrollTask == nil {
+            pendingAutoScrollTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(90))
+                guard !Task.isCancelled else { return }
+                pendingAutoScrollTask = nil
+                guard isAutoFollowEnabled,
+                      scrollPhase != .interacting,
+                      scrollPhase != .decelerating else { return }
+                lastAutoScrollAt = .now
+                scrollToBottom(proxy, animated: animated)
+            }
+        }
+    }
+
+    private func handleNavigate(_ route: AppRoute) {
+        isInputFocused = false
+        if let onNavigateRoute {
+            // Root owns the modal close so it can record the return anchor before dismissing.
+            onNavigateRoute(route)
+        } else {
+            onClose()
+            if case .subject(let id) = route {
+                model.openSubjectFromAnyTab(id)
+            }
+        }
+    }
+
+    private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool = true) {
+        if reduceMotion || !animated {
+            proxy.scrollTo("ai-chat-bottom", anchor: .bottom)
+        } else {
+            withAnimation(.easeOut(duration: 0.16)) {
+                proxy.scrollTo("ai-chat-bottom", anchor: .bottom)
+            }
+        }
+    }
+
+    // MARK: - Floating Single-Row Liquid Glass Capsule Composer
+
+    private var floatingComposerBar: some View {
+        let canSend = ai.isActiveProviderReady
+            && (!inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || stagedAttachment != nil)
+        let supportsThinking = ai.activeProfile.providerKind != .appleFoundation && ai.isActiveProviderReady
+
+        return VStack(spacing: 8) {
+            if let thumb = stagedThumbnail, let att = stagedAttachment {
+                HStack(spacing: 10) {
+                    Button {
+                        imagePreviewPayload = IOSAIImagePreviewPayload(
+                            image: thumb,
+                            caption: att.caption,
+                            sourceID: "ai-staged-image"
+                        )
+                    } label: {
+                        Image(uiImage: thumb)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 46, height: 46)
+                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .iosAISheetZoomSource(id: "ai-staged-image", in: aiSheetZoom)
+                    }
+                    .buttonStyle(IOSAIPressableStyle(pressedScale: 0.94))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("已选择图片")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text("输入问题一起发送，或直接发送让\(activePersona.name)看图")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    Button {
+                        withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
+                            stagedAttachment = nil
+                            stagedThumbnail = nil
+                        }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.tertiary)
+                            .frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(IOSAIPressableStyle(pressedScale: 0.90))
+                    .accessibilityLabel("移除已选图片")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .iosDetailGlassSurface(
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous),
+                    interactive: false,
+                    reduceTransparency: reduceTransparency,
+                    scheme: scheme
+                )
+                .transition(
+                    reduceMotion
+                        ? .opacity
+                        : .move(edge: .bottom).combined(with: .opacity).combined(with: .scale(scale: 0.96, anchor: .bottom))
+                )
+            }
+
+            HStack(alignment: .bottom, spacing: 4) {
+                composerLeadingMenu
+
+                TextField(
+                    ai.isActiveProviderReady ? "发消息" : "请先配置模型 API Key",
+                    text: $inputText,
+                    axis: .vertical
+                )
+                .font(.body)
+                .lineLimit(1...5)
+                .textFieldStyle(.plain)
+                .padding(.vertical, 12)
+                .focused($isInputFocused)
+                .disabled(!ai.isActiveProviderReady)
+                .accessibilityIdentifier("ios-ai-input-field")
+
+                composerTrailingActions(canSend: canSend, supportsThinking: supportsThinking)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .frame(minHeight: 50)
+            .iosDetailGlassSurface(
+                in: RoundedRectangle(cornerRadius: 25, style: .continuous),
+                interactive: false,
+                reduceTransparency: reduceTransparency,
+                scheme: scheme
+            )
+            .shadow(
+                color: Color.black.opacity(scheme == .dark ? 0.28 : 0.06),
+                radius: 10,
+                y: 3
+            )
+            .animation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion), value: inputText.isEmpty)
+        }
+        .animation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion), value: stagedThumbnail != nil)
+        .padding(.horizontal, IOSMetrics.horizontalPadding)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+        .background(
+            IOSAIEdgeBlurVeil(
+                edge: .bottom,
+                scheme: scheme,
+                pureBlack: pureBlack,
+                reduceTransparency: reduceTransparency
+            )
+            .ignoresSafeArea(edges: .bottom)
+        )
+    }
+
+    @ViewBuilder
+    private var composerLeadingMenu: some View {
+        if ai.isActiveProviderReady {
+            Menu {
+                Button {
+                    isInputFocused = false
+                    showPhotoPicker = true
+                } label: {
+                    Label("选择图片", systemImage: "photo")
+                }
+
+                Section("快捷玩法") {
+                    creativePlayButtons
+                }
+            } label: {
+                Group {
+                    if isPreparingPhoto {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "plus")
+                            .font(.system(size: 19, weight: .regular))
+                    }
+                }
+                .foregroundStyle(stagedAttachment != nil ? IOSPalette.accent : Color.primary)
+                .frame(width: 40, height: 44)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("发送图片与快捷玩法")
+            .accessibilityIdentifier("ios-ai-photo-picker-button")
+        } else {
+            Image(systemName: "plus")
+                .font(.system(size: 19, weight: .regular))
+                .foregroundStyle(.tertiary)
+                .frame(width: 40, height: 44)
+        }
+    }
+
+    private func composerTrailingActions(canSend: Bool, supportsThinking: Bool) -> some View {
+        let isStreaming = ai.isStreaming
+        let primaryFill: Color = {
+            if isStreaming {
+                return Color.primary
+            }
+            return canSend
+                ? IOSAIChatStyle.scrollToBottomFill(scheme: scheme)
+                : Color.primary.opacity(scheme == .dark ? 0.10 : 0.06)
+        }()
+        let primaryForeground: Color = {
+            if isStreaming {
+                return Color(uiColor: .systemBackground)
+            }
+            return canSend
+                ? IOSAIChatStyle.userBubbleText(scheme: scheme)
+                : Color.secondary.opacity(0.65)
+        }()
+
+        return HStack(spacing: 2) {
+            if supportsThinking {
+                Button {
+                    withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
+                        ai.updateActiveProfile { $0.thinkingEnabled.toggle() }
+                    }
+                } label: {
+                    Image(systemName: ai.activeProfile.thinkingEnabled ? "brain.head.profile.fill" : "brain.head.profile")
+                        .font(.system(size: 15, weight: .medium))
+                        .contentTransition(.symbolEffect(.replace))
+                        .symbolEffect(.bounce, value: ai.activeProfile.thinkingEnabled && !reduceMotion)
+                        .foregroundStyle(
+                            ai.activeProfile.thinkingEnabled
+                                ? IOSPalette.accent
+                                : Color.primary.opacity(0.45)
+                        )
+                        .frame(width: 34, height: 34)
+                        .background(
+                            Circle().fill(
+                                ai.activeProfile.thinkingEnabled
+                                    ? IOSPalette.accent.opacity(scheme == .dark ? 0.24 : 0.14)
+                                    : Color.clear
+                            )
+                        )
+                        .frame(width: 36, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(IOSAIPressableStyle(pressedScale: 0.88))
+                .sensoryFeedback(.selection, trigger: ai.activeProfile.thinkingEnabled)
+                .accessibilityLabel(ai.activeProfile.thinkingEnabled ? "关闭思考模式" : "开启思考模式")
+                .accessibilityIdentifier("ios-ai-quick-thinking-toggle")
+            }
+
+            Button {
+                if isStreaming {
+                    ai.stopStreaming()
+                } else {
+                    let draft = inputText
+                    let attachment = stagedAttachment
+                    withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
+                        inputText = ""
+                        stagedAttachment = nil
+                        stagedThumbnail = nil
+                    }
+                    sendPrompt(draft, imageAttachment: attachment)
+                }
+            } label: {
+                Image(systemName: isStreaming ? "stop.fill" : "arrow.up")
+                    .font(isStreaming ? .caption.weight(.bold) : .subheadline.weight(.bold))
+                    .contentTransition(.symbolEffect(.replace))
+                    .foregroundStyle(primaryForeground)
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(primaryFill))
+                    .scaleEffect((isStreaming || canSend || reduceMotion) ? 1.0 : 0.93)
+                    .frame(width: 40, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(IOSAIPressableStyle(pressedScale: 0.88))
+            .disabled(!isStreaming && !canSend)
+            .accessibilityLabel(isStreaming ? "停止生成" : "发送")
+            .accessibilityIdentifier(isStreaming ? "ios-ai-stop-button" : "ios-ai-send-button")
+        }
+        .animation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion), value: isStreaming)
+        .animation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion), value: canSend)
+    }
+
+    private func sendPrompt(_ prompt: String, imageAttachment: AIImageAttachment? = nil) {
+        guard ai.isActiveProviderReady else { return }
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || imageAttachment != nil else { return }
+        sendHapticTrigger &+= 1
+        isInputFocused = false
+        isAutoFollowEnabled = true
+        let finalPrompt = trimmed.isEmpty && imageAttachment != nil
+            ? "帮我看看这张图片里的内容"
+            : trimmed
+        ai.sendMessage(finalPrompt, pageContext: currentContext, imageAttachment: imageAttachment)
+    }
+
+    private func beginSubscriptionPreviewQueue(_ selected: [AISourceCandidateCardData]) {
+        guard !selected.isEmpty else { return }
+        subscriptionQueueTask?.cancel()
+        subscriptionQueueTask = nil
+        isInputFocused = false
+        lastSubscriptionCommitted = false
+        subscriptionPreviewQueue = Array(selected.dropFirst())
+        activePreviewCandidate = selected.first
+    }
+
+    private func advanceSubscriptionPreviewQueue() {
+        guard activePreviewCandidate == nil, !subscriptionPreviewQueue.isEmpty else { return }
+        let next = subscriptionPreviewQueue.removeFirst()
+        subscriptionQueueTask?.cancel()
+        subscriptionQueueTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(220))
+            guard !Task.isCancelled else { return }
+            subscriptionQueueTask = nil
+            activePreviewCandidate = next
+        }
+    }
+
+}
+
+// MARK: - Bubble Message Row
+
+private struct IOSAIMessageRow: View {
+    @Bindable var model: AppModel
+    let message: AIMessageRecord
+    let persona: AIPersona
+    let showSpeakerHeader: Bool
+    let activeToolStatus: String?
+    let scheme: ColorScheme
+    let isCopied: Bool
+    let animateEntrance: Bool
+    var zoomNamespace: Namespace.ID? = nil
+    var zoomCoordinator: IOSZoomCoordinator? = nil
+    let imageZoomNamespace: Namespace.ID
+    let onCopy: () -> Void
+    let onOpenImage: (AIImageAttachment, String) -> Void
+    let onRetry: (() -> Void)?
+    let onNavigate: (AppRoute) -> Void
+    let onPlaySubject: (Subject) -> Void
+    let onPreviewSubscriptions: ([AISourceCandidateCardData]) -> Void
+    let onRetrySourceKeyword: (String, String) -> Void
+    let onRequestSourceSearch: (String) -> Void
+    let onApplyReviewDraft: (AIReviewDraftCardData) -> Void
+
+    @State private var isReasoningExpanded = false
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
+    @Environment(\.dokiReduceMotion) private var reduceMotion
+
+    private var hasWideMarkdownContent: Bool {
+        let text = message.visibleText
+        return text.contains("\n|") || text.hasPrefix("|") || text.contains("```")
+    }
+
+    var body: some View {
+        Group {
+            if message.role == .user {
+                userBubble
+            } else {
+                assistantBubbleBlock
+            }
+        }
+        .iosAIMessageEntrance(isUser: message.role == .user, animateOnAppear: animateEntrance)
+    }
+
+    private var userBubble: some View {
+        let imageSourceID = "ai-msg-img-\(message.id)"
+        return HStack {
+            Spacer(minLength: 52)
+            VStack(alignment: .trailing, spacing: 6) {
+                if let att = message.imageAttachment,
+                   let img = IOSPlayerAttachmentImageCache.image(for: message.id, base64Data: att.base64Data) {
+                    Button {
+                        onOpenImage(att, imageSourceID)
+                    } label: {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 180, height: 102)
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .overlay(alignment: .bottomTrailing) {
+                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(6)
+                                    .background(Circle().fill(Color.black.opacity(0.45)))
+                                    .padding(6)
+                            }
+                            .iosAISheetZoomSource(id: imageSourceID, in: imageZoomNamespace)
+                    }
+                    .buttonStyle(IOSAIPressableStyle(pressedScale: 0.96))
+                    .accessibilityLabel("查看大图")
+                    if let cap = att.caption?.trimmingCharacters(in: .whitespacesAndNewlines), !cap.isEmpty {
+                        Label(cap, systemImage: "viewfinder")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Text(message.visibleText)
+                    .font(.body)
+                    .lineSpacing(3)
+                    .foregroundStyle(IOSAIChatStyle.userBubbleText(scheme: scheme))
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 11)
+                    .background(
+                        RoundedRectangle(cornerRadius: 21, style: .continuous)
+                            .fill(IOSAIChatStyle.userBubbleFill(scheme: scheme, reduceTransparency: reduceTransparency))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 21, style: .continuous)
+                                    .strokeBorder(
+                                        scheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.45),
+                                        lineWidth: 0.5
+                                    )
+                            )
+                    )
+                    .contextMenu {
+                        Button("复制", systemImage: "doc.on.doc", action: onCopy)
+                    }
+            }
+        }
+    }
+
+    private var assistantBubbleBlock: some View {
+        let trailingBreathingRoom: CGFloat = hasWideMarkdownContent ? 10 : 34
+        let hasBubbleBody = (message.reasoningContent?.isEmpty == false)
+            || (activeToolStatus != nil && message.state == .streaming)
+            || !message.toolStatusNotes.isEmpty
+            || !message.visibleText.isEmpty
+            || message.state == .streaming
+
+        return VStack(alignment: .leading, spacing: 8) {
+            if showSpeakerHeader || message.state == .cancelled {
+                HStack(spacing: 6) {
+                    if showSpeakerHeader {
+                        IOSAIAvatar(persona: persona, size: 22)
+                        Text(persona.name)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    if message.state == .cancelled {
+                        Text(showSpeakerHeader ? "· 已停止" : "已停止")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.leading, 4)
+            }
+
+            if hasBubbleBody {
+                HStack(alignment: .top, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if let activeToolStatus, message.state == .streaming {
+                            IOSAIAnimatedToolStatusLabel(status: activeToolStatus)
+                                .transition(.opacity)
+                        } else if hasProcessMetadata {
+                            processDisclosure
+                        }
+
+                        if !message.visibleText.isEmpty {
+                            IOSAIMarkdownView(
+                                text: message.visibleText,
+                                scheme: scheme,
+                                style: .editorial,
+                                expandsToFullWidth: false
+                            )
+                        } else if message.state == .streaming && activeToolStatus == nil {
+                            IOSAIAnimatedToolStatusLabel(
+                                status: message.reasoningContent == nil ? "正在思考…" : "正在生成回复…",
+                                font: .subheadline
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 13)
+                    .background(
+                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            .fill(IOSAIChatStyle.assistantBubbleFill(scheme: scheme, reduceTransparency: reduceTransparency))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                    .strokeBorder(
+                                        IOSAIChatStyle.assistantBubbleBorder(scheme: scheme, reduceTransparency: reduceTransparency),
+                                        lineWidth: 0.6
+                                    )
+                            )
+                    )
+                    .contextMenu {
+                        if !message.visibleText.isEmpty {
+                            Button("复制", systemImage: "doc.on.doc", action: onCopy)
+                        }
+                        if let onRetry {
+                            Button("重新生成", systemImage: "arrow.clockwise", action: onRetry)
+                        }
+                    }
+
+                    Spacer(minLength: trailingBreathingRoom)
+                }
+            }
+
+            if !message.richCards.isEmpty && message.state != .streaming {
+                IOSAIRichCardsRail(
+                    model: model,
+                    cards: message.richCards,
+                    scheme: scheme,
+                    messageID: message.id,
+                    zoomNamespace: zoomNamespace,
+                    zoomCoordinator: zoomCoordinator,
+                    onNavigate: onNavigate,
+                    onPlaySubject: onPlaySubject,
+                    onPreviewSubscriptions: onPreviewSubscriptions,
+                    onRetrySourceKeyword: onRetrySourceKeyword,
+                    onRequestSourceSearch: onRequestSourceSearch,
+                    onApplyReviewDraft: onApplyReviewDraft
+                )
+                .padding(.trailing, 8)
+                .iosAIRichCardsEntrance()
+            }
+
+            if case .failed(let errorText) = message.state {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.red)
+                    Text(errorText)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+                .background(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(Color.red.opacity(scheme == .dark ? 0.18 : 0.09))
+                )
+                .padding(.trailing, 34)
+            }
+
+            if message.state != .streaming && onRetry != nil {
+                HStack(spacing: 0) {
+                    if !message.content.isEmpty {
+                        Button(action: onCopy) {
+                            Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                                .font(.caption.weight(.medium))
+                                .contentTransition(.symbolEffect(.replace))
+                                .foregroundStyle(isCopied ? IOSPalette.accent : Color.secondary.opacity(0.7))
+                                .frame(width: 36, height: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(IOSAIPressableStyle(pressedScale: 0.88))
+                        .sensoryFeedback(.success, trigger: isCopied)
+                        .accessibilityLabel(isCopied ? "已复制" : "复制")
+                    }
+
+                    if let onRetry {
+                        Button(action: onRetry) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.tertiary)
+                                .frame(width: 36, height: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(IOSAIPressableStyle(pressedScale: 0.88))
+                        .accessibilityLabel("重新生成")
+                        .accessibilityIdentifier("ios-ai-retry-button")
+                    }
+                }
+                .padding(.leading, 4)
+                .padding(.top, -2)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var hasProcessMetadata: Bool {
+        (message.reasoningContent?.isEmpty == false) || !message.toolStatusNotes.isEmpty
+    }
+
+    private var processDisclosureSummary: String {
+        let hasReasoning = (message.reasoningContent?.isEmpty == false)
+        let toolCount = message.toolStatusNotes.count
+        if message.state == .streaming && message.content.isEmpty && hasReasoning {
+            return toolCount > 0 ? "深度思考中 · 已完成 \(toolCount) 项查询" : "深度思考中"
+        }
+        if hasReasoning && toolCount > 0 {
+            return "已思考 · 完成 \(toolCount) 项查询"
+        }
+        if let reasoning = message.reasoningContent, !reasoning.isEmpty {
+            return "已深度思考 · \(reasoning.count) 字"
+        }
+        return "已完成 \(toolCount) 项查询"
+    }
+
+    private var processDisclosure: some View {
+        let hasReasoning = (message.reasoningContent?.isEmpty == false)
+        let isThinkingLive = message.state == .streaming && message.content.isEmpty && hasReasoning
+
+        return VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(IOSAIMotion.animation(.smooth, reduceMotion: reduceMotion)) {
+                    isReasoningExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    if isThinkingLive {
+                        IOSAIThinkingPulseDots(dotSize: 4)
+                    } else {
+                        Image(systemName: hasReasoning ? "brain.head.profile" : "checkmark.circle")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(hasReasoning ? Color.secondary : IOSPalette.accent)
+                    }
+                    if isThinkingLive {
+                        IOSAIShimmerText(text: processDisclosureSummary, font: .footnote, baseColor: .secondary)
+                            .lineLimit(1)
+                    } else {
+                        Text(processDisclosureSummary)
+                            .font(.footnote)
+                            .lineLimit(1)
+                    }
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(isReasoningExpanded ? 180 : 0))
+                }
+                .foregroundStyle(.secondary)
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(IOSAIPressableStyle(pressedScale: 0.97))
+            .accessibilityIdentifier("ios-ai-reasoning-toggle")
+
+            if isReasoningExpanded {
+                HStack(alignment: .top, spacing: 10) {
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(Color.secondary.opacity(0.28))
+                        .frame(width: 2.5)
+                    VStack(alignment: .leading, spacing: 8) {
+                        if !message.toolStatusNotes.isEmpty {
+                            VStack(alignment: .leading, spacing: 5) {
+                                ForEach(message.toolStatusNotes, id: \.self) { note in
+                                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 9, weight: .bold))
+                                            .foregroundStyle(IOSPalette.accent)
+                                        Text(note)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                            }
+                        }
+
+                        if let reasoning = message.reasoningContent, !reasoning.isEmpty {
+                            Text(reasoning)
+                                .font(.footnote)
+                                .lineSpacing(3.5)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                .padding(.leading, 4)
+                .padding(.vertical, 2)
+                .transition(
+                    reduceMotion
+                        ? .opacity
+                        : .opacity.combined(with: .move(edge: .top))
+                )
+            }
+        }
+        .clipped()
+    }
+}
+
+// MARK: - Conversations History Sheet
+
+struct IOSAIConversationsSheet: View {
+    @Bindable var ai: AICompanionModel
+    var onConversationChanged: (() -> Void)? = nil
+    let onDismiss: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dokiPureBlackDark) private var pureBlack
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+
+            if ai.conversations.isEmpty {
+                emptyState
+            } else {
+                historyList
+                Text("左滑可删除对话")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .padding(.top, 8)
+                    .padding(.bottom, 10)
+            }
+        }
+        .background(
+            IOSAIGlassStage(
+                scheme: scheme,
+                pureBlack: pureBlack,
+                reduceTransparency: reduceTransparency
+            )
+        )
+        .tint(Color.primary)
+    }
+
+    // MARK: Header
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(IOSAIPressableStyle(pressedScale: 0.90))
+            .iosDetailGlassSurface(
+                in: Circle(),
+                interactive: true,
+                reduceTransparency: reduceTransparency,
+                scheme: scheme
+            )
+            .accessibilityLabel("关闭")
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("历史对话")
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(.primary)
+                Text(headerSubtitle)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 0)
+
+            Button {
+                onConversationChanged?()
+                ai.createNewConversation()
+                onDismiss()
+            } label: {
+                Image(systemName: "square.and.pencil")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(IOSAIPressableStyle(pressedScale: 0.90))
+            .iosDetailGlassSurface(
+                in: Circle(),
+                interactive: true,
+                reduceTransparency: reduceTransparency,
+                scheme: scheme
+            )
+            .accessibilityLabel("新建对话")
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+    }
+
+    private var headerSubtitle: String {
+        ai.conversations.isEmpty
+            ? "记录只保存在这台设备"
+            : "最近对话 · \(ai.conversations.count) 条"
+    }
+
+    // MARK: History List
+
+    private var historyList: some View {
+        List {
+            ForEach(Array(ai.conversations.enumerated()), id: \.element.id) { index, conversation in
+                let isActive = conversation.id == ai.activeConversationID
+                VStack(spacing: 0) {
+                    conversationRow(conversation)
+                    if index < ai.conversations.count - 1 {
+                        IOSAIPanelDivider(leadingInset: 64)
+                    }
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(
+                    IOSAICardTone.rowBackground(
+                        isHighlighted: isActive,
+                        scheme: scheme,
+                        reduceTransparency: reduceTransparency
+                    )
+                )
+                .listRowSeparator(.hidden)
+                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                    Button(role: .destructive) {
+                        ai.deleteConversation(conversation.id)
+                    } label: {
+                        Label("删除", systemImage: "trash")
+                    }
+                    .tint(.red)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .listRowSpacing(0)
+        .scrollContentBackground(.hidden)
+        .scrollIndicators(.hidden)
+        .environment(\.defaultMinListRowHeight, 0)
+    }
+
+    private func conversationRow(_ conversation: AIConversationRecord) -> some View {
+        let isActive = conversation.id == ai.activeConversationID
+        let persona = resolvedPersona(for: conversation)
+        let relativeTime = conversation.updatedAt.formatted(.relative(presentation: .named))
+
+        return Button {
+            onConversationChanged?()
+            ai.selectConversation(conversation.id)
+            onDismiss()
+        } label: {
+            HStack(alignment: .center, spacing: 12) {
+                leadingBadge(persona: persona, isActive: isActive)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(conversation.title)
+                        .font(.callout.weight(isActive ? .semibold : .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Text(relativeTime)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+
+                Spacer(minLength: 8)
+
+                if isActive {
+                    Image(systemName: "checkmark")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(IOSPalette.accent)
+                        .padding(.trailing, 2)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(
+            isActive
+                ? "\(conversation.title)，\(relativeTime)，当前对话"
+                : "\(conversation.title)，\(relativeTime)"
+        )
+    }
+
+    @ViewBuilder
+    private func leadingBadge(persona: AIPersona?, isActive: Bool) -> some View {
+        if let persona {
+            IOSAIAvatar(persona: persona, size: 36)
+        } else {
+            ZStack {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(
+                        isActive
+                            ? IOSPalette.accent.opacity(scheme == .dark ? 0.22 : 0.14)
+                            : Color.primary.opacity(scheme == .dark ? 0.08 : 0.05)
+                    )
+                Image(systemName: isActive ? "bubble.left.and.text.bubble.right.fill" : "bubble.left")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(isActive ? IOSPalette.accent : .secondary)
+            }
+            .frame(width: 36, height: 36)
+        }
+    }
+
+    private func resolvedPersona(for conversation: AIConversationRecord) -> AIPersona? {
+        guard let id = conversation.personaID, !id.isEmpty else { return nil }
+        return ai.personas.first(where: { $0.id == id })
+    }
+
+    // MARK: Empty State
+
+    private var emptyState: some View {
+        VStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(IOSPalette.accent.opacity(scheme == .dark ? 0.16 : 0.10))
+                Image(systemName: "bubble.left.and.bubble.right")
+                    .font(.title2.weight(.medium))
+                    .foregroundStyle(IOSPalette.accent)
+            }
+            .frame(width: 76, height: 76)
+
+            VStack(spacing: 5) {
+                Text("还没有历史对话")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                Text("发出第一条消息后，这里会自动保存至本机。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, 24)
+        .padding(.top, 36)
+        .padding(.bottom, 48)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: - Searchable Model Picker Sheet (for providers with > 8 models)
+
+struct IOSAIModelPickerSheet: View {
+    @Bindable var ai: AICompanionModel
+    let onDismiss: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dokiPureBlackDark) private var pureBlack
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
+
+    @State private var searchQuery = ""
+
+    private var allModels: [AIModelDescriptor] {
+        ai.activeProfile.effectiveModels
+    }
+
+    private var filteredModels: [AIModelDescriptor] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return allModels }
+        return allModels.filter { item in
+            item.displayName.localizedCaseInsensitiveContains(q)
+                || item.id.localizedCaseInsensitiveContains(q)
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            searchBar
+
+            if filteredModels.isEmpty {
+                emptySearchState
+            } else {
+                modelList
+            }
+        }
+        .background(
+            IOSAIGlassStage(
+                scheme: scheme,
+                pureBlack: pureBlack,
+                reduceTransparency: reduceTransparency
+            )
+        )
+        .tint(Color.primary)
+        .accessibilityIdentifier("ios-ai-model-picker-sheet")
+    }
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(IOSAIPressableStyle(pressedScale: 0.90))
+            .iosDetailGlassSurface(
+                in: Circle(),
+                interactive: true,
+                reduceTransparency: reduceTransparency,
+                scheme: scheme
+            )
+            .accessibilityLabel("关闭")
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("选择模型")
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(.primary)
+                Text("\(ai.activeProfile.providerKind.displayName) · \(allModels.count) 个可用")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 0)
+
+            if ai.activeProfile.providerKind.supportsModelDiscovery {
+                Button {
+                    Task { await ai.refreshModelsForActiveProfile() }
+                } label: {
+                    Group {
+                        if ai.isRefreshingModels {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.primary)
+                        }
+                    }
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(IOSAIPressableStyle(pressedScale: 0.90))
+                .disabled(ai.isRefreshingModels)
+                .iosDetailGlassSurface(
+                    in: Circle(),
+                    interactive: true,
+                    reduceTransparency: reduceTransparency,
+                    scheme: scheme
+                )
+                .accessibilityLabel("刷新模型列表")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 10)
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.secondary)
+
+            TextField("搜索模型名称或 ID", text: $searchQuery)
+                .font(.callout)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("ios-ai-model-search-field")
+
+            if !searchQuery.isEmpty {
+                Button {
+                    searchQuery = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清除搜索")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .iosDetailGlassSurface(
+            in: Capsule(),
+            interactive: false,
+            reduceTransparency: reduceTransparency,
+            scheme: scheme
+        )
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+    }
+
+    private var modelList: some View {
+        List {
+            ForEach(Array(filteredModels.enumerated()), id: \.element.id) { index, descriptor in
+                let isSelected = descriptor.id == ai.activeProfile.modelID
+                VStack(spacing: 0) {
+                    modelRow(descriptor)
+                    if index < filteredModels.count - 1 {
+                        IOSAIPanelDivider(leadingInset: 16)
+                    }
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(
+                    IOSAICardTone.rowBackground(
+                        isHighlighted: isSelected,
+                        scheme: scheme,
+                        reduceTransparency: reduceTransparency
+                    )
+                )
+                .listRowSeparator(.hidden)
+            }
+        }
+        .listStyle(.insetGrouped)
+        .listRowSpacing(0)
+        .scrollContentBackground(.hidden)
+        .scrollIndicators(.hidden)
+        .environment(\.defaultMinListRowHeight, 0)
+    }
+
+    private func modelRow(_ descriptor: AIModelDescriptor) -> some View {
+        let isSelected = descriptor.id == ai.activeProfile.modelID
+        let provider = ai.activeProfile.providerKind.displayName
+        let title = descriptor.displayName.hasPrefix(provider + " ")
+            ? String(descriptor.displayName.dropFirst(provider.count + 1))
+            : descriptor.displayName
+        let capabilities = [
+            descriptor.supportsThinking ? "思考" : nil,
+            descriptor.supportsVision ? "看图" : nil,
+            descriptor.supportsNativeWebSearch ? "联网" : nil
+        ].compactMap { $0 }
+
+        return Button {
+            ai.updateActiveProfile { $0.modelID = descriptor.id }
+            onDismiss()
+        } label: {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.callout.weight(isSelected ? .semibold : .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    HStack(spacing: 6) {
+                        if descriptor.id != title {
+                            Text(descriptor.id)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        if !capabilities.isEmpty {
+                            Text(capabilities.joined(separator: " · "))
+                                .font(.caption2)
+                                .foregroundStyle(IOSPalette.accent.opacity(0.9))
+                                .lineLimit(1)
+                        }
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(IOSPalette.accent)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var emptySearchState: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.title2)
+                .foregroundStyle(.tertiary)
+            Text("没有匹配的模型")
+                .font(.headline)
+                .foregroundStyle(.primary)
+            Text("试试搜索其他关键词，或点击右上角刷新模型列表。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, 24)
+        .padding(.bottom, 40)
+    }
+}
+
+// MARK: - Empty State Greeting
+
+/// Picks one random greeting on creation and re-rolls only when the persona
+/// changes, so ordinary body updates never flicker the headline.
+private struct IOSAIEmptyStateGreeting: View {
+    let persona: AIPersona
+    @Environment(\.dokiReduceMotion) private var reduceMotion
+    @State private var greeting: String
+
+    init(persona: AIPersona) {
+        self.persona = persona
+        _greeting = State(initialValue: IOSAIEmptyGreetings.random(for: persona))
+    }
+
+    var body: some View {
+        Text(greeting)
+            .font(.title3.weight(.bold))
+            .multilineTextAlignment(.center)
+            .id(greeting)
+            .transition(
+                reduceMotion
+                    ? .opacity
+                    : .opacity.combined(with: .scale(scale: 0.97))
+            )
+            .animation(IOSAIMotion.animation(.smooth, reduceMotion: reduceMotion), value: greeting)
+            .accessibilityIdentifier("ios-ai-empty-greeting")
+            .onChange(of: persona.id) { _, _ in
+                greeting = IOSAIEmptyGreetings.random(for: persona)
+            }
+            .onChange(of: persona.name) { _, _ in
+                greeting = IOSAIEmptyGreetings.random(for: persona)
+            }
+    }
+}
+#endif

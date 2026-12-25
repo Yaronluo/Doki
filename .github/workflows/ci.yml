@@ -1,0 +1,38 @@
+name: Docs, Privacy & Python Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Docs, Privacy Guard & Python Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check docs, links, privacy guard & zero bundled rules
+        run: python3 scripts/check-docs.py
+
+      - name: Check opt-in test list sync
+        run: python3 scripts/sync-opt-in-tests.py --check
+
+      - name: Check trailing whitespace and conflict markers
+        run: git diff --check
+
+      - name: Run SyncServer unit tests
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s SyncServer -p 'test_*.py'
+
+      - name: Run scripts unit tests
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/tests

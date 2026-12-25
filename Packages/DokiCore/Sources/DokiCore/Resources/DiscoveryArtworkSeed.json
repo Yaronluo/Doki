@@ -1,0 +1,48 @@
+{
+  "expiresAt": "2027-01-01T00:00:00Z",
+  "entries": {
+    "554779": {
+      "backdrop": "/kuYMjcQ6BeLTBYUR1l1T8W8ZMcf.jpg",
+      "logo": "/snstmsNtOLla33P5z67jU1PFuIy.png",
+      "logoAspect": 1.547
+    },
+    "622288": {
+      "backdrop": "/qFELvRyy0C0vxYcKBQEX7BDe4vO.jpg",
+      "logo": "/qhMHaFn7AKw1SiL9JOU5UvkMewg.png",
+      "logoAspect": 1.373
+    },
+    "513878": {
+      "backdrop": "/bknKZO7DWVYKeByuJMnGI46PFZg.jpg",
+      "logo": "/svlEGMDy2whymKjA4wcJvQTc4qI.png",
+      "logoAspect": 2.956,
+      "portrait": "/7SyuwA5SfyvPDmhHbFqwskolgYW.jpg"
+    },
+    "624085": {
+      "backdrop": "/5obfnImCRn0LzQnRb4jxuCJRlxd.jpg",
+      "logo": "/ew2DxUlrBMi7sfnPL3D7h9sbVRB.png",
+      "logoAspect": 1.937
+    },
+    "625799": {
+      "backdrop": "/j7KrALvuZgBdwVZkOIRc9Xaeyt4.jpg",
+      "logo": "/nLVLRxMkqi7M2cUc9zcGbTLEuiw.png",
+      "logoAspect": 1.745,
+      "portrait": "/xcPmuJPyO3epOKmS9upthFSWetq.jpg"
+    },
+    "630160": {
+      "backdrop": "/ew8rknzuC55Qai4roLSz69qdtPy.jpg",
+      "logo": "/5ICvOk3mtub9e2OOtMJc157ULA9.png",
+      "logoAspect": 4.348,
+      "portrait": "/dbVHRLIJx8YiE28Xc8qoHeMfQaW.jpg"
+    },
+    "639938": {
+      "backdrop": "/l2gc2dPRUPe3bAfYCRTjc6uAMmB.jpg",
+      "logo": "/pDruU0uU6HIcszJeCeyf98yxIZ5.png",
+      "logoAspect": 2.068
+    },
+    "537738": {
+      "backdrop": "/dANKBnapgjG7QmXeRZ6xQg8czX0.jpg",
+      "logo": "/eHOH1jPrj84H4QeCFChcBMEWVTA.png",
+      "logoAspect": 0.568
+    }
+  }
+}

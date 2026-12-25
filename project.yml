@@ -1,0 +1,655 @@
+# XcodeGen source of truth. Generate with:
+#   xcodegen generate --spec project.yml --project .
+# Do not hand-edit Doki.xcodeproj/project.pbxproj.
+
+name: Doki
+configs:
+  Debug: debug
+  Personal: release
+  Release: release
+options:
+  bundleIdPrefix: com.doki
+  deploymentTarget:
+    tvOS: "26.0"
+    iOS: "26.0"
+    macOS: "26.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+  developmentLanguage: zh-Hans
+  xcodeVersion: "27.3"
+  minimumXcodeGenVersion: "2.43.0"
+
+configFiles:
+  Debug: Config/Signing.xcconfig
+  Personal: Config/Signing.xcconfig
+  Release: Config/Signing.xcconfig
+
+settings:
+  base:
+    ARCHS: arm64
+    "EXCLUDED_ARCHS[sdk=*simulator*]": x86_64
+    DOKI_LIVE_UI: "0"
+    DOKI_ALLOW_BENCHMARK_DNS: "0"
+    DOKI_BUILD_PROFILE: "auto"
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    SWIFT_UPCOMING_FEATURE_EXISTENTIAL_ANY: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    CLANG_ENABLE_MODULES: YES
+    DEAD_CODE_STRIPPING: YES
+  configs:
+    Debug:
+      ENABLE_PREVIEWS: NO
+      ENABLE_DEBUG_DYLIB: NO
+      ONLY_ACTIVE_ARCH: YES
+    Personal:
+      SWIFT_OPTIMIZATION_LEVEL: -O
+      SWIFT_COMPILATION_MODE: singlefile
+      DEBUG_INFORMATION_FORMAT: dwarf
+      ONLY_ACTIVE_ARCH: YES
+      ENABLE_DEBUG_DYLIB: NO
+      ENABLE_PREVIEWS: NO
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DOKI_PERSONAL_BUILD"
+    Release:
+      SWIFT_OPTIMIZATION_LEVEL: -O
+      SWIFT_COMPILATION_MODE: wholemodule
+      DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+      ENABLE_PREVIEWS: NO
+
+packages:
+  DokiCore:
+    path: Packages/DokiCore
+  DokiAI:
+    path: Packages/DokiAI
+  DokiPlayback:
+    path: Packages/DokiPlayback
+  DokiDanmaku:
+    path: Packages/DokiDanmaku
+  DokiUI:
+    path: Packages/DokiUI
+  DokiAppCore:
+    path: Packages/DokiAppCore
+  DokiVideoEnhance:
+    path: Packages/DokiVideoEnhance
+
+targets:
+  DokiTV:
+    type: application
+    postCompileScripts:
+      - name: Embed built-in relay configuration
+        script: /usr/bin/python3 "$SRCROOT/scripts/embed-build-config.py"
+        basedOnDependencyAnalysis: false
+    platform: tvOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: App/tvOS
+        excludes:
+          - "Resources"
+          - "Info.plist"
+      - path: App/AppleShared/Adapters/BangumiArtworkRouting.swift
+      - path: App/AppleShared/Shaders/DokiCelReveal.metal
+      - path: App/tvOS/Resources
+        buildPhase: resources
+      - path: App/SharedResources
+        buildPhase: resources
+    settings:
+      base:
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        PRODUCT_BUNDLE_IDENTIFIER: com.doki.tv
+        # Simulator-only ad-hoc identity enables the actual system Keychain without a device profile.
+        "CODE_SIGN_ENTITLEMENTS[sdk=appletvsimulator*]": App/tvOS/Simulator.entitlements
+        "CODE_SIGN_IDENTITY[sdk=appletvsimulator*]": "-"
+        PRODUCT_NAME: Doki
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "3"
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: "App Icon & Top Shelf Image"
+        ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
+        SWIFT_EMIT_LOC_STRINGS: NO
+        CODE_SIGN_STYLE: Automatic
+        # Physical Apple TV / Device installs (Automatic signing via .local/Signing.xcconfig). Simulator uses ad-hoc above.
+        DEVELOPMENT_TEAM: "$(DOKI_DEVELOPMENT_TEAM)"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+    info:
+      path: App/tvOS/Info.plist
+      properties:
+        CFBundleDisplayName: Doki
+        CFBundleName: Doki
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        LSApplicationCategoryType: public.app-category.entertainment
+        NSAppTransportSecurity:
+          # Online subscriptions contain HTTP pages/media; clients still forbid account credentials on source requests.
+          NSAllowsArbitraryLoads: true
+        NSLocalNetworkUsageDescription: Doki 通过局域网访问你明确配置的自建同步服务及手机网页助手。
+        UILaunchScreen: {}
+        UIApplicationSupportsIndirectInputEvents: true
+        CFBundleURLTypes:
+          - CFBundleURLName: com.doki.tv.deeplink
+            CFBundleURLSchemes:
+              - doki
+    dependencies:
+      - target: DokiTopShelf
+        embed: true
+      - package: DokiCore
+      - package: DokiAI
+      - package: DokiPlayback
+      - package: DokiDanmaku
+      - package: DokiUI
+      - package: DokiAppCore
+      - package: DokiVideoEnhance
+
+  DokiTopShelf:
+    type: app-extension
+    platform: tvOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: App/TopShelf
+        excludes:
+          - "Info.plist"
+          - "TopShelf.entitlements"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.doki.tv.topshelf
+        PRODUCT_NAME: DokiTopShelf
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "3"
+        DEVELOPMENT_TEAM: "$(DOKI_DEVELOPMENT_TEAM)"
+        CODE_SIGN_STYLE: Automatic
+        "CODE_SIGN_ENTITLEMENTS[sdk=appletvsimulator*]": App/TopShelf/TopShelf.entitlements
+        "CODE_SIGN_IDENTITY[sdk=appletvsimulator*]": "-"
+    info:
+      path: App/TopShelf/Info.plist
+      properties:
+        CFBundleDisplayName: Doki
+        CFBundleName: DokiTopShelf
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundlePackageType: "XPC!"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.tv-services
+          NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).ContentProvider"
+
+  DokiTVTests:
+    type: bundle.unit-test
+    platform: tvOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: App/tvOSTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.doki.tv.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Doki.app/Doki"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@loader_path/Frameworks"
+    dependencies:
+      - target: DokiTV
+      - package: DokiCore
+      - package: DokiAI
+      - package: DokiPlayback
+      - package: DokiDanmaku
+      - package: DokiUI
+      - package: DokiAppCore
+      - package: DokiVideoEnhance
+
+  DokiTVUITests:
+    type: bundle.ui-testing
+    platform: tvOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: App/tvOSUITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.doki.tv.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: DokiTV
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+    dependencies:
+      - target: DokiTV
+
+  DokiiOS:
+    type: application
+    postCompileScripts:
+      - name: Embed built-in relay configuration
+        script: /usr/bin/python3 "$SRCROOT/scripts/embed-build-config.py"
+        basedOnDependencyAnalysis: false
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: App/iOS
+        excludes:
+          - "Resources"
+          - "Info.plist"
+          - "Simulator.entitlements"
+      - path: App/AppleShared
+      # M5: reuse tvOS UIKit overlay + UIMenu builder without pulling the whole tvOS tree.
+      - path: App/tvOS/Screens/Player/DanmakuOverlayView.swift
+      - path: App/tvOS/Screens/Player/PlayerDanmakuMenu.swift
+      - path: App/tvOS/Screens/Player/PlayerSourceMenu.swift
+      - path: App/tvOS/Screens/Player/PlayerEnhanceMenu.swift
+      - path: App/tvOS/Screens/Player/PlayerMenuPresenter.swift
+      - path: App/iOS/Resources
+        buildPhase: resources
+      - path: App/SharedResources
+        buildPhase: resources
+    settings:
+      base:
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        PRODUCT_BUNDLE_IDENTIFIER: com.doki.ios
+        PRODUCT_MODULE_NAME: DokiiOS
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": App/iOS/Simulator.entitlements
+        "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
+        PRODUCT_NAME: Doki
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
+        SWIFT_EMIT_LOC_STRINGS: NO
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: "$(DOKI_DEVELOPMENT_TEAM)"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+        IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Doki 通过局域网访问你明确配置的自建同步服务，并支持隔空播放本地代理流。
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.entertainment
+    info:
+      path: App/iOS/Info.plist
+      properties:
+        CFBundleDisplayName: Doki
+        CFBundleName: Doki
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        CADisableMinimumFrameDurationOnPhone: true
+        UIApplicationSupportsIndirectInputEvents: true
+        UIBackgroundModes:
+          - audio
+        NSUserActivityTypes:
+          - com.doki.handoff.browse
+          - com.doki.handoff.play
+        CFBundleURLTypes:
+          - CFBundleURLName: com.doki.ios.deeplink
+            CFBundleURLSchemes:
+              - doki
+    dependencies:
+      - target: DokiWidget
+        embed: true
+      - package: DokiCore
+      - package: DokiAI
+      - package: DokiPlayback
+      - package: DokiDanmaku
+      - package: DokiUI
+      - package: DokiAppCore
+      - package: DokiVideoEnhance
+
+  DokiWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: App/Widget
+        excludes:
+          - "Info.plist"
+          - "DokiWidget.entitlements"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.doki.ios.widget
+        PRODUCT_NAME: DokiWidget
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        DEVELOPMENT_TEAM: "$(DOKI_DEVELOPMENT_TEAM)"
+        CODE_SIGN_STYLE: Automatic
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": App/Widget/DokiWidget.entitlements
+        "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
+        IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@executable_path/../../Frameworks"
+    info:
+      path: App/Widget/Info.plist
+      properties:
+        CFBundleDisplayName: Doki
+        CFBundleName: DokiWidget
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundlePackageType: "XPC!"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+
+  DokiiOSTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: App/iOSTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.doki.ios.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Doki.app/Doki"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        TARGETED_DEVICE_FAMILY: "1"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@loader_path/Frameworks"
+    dependencies:
+      - target: DokiiOS
+      - package: DokiCore
+      - package: DokiAI
+      - package: DokiPlayback
+      - package: DokiDanmaku
+      - package: DokiUI
+      - package: DokiAppCore
+      - package: DokiVideoEnhance
+
+  DokiiOSUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: App/iOSUITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.doki.ios.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: DokiiOS
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+    dependencies:
+      - target: DokiiOS
+
+  DokiMac:
+    type: application
+    postCompileScripts:
+      - name: Embed built-in relay configuration
+        script: /usr/bin/python3 "$SRCROOT/scripts/embed-build-config.py"
+        basedOnDependencyAnalysis: false
+    platform: macOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: App/macOS
+        excludes:
+          - "Resources"
+          - "Info.plist"
+          - "DokiMac.entitlements"
+      - path: App/AppleShared
+      - path: App/macOS/Resources
+        buildPhase: resources
+      - path: App/SharedResources
+        buildPhase: resources
+    settings:
+      base:
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        PRODUCT_BUNDLE_IDENTIFIER: com.doki.mac
+        PRODUCT_MODULE_NAME: DokiMac
+        # Debug & Personal use ad-hoc entitlements so local Apple Silicon builds work without a
+        # Mac Development profile. Sandbox entitlements (DokiMac.entitlements)
+        # remain the Release target when signed with a Developer team via .local/Signing.xcconfig.
+        "CODE_SIGN_ENTITLEMENTS[config=Debug]": App/macOS/DokiMac.Debug.entitlements
+        "CODE_SIGN_ENTITLEMENTS[config=Personal]": App/macOS/DokiMac.Debug.entitlements
+        "CODE_SIGN_ENTITLEMENTS[config=Release]": App/macOS/DokiMac.entitlements
+        "CODE_SIGN_IDENTITY[config=Debug]": "-"
+        "CODE_SIGN_IDENTITY[config=Personal]": "-"
+        "CODE_SIGN_STYLE[config=Debug]": Manual
+        "CODE_SIGN_STYLE[config=Personal]": Manual
+        "CODE_SIGN_STYLE[config=Release]": Automatic
+        "DEVELOPMENT_TEAM[config=Release]": "$(DOKI_DEVELOPMENT_TEAM)"
+        PRODUCT_NAME: Doki
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
+        SWIFT_EMIT_LOC_STRINGS: NO
+        MACOSX_DEPLOYMENT_TARGET: "26.0"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/../Frameworks"
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Doki 通过局域网访问你明确配置的自建同步服务，并支持隔空播放本地代理流。
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.entertainment
+        COMBINE_HIDPI_IMAGES: YES
+    info:
+      path: App/macOS/Info.plist
+      properties:
+        CFBundleDisplayName: Doki
+        CFBundleName: Doki
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSUserActivityTypes:
+          - com.doki.handoff.browse
+          - com.doki.handoff.play
+        CFBundleURLTypes:
+          - CFBundleURLName: com.doki.mac.deeplink
+            CFBundleURLSchemes:
+              - doki
+    dependencies:
+      - package: DokiCore
+      - package: DokiAI
+      - package: DokiPlayback
+      - package: DokiDanmaku
+      - package: DokiUI
+      - package: DokiAppCore
+      - package: DokiVideoEnhance
+
+  DokiMacTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: App/macOSTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.doki.mac.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Doki.app/Contents/MacOS/Doki"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/../Frameworks"
+          - "@loader_path/../Frameworks"
+    dependencies:
+      - target: DokiMac
+      - package: DokiCore
+      - package: DokiAI
+      - package: DokiPlayback
+      - package: DokiDanmaku
+      - package: DokiUI
+      - package: DokiAppCore
+      - package: DokiVideoEnhance
+
+  DokiMacUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: App/macOSUITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.doki.mac.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: DokiMac
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+    dependencies:
+      - target: DokiMac
+
+schemes:
+  DokiTV:
+    build:
+      targets:
+        DokiTV: all
+    run:
+      config: Debug
+      commandLineArguments:
+        "-com.apple.CoreData.ConcurrencyDebug 1": false
+    test:
+      environmentVariables:
+        DOKI_LIVE_UI: "$(DOKI_LIVE_UI)"
+        DOKI_LIVE_ACCOUNT: "$(DOKI_LIVE_ACCOUNT)"
+        DOKI_UI_TESTING: "1"
+        DOKI_ALLOW_BENCHMARK_DNS: "$(DOKI_ALLOW_BENCHMARK_DNS)"
+      config: Debug
+      targets:
+        - DokiTVTests
+        - DokiTVUITests
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
+
+  DokiTVUnit:
+    build:
+      targets:
+        DokiTV: all
+    run:
+      config: Debug
+    test:
+      environmentVariables:
+        DOKI_LIVE_UI: "$(DOKI_LIVE_UI)"
+        DOKI_LIVE_ACCOUNT: "$(DOKI_LIVE_ACCOUNT)"
+        DOKI_UI_TESTING: "1"
+        DOKI_ALLOW_BENCHMARK_DNS: "$(DOKI_ALLOW_BENCHMARK_DNS)"
+      config: Debug
+      targets:
+        - DokiTVTests
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
+
+  DokiiOS:
+    build:
+      targets:
+        DokiiOS: all
+    run:
+      config: Debug
+    test:
+      environmentVariables:
+        DOKI_UI_TESTING: "1"
+        DOKI_LIVE_UI: "$(DOKI_LIVE_UI)"
+        DOKI_ALLOW_BENCHMARK_DNS: "$(DOKI_ALLOW_BENCHMARK_DNS)"
+      config: Debug
+      targets:
+        - DokiiOSTests
+        - DokiiOSUITests
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
+
+  DokiiOSUnit:
+    build:
+      targets:
+        DokiiOS: all
+    run:
+      config: Debug
+    test:
+      environmentVariables:
+        DOKI_UI_TESTING: "1"
+        DOKI_LIVE_UI: "$(DOKI_LIVE_UI)"
+        DOKI_ALLOW_BENCHMARK_DNS: "$(DOKI_ALLOW_BENCHMARK_DNS)"
+      config: Debug
+      targets:
+        - DokiiOSTests
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
+
+  DokiMac:
+    build:
+      targets:
+        DokiMac: all
+    run:
+      config: Debug
+    test:
+      environmentVariables:
+        DOKI_UI_TESTING: "1"
+        DOKI_LIVE_UI: "$(DOKI_LIVE_UI)"
+        DOKI_ALLOW_BENCHMARK_DNS: "$(DOKI_ALLOW_BENCHMARK_DNS)"
+      config: Debug
+      targets:
+        - DokiMacTests
+        - DokiMacUITests
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
+
+  DokiMacApp:
+    build:
+      targets:
+        DokiMac: [running, profiling, archiving]
+    run:
+      config: Debug
+    profile:
+      config: Personal
+    analyze:
+      config: Debug
+    archive:
+      config: Release
+
+  DokiMacUnit:
+    build:
+      targets:
+        DokiMac: all
+    run:
+      config: Debug
+    test:
+      environmentVariables:
+        DOKI_UI_TESTING: "1"
+        DOKI_LIVE_UI: "$(DOKI_LIVE_UI)"
+        DOKI_ALLOW_BENCHMARK_DNS: "$(DOKI_ALLOW_BENCHMARK_DNS)"
+      config: Debug
+      targets:
+        - DokiMacTests
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release

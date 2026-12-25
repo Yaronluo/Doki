@@ -1,0 +1,8 @@
+# Env-gated live/network/playback tests excluded by:
+#   scripts/mac-lane.sh --task <id> verify --skip-opt-in -- -only-testing:DokiMacTests
+# Auto-synced by: python3 scripts/sync-opt-in-tests.py --write
+DokiMacTests/MacEnhanceLiveTests/testRealHLSDeliversEnhancedFramesThroughMacHost
+DokiMacUITests/BrowseSmokeUITests/testCharacterCreditOpensVoiceActorPerson
+DokiMacUITests/BrowseSmokeUITests/testLiveDetailHeroSeasons
+DokiMacUITests/BrowseSmokeUITests/testLiveShiroganeCastExcludesLiveActionActor
+DokiMacUITests/BrowseSmokeUITests/testLiveStudioProfileShowsHighResolutionLogo

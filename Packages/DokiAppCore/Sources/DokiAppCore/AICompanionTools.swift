@@ -1,0 +1,2986 @@
+import Foundation
+import DokiCore
+import DokiAI
+
+@MainActor
+public protocol AICompanionToolExecuting: AnyObject {
+    func availableTools() -> [AIToolDefinition]
+    func execute(
+        _ call: AIToolCall,
+        allowLibrary: Bool,
+        allowProgress: Bool
+    ) async -> AIToolExecutionOutput
+    func execute(
+        _ call: AIToolCall,
+        allowLibrary: Bool,
+        allowProgress: Bool,
+        scope: String
+    ) async -> AIToolExecutionOutput
+    func searchCharacters(query: String) async throws -> [SearchEntityResult]
+    func contractCharacter(_ entity: SearchEntityResult) async -> AIPersona
+}
+
+public extension AICompanionToolExecuting {
+    func execute(
+        _ call: AIToolCall,
+        allowLibrary: Bool,
+        allowProgress: Bool,
+        scope: String
+    ) async -> AIToolExecutionOutput {
+        await execute(call, allowLibrary: allowLibrary, allowProgress: allowProgress)
+    }
+}
+
+@MainActor
+public final class AppModelAIToolExecutor: AICompanionToolExecuting {
+    public typealias SubscriptionPreviewer = @MainActor (String, String?) async throws -> SourceSubscriptionPreview
+
+    private weak var model: AppModel?
+    private let discoveryService: AISourceDiscoveryService
+    private let subscriptionPreviewer: SubscriptionPreviewer?
+
+    public init(
+        model: AppModel,
+        discoveryService: AISourceDiscoveryService = AISourceDiscoveryService(),
+        subscriptionPreviewer: SubscriptionPreviewer? = nil
+    ) {
+        self.model = model
+        self.discoveryService = discoveryService
+        self.subscriptionPreviewer = subscriptionPreviewer
+    }
+
+    public func availableTools() -> [AIToolDefinition] {
+        [
+            AIToolDefinition(
+                name: "search_anime_entities",
+                description: "在 Doki 站内按名称搜索具体番剧、动画厂牌、声优、制作人员或动漫角色，返回真实评分、年份与可点击卡片。若要按题材/年份/评分找番，请改用 browse_anime_catalog；若要查某家厂牌的代表作，请改用 get_studio_works。",
+                parametersSchemaJSON: """
+                {
+                  "type": "object",
+                  "properties": {
+                    "query": { "type": "string", "description": "搜索关键词，如番名、角色名、声优名或厂牌名" },
+                    "scope": {
+                      "type": "string",
+                      "enum": ["all", "subjects", "studios", "voice_actors", "staff", "characters"],
+                      "description": "检索范围，默认 all"
+                    },
+                    "limit": { "type": "integer", "description": "最多返回条数，1 到 6，默认 5" }
+                  },
+                  "required": ["query"]
+                }
+                """
+            ),
+            AIToolDefinition(
+                name: "get_subject_detail",
+                description: "获取某部番剧的完整档案：中文/日文名、评分、年份、总集数、标签、简介、用户追番状态/个人打分/已看进度，并默认返回主要制作公司/监督与主要角色声优，还可按需拉取分集列表与 Bangumi 观众短评口碑。",
+                parametersSchemaJSON: """
+                {
+                  "type": "object",
+                  "properties": {
+                    "subject_id": { "type": "string", "description": "作品 ID，例如 bgm-400602" },
+                    "query": { "type": "string", "description": "当未知 subject_id 时用番名定位" },
+                    "include_credits": { "type": "boolean", "description": "是否附带主要角色/声优与制作班底（监督、制作公司等），默认 true" },
+                    "include_episodes": { "type": "boolean", "description": "是否拉取分集列表（集号、标题、播出日期），询问某集内容或播到第几集时设为 true，默认 false" },
+                    "include_comments": { "type": "boolean", "description": "是否拉取 Bangumi 真实观众短评（吐槽箱），询问口碑/值不值得看时设为 true，默认 false" }
+                  }
+                }
+                """
+            ),
+            AIToolDefinition(
+                name: "get_studio_works",
+                description: "查询某家动画制作公司/厂牌（如京都动画/京阿尼、MAPPA、骨头社、ufotable/飞碟社、WIT STUDIO、CloverWorks、SHAFT、吉卜力、A-1 Pictures 等）的代表作与作品列表，支持按评分、热度或最新年份排序并返回真实评分与卡片。",
+                parametersSchemaJSON: """
+                {
+                  "type": "object",
+                  "properties": {
+                    "studio": { "type": "string", "description": "厂牌名称或常见简称，例如 '京阿尼'、'京都动画'、'MAPPA'、'骨头社'、'飞碟社'" },
+                    "sort": {
+                      "type": "string",
+                      "enum": ["score", "heat", "latest"],
+                      "description": "排序方式：score=评分最高（默认），heat=热度最高，latest=最新播出"
+                    },
+                    "limit": { "type": "integer", "description": "最多返回作品数，1 到 10，默认 6" },
+                    "hide_watched": { "type": "boolean", "description": "是否排除用户已看过/在追的作品，默认 false" }
+                  },
+                  "required": ["studio"]
+                }
+                """
+            ),
+            AIToolDefinition(
+                name: "browse_anime_catalog",
+                description: "按题材标签、年份区间、作品形式（TV/剧场版/OVA/WEB）、最低评分与排序方式筛选站内真实高分/热门番剧，或直接获取全站当前热播榜。适合“推荐高分科幻番”“2026年有什么好看的新番”“最近热门动画”等需求。",
+                parametersSchemaJSON: """
+                {
+                  "type": "object",
+                  "properties": {
+                    "tags": {
+                      "type": "array",
+                      "items": { "type": "string" },
+                      "description": "Bangumi 题材/风格标签，如 ['科幻'], ['治愈', '日常'], ['悬疑'], ['恋爱'], ['原创'], ['热血']"
+                    },
+                    "year_from": { "type": "integer", "description": "起始年份，例如 2025 或 2026" },
+                    "year_to": { "type": "integer", "description": "结束年份，例如 2026" },
+                    "form": {
+                      "type": "string",
+                      "enum": ["tv", "movie", "ova", "ona"],
+                      "description": "作品形式筛选（可选）：tv=电视动画，movie=剧场版，ova=OVA，ona=网络动画"
+                    },
+                    "sort": {
+                      "type": "string",
+                      "enum": ["score", "heat", "latest", "popular"],
+                      "description": "排序：score=评分最高（默认），heat=热度最高，latest=最新播出，popular=全站当前热播榜"
+                    },
+                    "min_rating": { "type": "number", "description": "最低 Bangumi 评分，例如 7.5 或 8.0" },
+                    "exclude_watched": { "type": "boolean", "description": "是否排除用户已看/在追的作品，默认 true" },
+                    "limit": { "type": "integer", "description": "返回条数，1 到 8，默认 6" }
+                  }
+                }
+                """
+            ),
+            AIToolDefinition(
+                name: "web_search",
+                description: "通用联网搜索：实时检索最新动画定档/续作/延期情报、声优与制作团队动态、漫画/轻小说原作进度、二次元热梗出处、作品深度评测或站内资料库未收录的信息。",
+                parametersSchemaJSON: """
+                {
+                  "type": "object",
+                  "properties": {
+                    "query": { "type": "string", "description": "清晰、精准的搜索关键词（可带年份或作品全称）" },
+                    "limit": { "type": "integer", "description": "返回结果条数，1 到 6，默认 5" }
+                  },
+                  "required": ["query"]
+                }
+                """
+            ),
+            AIToolDefinition(
+                name: "get_broadcast_schedule",
+                description: "查询今天、指定星期（1=周一…7=周日）或整周（scope='week'）的动画放送排期，并标注用户是否在追及当前已看进度。",
+                parametersSchemaJSON: """
+                {
+                  "type": "object",
+                  "properties": {
+                    "scope": {
+                      "type": "string",
+                      "enum": ["day", "week"],
+                      "description": "day=查单日（默认），week=一次返回周一到周日整周排期"
+                    },
+                    "weekday": { "type": "integer", "description": "当 scope='day' 时的星期 1 到 7；留空表示今天" },
+                    "watching_only": { "type": "boolean", "description": "是否仅返回用户正在追的番剧，默认 false" }
+                  }
+                }
+                """
+            ),
+            AIToolDefinition(
+                name: "get_user_library",
+                description: "读取用户在 Doki 的追番台账（在看/想看/已看/搁置/今日放送/全部），返回已看集数、用户个人打分、番剧评分、标签与总览统计，也支持按番名关键词查询用户是否看过某部番。",
+                parametersSchemaJSON: """
+                {
+                  "type": "object",
+                  "properties": {
+                    "filter": {
+                      "type": "string",
+                      "enum": ["all", "watching", "today", "planned", "completed", "paused"],
+                      "description": "台账分类，默认 watching；查用户是否看过某番或查高分打分时建议用 all 或 completed"
+                    },
+                    "query": { "type": "string", "description": "可选，按番剧标题关键词过滤（用于查“我看过 XX 吗”）" },
+                    "limit": { "type": "integer", "description": "最多返回条数，1 到 40，默认 20" }
+                  }
+                }
+                """
+            ),
+            AIToolDefinition(
+                name: "get_character_or_person",
+                description: "查询指定动漫角色、声优、监督或制作人员的 Bangumi 档案简介、配音关系与按评分排序的代表作（直接传 name 或 bangumi_id 均可）。",
+                parametersSchemaJSON: """
+                {
+                  "type": "object",
+                  "properties": {
+                    "name": { "type": "string", "description": "角色名、声优名或制作人员名（如 '花泽香菜'、'新海诚'、'芙莉莲'）" },
+                    "bangumi_id": { "type": "integer", "description": "已知 Bangumi 数字 ID 时可直接传入" },
+                    "is_character": { "type": "boolean", "description": "true 表示动漫角色，false 表示现实人物/声优/监督/公司" }
+                  }
+                }
+                """
+            ),
+            AIToolDefinition(
+                name: "discover_source_subscriptions",
+                description: "联网搜寻公开的动画在线片源聚合订阅链接（支持 Doki、Kazumi 规则仓、Animeko、MacCMS），并自动在本地用 Doki 解码引擎真拉取校验，过滤失效/HTTP/纯 BT 链接后输出可供用户勾选确认的订阅卡片。",
+                parametersSchemaJSON: """
+                {
+                  "type": "object",
+                  "properties": {
+                    "query": { "type": "string", "description": "搜索关键词，例如 'kazumi 规则'、'animeko 在线源' 或 '新番聚合订阅'" },
+                    "max_results": { "type": "integer", "description": "最多返回通过本地校验的候选订阅数，1 到 6，默认 4" }
+                  }
+                }
+                """
+            ),
+            AIToolDefinition(
+                name: "verify_source_subscription_urls",
+                description: "对一个或多个候选 HTTPS 聚合订阅链接执行本地安全与格式实测校验（拦截明文 HTTP/凭据参数/404/纯 BT 链接），仅为实测通过的链接生成可勾选添加卡片。",
+                parametersSchemaJSON: """
+                {
+                  "type": "object",
+                  "properties": {
+                    "urls": {
+                      "type": "array",
+                      "items": { "type": "string" },
+                      "description": "需要本地实测校验的 HTTPS 订阅链接列表（最多 8 个）"
+                    }
+                  },
+                  "required": ["urls"]
+                }
+                """
+            ),
+            AIToolDefinition(
+                name: "diagnose_subject_sources",
+                description: "片源医生：结合当前订阅、站点健康度与分集可用性检测结果，诊断某部番剧搜不到源或播放失败的原因，并给出改词重搜建议与一键找新源入口。",
+                parametersSchemaJSON: """
+                {
+                  "type": "object",
+                  "properties": {
+                    "subject_id": { "type": "string", "description": "作品 ID，留空则优先使用当前上下文番剧" },
+                    "query": { "type": "string", "description": "未知 subject_id 时用番名定位" }
+                  }
+                }
+                """
+            ),
+            AIToolDefinition(
+                name: "get_series_roadmap",
+                description: "读取某部番剧的系列关联作品并按时间顺序生成「系列入坑路线图」原生卡片，标注每部的已看/在看/想看状态。",
+                parametersSchemaJSON: """
+                {
+                  "type": "object",
+                  "properties": {
+                    "subject_id": { "type": "string", "description": "作品 ID，留空优先用当前上下文番剧" },
+                    "query": { "type": "string", "description": "未知 subject_id 时用番名定位" }
+                  }
+                }
+                """
+            ),
+            AIToolDefinition(
+                name: "get_cast_overlap",
+                description: "声优与 Staff 羁绊探测器：将某部番的主要声优/制作人员与用户真实追番台账做纯本地精确交集，生成原生羁绊卡片（零幻觉）。",
+                parametersSchemaJSON: """
+                {
+                  "type": "object",
+                  "properties": {
+                    "subject_id": { "type": "string", "description": "作品 ID，留空优先用当前上下文番剧" },
+                    "query": { "type": "string", "description": "未知 subject_id 时用番名定位" }
+                  }
+                }
+                """
+            ),
+            AIToolDefinition(
+                name: "get_taste_recommendations",
+                description: "个性化高分荐番：结合用户本地 InterestProfile 口味画像、雷区标签与氛围关键词，通过站内高分标签筛选与个人推荐池选出用户尚未看过的真实高分番剧卡片。",
+                parametersSchemaJSON: """
+                {
+                  "type": "object",
+                  "properties": {
+                    "mood": { "type": "string", "description": "用户此刻想看的氛围或题材关键词，如 '轻松日常'、'悬疑反转'、'治愈下饭'、'热血燃番'" },
+                    "limit": { "type": "integer", "description": "返回推荐条数，1 到 6，默认 5" }
+                  }
+                }
+                """
+            ),
+            AIToolDefinition(
+                name: "save_user_memory",
+                description: "将用户明确表达的长期看番喜好、本命角色或明确雷区记录到本地羁绊记忆库，供日后贴心互动。",
+                parametersSchemaJSON: """
+                {
+                  "type": "object",
+                  "properties": {
+                    "content": { "type": "string", "description": "简洁的一句话记忆内容，如 '喜欢治愈日常、讨厌悲剧刀子'" },
+                    "category": { "type": "string", "description": "分类，如 口味偏好 / 本命角色 / 雷区 / 通用" }
+                  },
+                  "required": ["content"]
+                }
+                """
+            ),
+            AIToolDefinition(
+                name: "draft_bangumi_review",
+                description: "帮写 Bangumi 短评：生成不超过 380 字的润色短评与推荐评分标签，在聊天流渲染一键回填至 Bangumi 评价框的原生卡片。",
+                parametersSchemaJSON: """
+                {
+                  "type": "object",
+                  "properties": {
+                    "subject_id": { "type": "string", "description": "作品 ID" },
+                    "query": { "type": "string", "description": "未知 subject_id 时用番名定位" },
+                    "draft_text": { "type": "string", "description": "润色好的短评正文（严格不超过 380 字）" },
+                    "suggested_rate": { "type": "integer", "description": "建议 Bangumi 1-10 分评分（可选）" },
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "2-4 个简洁标签（可选）" }
+                  },
+                  "required": ["draft_text"]
+                }
+                """
+            ),
+            AIToolDefinition(
+                name: "get_watch_report",
+                description: "汇总用户在 Doki 的追番台账与口味画像，生成「月度/阶段宅力报告」原生统计卡片。",
+                parametersSchemaJSON: """
+                {
+                  "type": "object",
+                  "properties": {
+                    "period_title": { "type": "string", "description": "报告标题，例如 '本月宅力报告' 或 '个人看番画像'" }
+                  }
+                }
+                """
+            )
+        ]
+    }
+
+    public func execute(
+        _ call: AIToolCall,
+        allowLibrary: Bool,
+        allowProgress: Bool
+    ) async -> AIToolExecutionOutput {
+        let currentScope = model?.ai.currentScope() ?? ""
+        return await execute(call, allowLibrary: allowLibrary, allowProgress: allowProgress, scope: currentScope)
+    }
+
+    public func execute(
+        _ call: AIToolCall,
+        allowLibrary: Bool,
+        allowProgress: Bool,
+        scope: String
+    ) async -> AIToolExecutionOutput {
+        guard let model else {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: #"{"error":"app_model_unavailable"}"#
+            )
+        }
+        let args = call.decodedArguments()
+        switch call.name {
+        case "search_anime_entities":
+            return await runSearchEntities(model: model, call: call, args: args, allowLibrary: allowLibrary, allowProgress: allowProgress)
+        case "get_subject_detail":
+            return await runGetSubjectDetail(model: model, call: call, args: args, allowLibrary: allowLibrary, allowProgress: allowProgress)
+        case "get_studio_works":
+            return await runGetStudioWorks(model: model, call: call, args: args, allowLibrary: allowLibrary)
+        case "browse_anime_catalog":
+            return await runBrowseAnimeCatalog(model: model, call: call, args: args, allowLibrary: allowLibrary)
+        case "web_search":
+            return await runWebSearch(model: model, call: call, args: args)
+        case "get_broadcast_schedule":
+            return await runGetBroadcastSchedule(model: model, call: call, args: args, allowLibrary: allowLibrary, allowProgress: allowProgress)
+        case "get_user_library":
+            return runGetUserLibrary(model: model, call: call, args: args, allowLibrary: allowLibrary, allowProgress: allowProgress)
+        case "get_character_or_person":
+            return await runGetCreditDetail(model: model, call: call, args: args)
+        case "discover_source_subscriptions":
+            return await runDiscoverSourceSubscriptions(model: model, call: call, args: args)
+        case "verify_source_subscription_urls":
+            return await runVerifySourceSubscriptions(model: model, call: call, args: args)
+        case "diagnose_subject_sources":
+            return await runDiagnoseSubjectSources(model: model, call: call, args: args)
+        case "get_series_roadmap":
+            return await runGetSeriesRoadmap(model: model, call: call, args: args, allowLibrary: allowLibrary, allowProgress: allowProgress)
+        case "get_cast_overlap":
+            return await runGetCastOverlap(model: model, call: call, args: args, allowLibrary: allowLibrary)
+        case "get_taste_recommendations":
+            return await runGetTasteRecommendations(model: model, call: call, args: args, allowLibrary: allowLibrary)
+        case "save_user_memory":
+            return runSaveUserMemory(model: model, call: call, args: args, expectedScope: scope)
+        case "draft_bangumi_review":
+            return await runDraftBangumiReview(model: model, call: call, args: args)
+        case "get_watch_report":
+            return runGetWatchReport(model: model, call: call, args: args, allowLibrary: allowLibrary)
+        default:
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: #"{"error":"unknown_tool"}"#
+            )
+        }
+    }
+
+    // MARK: - Character Contract Search & Hydration
+
+    public func searchCharacters(query: String) async throws -> [SearchEntityResult] {
+        guard let model else { return [] }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        if model.usesFixtures {
+            return model.library.searchEntities(trimmed, scope: .characters)
+        }
+
+        let remoteQuery = (trimmed.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? trimmed)
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+
+        let client = model.catalogClient
+        let page = try await client.searchCharacters(remoteQuery, limit: 18, offset: 0, force: false)
+        return page.data.map { item in
+            EntitySearchMatcher.makeResult(from: item, query: trimmed, resolveImage: { raw in
+                guard let raw, let url = URL(string: raw) else { return nil }
+                return url
+            })
+        }
+    }
+
+    public func contractCharacter(_ entity: SearchEntityResult) async -> AIPersona {
+        guard let model else {
+            return AIPersona(
+                name: entity.displayName,
+                sourceCharacterID: entity.bangumiID,
+                avatarURL: entity.imageURL?.absoluteString,
+                summary: entity.subtitle
+            )
+        }
+
+        let creditModel = CreditDetailModel()
+        await creditModel.load(model: model, id: entity.bangumiID, character: true, force: false)
+
+        let cleanedSummary = creditModel.cleanedSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let workTitle = creditModel.works.first?.title
+        let voiceActor = creditModel.voiceActors.first?.name ?? creditModel.actors.first?.name
+        let detailImage = creditModel.detail?.images?.large ?? creditModel.detail?.images?.medium
+        let avatar = detailImage ?? entity.imageURL?.absoluteString
+        let displayName = creditModel.detail?.name.isEmpty == false ? creditModel.detail!.name : entity.displayName
+
+        var summaryPieces: [String] = []
+        if !cleanedSummary.isEmpty {
+            summaryPieces.append(String(cleanedSummary.prefix(480)))
+        } else if !entity.subtitle.isEmpty {
+            summaryPieces.append(entity.subtitle)
+        }
+        let factSnippet = creditModel.displayFacts.prefix(4).map { "\($0.label)：\($0.value)" }.joined(separator: "；")
+        if !factSnippet.isEmpty {
+            summaryPieces.append("基本档案：\(factSnippet)")
+        }
+
+        return AIPersona(
+            id: "persona-char-\(entity.bangumiID)",
+            name: displayName,
+            sourceCharacterID: entity.bangumiID,
+            avatarURL: avatar,
+            workTitle: workTitle,
+            voiceActor: voiceActor,
+            summary: summaryPieces.joined(separator: "\n"),
+            userAddressing: "你",
+            speechStyle: "",
+            banterIntensity: .balanced,
+            isBuiltIn: false
+        )
+    }
+
+    // MARK: - Tool Implementations
+
+    private func runSearchEntities(
+        model: AppModel,
+        call: AIToolCall,
+        args: [String: Any],
+        allowLibrary: Bool,
+        allowProgress: Bool
+    ) async -> AIToolExecutionOutput {
+        let query = (args["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else {
+            return AIToolExecutionOutput(toolCallID: call.id, toolName: call.name, content: #"{"error":"empty_query"}"#)
+        }
+        let rawScope = (args["scope"] as? String ?? "all").lowercased()
+        let scope: SearchScope = switch rawScope {
+        case "subjects": .subjects
+        case "studios": .studios
+        case "voice_actors": .voiceActors
+        case "staff": .staff
+        case "characters": .characters
+        default: .all
+        }
+        let limit = min(6, max(1, Self.intArg(args["limit"]) ?? 5))
+
+        var subjectPayload: [[String: Any]] = []
+        var entityPayload: [[String: Any]] = []
+        var cards: [AIRichCard] = []
+
+        if scope == .all || scope == .subjects {
+            var subjects = await fetchSubjects(model: model, query: query, limit: limit)
+            if subjects.isEmpty {
+                let normalized = Self.cleanSearchQuery(query)
+                if !normalized.isEmpty && normalized != query {
+                    subjects = await fetchSubjects(model: model, query: normalized, limit: limit)
+                }
+            }
+            for s in subjects {
+                model.catalogSubjects[s.id] = model.catalogSubjects[s.id] ?? s
+                var dict: [String: Any] = [
+                    "id": s.id,
+                    "title": s.title,
+                    "original_title": s.originalTitle,
+                    "year": s.year,
+                    "total_episodes": s.totalEpisodes,
+                    "genres": Array(s.genres.prefix(5))
+                ]
+                if allowProgress && allowLibrary {
+                    dict["watched_episodes"] = model.aiWatchedEpisodeCount(for: s.id)
+                }
+                if let rating = s.rating { dict["rating"] = rating }
+                if !s.synopsis.isEmpty { dict["synopsis"] = String(s.synopsis.prefix(240)) }
+                subjectPayload.append(dict)
+
+                cards.append(.subject(AISubjectCardData(
+                    id: s.id,
+                    title: s.title,
+                    subtitle: s.genres.prefix(2).joined(separator: " · "),
+                    posterURL: s.preferredCardPosterURL?.absoluteString,
+                    rating: s.rating,
+                    year: s.year > 0 ? s.year : nil,
+                    totalEpisodes: s.totalEpisodes > 0 ? s.totalEpisodes : nil,
+                    section: .search,
+                    groupLabel: "「\(query)」"
+                )))
+            }
+        }
+
+        if scope != .subjects {
+            let entities = await fetchEntities(model: model, query: query, scope: scope, limit: limit)
+            for e in entities {
+                entityPayload.append([
+                    "kind": e.kind.rawValue,
+                    "bangumi_id": e.bangumiID,
+                    "name": e.displayName,
+                    "subtitle": e.subtitle,
+                    "curated_studio_id": e.curatedStudioID ?? ""
+                ])
+                if e.kind == .studio {
+                    let canonicalStudioID = e.curatedStudioID.map { "curated:\($0)" } ?? "studio-\(e.bangumiID)"
+                    cards.append(.studio(AIStudioCardData(
+                        id: canonicalStudioID,
+                        curatedStudioID: e.curatedStudioID,
+                        bangumiPersonID: e.bangumiID,
+                        name: e.displayName,
+                        subtitle: e.subtitle.isEmpty ? nil : e.subtitle,
+                        artworkURL: e.imageURL?.absoluteString
+                    )))
+                } else {
+                    let canonicalCreditID = "\(e.kind == .character ? "character" : "person")-\(e.bangumiID)"
+                    cards.append(.credit(AICreditCardData(
+                        id: canonicalCreditID,
+                        bangumiID: e.bangumiID,
+                        isCharacter: e.kind == .character,
+                        name: e.displayName,
+                        subtitle: e.subtitle.isEmpty ? nil : e.subtitle,
+                        avatarURL: e.imageURL?.absoluteString
+                    )))
+                }
+            }
+        }
+
+        let totalCount = subjectPayload.count + entityPayload.count
+        var payload: [String: Any] = [
+            "query": query,
+            "scope": rawScope,
+            "subjects": subjectPayload,
+            "entities": entityPayload
+        ]
+        if totalCount == 0 {
+            payload["hint"] = "站内未直接命中该词；建议尝试更简短的核心词、日文原名/英文名，或改用 web_search 联网核实。"
+        }
+        let note = totalCount > 0 ? "已查询站内「\(query)」· \(totalCount) 条结果" : "站内未找到「\(query)」相关条目"
+        return AIToolExecutionOutput(
+            toolCallID: call.id,
+            toolName: call.name,
+            content: Self.encodeJSON(payload),
+            summaryNote: note,
+            cards: Array(cards.prefix(6))
+        )
+    }
+
+    private func runGetSubjectDetail(
+        model: AppModel,
+        call: AIToolCall,
+        args: [String: Any],
+        allowLibrary: Bool,
+        allowProgress: Bool
+    ) async -> AIToolExecutionOutput {
+        let includeCredits = Self.boolArg(args["include_credits"]) ?? true
+        let includeEpisodes = Self.boolArg(args["include_episodes"]) ?? false
+        let includeComments = Self.boolArg(args["include_comments"]) ?? false
+
+        // Strict target precedence: explicit subject_id -> explicit query -> activePageContext.
+        var resolvedID = Self.canonicalSubjectID(args["subject_id"] as? String)
+        let explicitQuery = (args["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if resolvedID == nil, !explicitQuery.isEmpty {
+            var matches = await fetchSubjects(model: model, query: explicitQuery, limit: 3)
+            if matches.isEmpty {
+                let cleaned = Self.cleanSearchQuery(explicitQuery)
+                if !cleaned.isEmpty && cleaned != explicitQuery {
+                    matches = await fetchSubjects(model: model, query: cleaned, limit: 3)
+                }
+            }
+            if let first = matches.first {
+                model.catalogSubjects[first.id] = model.catalogSubjects[first.id] ?? first
+                resolvedID = first.id
+            }
+        }
+        if resolvedID == nil && explicitQuery.isEmpty {
+            switch model.ai.activePageContext {
+            case .subject(let id, _, _, _, _, _, _, _, _), .player(let id, _, _, _, _, _, _):
+                resolvedID = id
+            default:
+                break
+            }
+        }
+        guard let subjectID = resolvedID, !subjectID.isEmpty else {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: #"{"error":"subject_not_found","hint":"未在站内定位到该番剧，请先用 search_anime_entities 换更精准的核心词/原名搜索，或使用 web_search 联网查询。"}"#
+            )
+        }
+
+        var subject = model.subject(id: subjectID)
+        let bgmID = Self.parseBangumiID(subjectID) ?? subject?.bgmSubjectId
+        if !model.usesFixtures, let bgmID, bgmID > 0 {
+            if subject == nil || subject?.synopsis.isEmpty == true || (subject?.genres.isEmpty ?? true) {
+                if let raw = try? await model.catalogClient.subject(bgmID, force: false) {
+                    // Use mergeCatalog so existing followState, broadcast time, and TMDB artwork stay intact.
+                    model.mergeCatalog(raw)
+                    subject = model.subject(id: "bgm-\(raw.id)") ?? raw.subject()
+                }
+            }
+        }
+        guard let subject else {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: #"{"error":"subject_not_found","hint":"未能拉取该作品详情，请检查 subject_id 或改用 search_anime_entities 重新定位。"}"#
+            )
+        }
+
+        // Episodes: hydrate from remote when requested or missing locally
+        var episodes = model.episodes(for: subject)
+        if episodes.isEmpty && includeEpisodes && !model.usesFixtures, let bgmID, bgmID > 0 {
+            if let remoteEps = try? await model.catalogClient.episodes(bgmID, force: false) {
+                episodes = remoteEps.map { $0.episode(subjectID: subject.id) }
+            }
+        }
+
+        let progress = model.aiEpisodeProgress(for: subject.id)
+        let watched = allowProgress ? progress.count : 0
+        var dict: [String: Any] = [
+            "id": subject.id,
+            "title": subject.title,
+            "original_title": subject.originalTitle,
+            "year": subject.year,
+            "season": subject.season,
+            "total_episodes": subject.totalEpisodes > 0 ? subject.totalEpisodes : episodes.count,
+            "genres": Array(subject.genres.prefix(8)),
+            "synopsis": String(subject.synopsis.prefix(600))
+        ]
+        if let rating = subject.rating { dict["rating"] = rating }
+        if allowLibrary {
+            let resolvedFollow = model.resolvedFollowState(for: subject.id)
+            let tracked = model.hasCollection(for: subject)
+            dict["follow_state"] = tracked ? resolvedFollow.rawValue : "untracked"
+            if let userRate = model.accountCollectionRates[subject.id], userRate > 0 {
+                dict["user_rate"] = userRate
+            }
+        }
+        if allowProgress {
+            dict["watched_episodes"] = watched
+            dict["furthest_watched_episode"] = progress.furthest
+            if let pos = model.latestPosition(for: subject.id) {
+                dict["latest_position_seconds"] = Int(pos.positionSeconds)
+            }
+        }
+
+        // Credits: studio/director/key staff + top characters & voice actors
+        if includeCredits {
+            if !model.usesFixtures && (model.characterCredits[subject.id]?.isEmpty ?? true) && (model.staffCredits[subject.id]?.isEmpty ?? true) {
+                await model.loadCredits(subject.id)
+            }
+            let staffPriority = ["动画制作", "导演", "监督", "原作", "系列构成", "脚本", "音乐", "人物设定"]
+            let rawStaff = model.staffCredits[subject.id] ?? []
+            let sortedStaff = rawStaff.sorted { lhs, rhs in
+                let li = staffPriority.firstIndex(where: { (lhs.relation ?? "").contains($0) }) ?? 99
+                let ri = staffPriority.firstIndex(where: { (rhs.relation ?? "").contains($0) }) ?? 99
+                return li < ri
+            }
+            let staffSummary = sortedStaff.prefix(10).map { s -> [String: Any] in
+                ["id": s.id, "name": s.name, "role": s.relation ?? "制作人员"]
+            }
+            // Return a generous cast slice (24) so supporting characters beyond the top 8
+            // are still discoverable when identifying a screenshot.
+            let castSummary = (model.characterCredits[subject.id] ?? []).prefix(24).map { ch -> [String: Any] in
+                [
+                    "character": ch.name,
+                    "role": ch.relation ?? "",
+                    "voice_actor": ch.actors?.first?.name ?? ""
+                ]
+            }
+            if !staffSummary.isEmpty { dict["staff"] = staffSummary }
+            if !castSummary.isEmpty { dict["main_characters"] = castSummary }
+        }
+
+        // Episodes detail when requested
+        if includeEpisodes && !episodes.isEmpty {
+            let today = Date.now
+            let airedCount = episodes.filter { ep in
+                if let air = ep.airDate { return air <= today }
+                return ep.availability == .available
+            }.count
+            let hasPerEpisodeStates = model.remoteEpisodeStatesFetchedAt[subject.id] != nil
+                || episodes.contains(where: { model.manualWatchOverrides[$0.id] != nil })
+            let epItems = episodes.prefix(26).map { ep -> [String: Any] in
+                let epPos = max(0, Int(ep.sort.rounded(.down)))
+                var item: [String: Any] = [
+                    "number": ep.number,
+                    "title": ep.title
+                ]
+                if let air = ep.airDate {
+                    item["air_date"] = DiscoveryPolicy.day(air)
+                }
+                if allowProgress {
+                    item["watched"] = hasPerEpisodeStates
+                        ? model.isWatched(ep)
+                        : (progress.furthest > 0 && epPos > 0 && epPos <= progress.furthest)
+                }
+                if !ep.synopsis.isEmpty {
+                    item["synopsis"] = String(ep.synopsis.prefix(100))
+                }
+                return item
+            }
+            dict["aired_episode_count"] = airedCount
+            dict["episodes"] = epItems
+        }
+
+        // Bangumi audience short reviews when requested
+        if includeComments && !model.usesFixtures, let bgmID, bgmID > 0 {
+            if let page = try? await model.catalogClient.comments(bgmID, offset: 0) {
+                let reviews = page.data
+                    .filter { !$0.comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                    .prefix(8)
+                    .map { c -> [String: Any] in
+                        var item: [String: Any] = [
+                            "comment": String(c.comment.trimmingCharacters(in: .whitespacesAndNewlines).prefix(140))
+                        ]
+                        if let score = c.score { item["rate"] = score }
+                        return item
+                    }
+                if !reviews.isEmpty {
+                    dict["audience_comments"] = reviews
+                }
+            }
+        }
+
+        let card = AIRichCard.subject(AISubjectCardData(
+            id: subject.id,
+            title: subject.title,
+            subtitle: subject.genres.prefix(2).joined(separator: " · "),
+            posterURL: subject.preferredCardPosterURL?.absoluteString,
+            rating: subject.rating,
+            year: subject.year > 0 ? subject.year : nil,
+            totalEpisodes: subject.totalEpisodes > 0 ? subject.totalEpisodes : (episodes.isEmpty ? nil : episodes.count),
+            section: .detail
+        ))
+        return AIToolExecutionOutput(
+            toolCallID: call.id,
+            toolName: call.name,
+            content: Self.encodeJSON(dict),
+            summaryNote: "已读取《\(subject.title)》完整档案",
+            cards: [card]
+        )
+    }
+
+    private func runGetStudioWorks(
+        model: AppModel,
+        call: AIToolCall,
+        args: [String: Any],
+        allowLibrary: Bool
+    ) async -> AIToolExecutionOutput {
+        let studioQuery = (args["studio"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !studioQuery.isEmpty else {
+            return AIToolExecutionOutput(toolCallID: call.id, toolName: call.name, content: #"{"error":"empty_studio"}"#)
+        }
+        let rawSort = (args["sort"] as? String ?? "score").lowercased()
+        let sort: DiscoveryStudioSort = switch rawSort {
+        case "heat": .heat
+        case "latest": .latest
+        default: .score
+        }
+        let limit = min(10, max(1, Self.intArg(args["limit"]) ?? 6))
+        let hideWatched = Self.boolArg(args["hide_watched"]) ?? false
+        let existingIDs: Set<String> = (hideWatched && allowLibrary)
+            ? Set(model.libraryEntries(filter: .all, sort: .activity).filter {
+                $0.follow == .completed || $0.follow == .watching
+            }.map(\.subject.id))
+            : []
+
+        let curated = DiscoveryCuration.studio(matchingName: studioQuery)
+            ?? DiscoveryCuration.studio(id: studioQuery.lowercased())
+
+        var studioName = curated?.name ?? studioQuery
+        var studioTagline = curated?.tagline ?? ""
+        let curatedID = curated?.id
+        var personID = curated?.bangumiPersonID
+        var works: [Subject] = []
+
+        if model.usesFixtures {
+            let lower = studioQuery.lowercased()
+            works = model.library.subjects.filter { s in
+                s.title.lowercased().contains(lower) || s.genres.contains { $0.lowercased().contains(lower) }
+            }
+            if works.isEmpty {
+                works = model.library.subjects
+            }
+        } else if let curated {
+            if let page = try? await model.catalogClient.discoverySearch(curated.query(sort: sort), offset: 0, limit: max(20, limit * 3)) {
+                works = page.data.map { $0.subject() }
+            }
+        } else {
+            // Arbitrary non-curated studio: resolve via Bangumi persons search then load its works.
+            if let page = try? await model.catalogClient.searchPersons(studioQuery, careers: ["producer"], limit: 4, offset: 0, force: false),
+               let first = page.data.first {
+                personID = first.id
+                studioName = first.name
+                let creditModel = CreditDetailModel()
+                await creditModel.load(model: model, id: first.id, character: false, force: false)
+                let prioritizedWorks = sort == .latest
+                    ? creditModel.works.sorted { $0.bgmSubjectId > $1.bgmSubjectId }
+                    : creditModel.works
+                works = await Self.enrichSubjectsWithRatings(prioritizedWorks, model: model, limit: 24)
+                if studioTagline.isEmpty {
+                    studioTagline = String(creditModel.cleanedSummary.prefix(120))
+                }
+            }
+        }
+
+        // Deduplicate & apply sort / watched filter
+        var seen = Set<String>()
+        var filtered = works.filter { seen.insert($0.id).inserted }
+        if hideWatched && !existingIDs.isEmpty {
+            // Respect the explicit "hide watched" request: never silently re-introduce watched works.
+            filtered = filtered.filter { !existingIDs.contains($0.id) }
+        }
+        switch sort {
+        case .score:
+            filtered.sort { ($0.rating ?? 0) > ($1.rating ?? 0) }
+        case .latest:
+            filtered.sort {
+                if $0.year != $1.year { return $0.year > $1.year }
+                return ($0.rating ?? 0) > ($1.rating ?? 0)
+            }
+        case .heat:
+            break
+        }
+
+        let chosen = Array(filtered.prefix(limit))
+        var cards: [AIRichCard] = []
+        if let pid = personID, pid > 0 {
+            cards.append(.studio(AIStudioCardData(
+                id: curatedID.map { "curated:\($0)" } ?? "studio-\(pid)",
+                curatedStudioID: curatedID,
+                bangumiPersonID: pid,
+                name: studioName,
+                subtitle: studioTagline.isEmpty ? nil : studioTagline,
+                artworkURL: nil
+            )))
+        }
+        var items: [[String: Any]] = []
+        for s in chosen {
+            model.catalogSubjects[s.id] = model.catalogSubjects[s.id] ?? s
+            var entry: [String: Any] = [
+                "id": s.id,
+                "title": s.title,
+                "year": s.year,
+                "total_episodes": s.totalEpisodes,
+                "genres": Array(s.genres.prefix(4))
+            ]
+            if let r = s.rating { entry["rating"] = r }
+            if !s.synopsis.isEmpty { entry["synopsis"] = String(s.synopsis.prefix(140)) }
+            items.append(entry)
+
+            if cards.count < 7 {
+                cards.append(.subject(AISubjectCardData(
+                    id: s.id,
+                    title: s.title,
+                    subtitle: s.genres.prefix(2).joined(separator: " · "),
+                    posterURL: s.preferredCardPosterURL?.absoluteString,
+                    rating: s.rating,
+                    year: s.year > 0 ? s.year : nil,
+                    totalEpisodes: s.totalEpisodes > 0 ? s.totalEpisodes : nil,
+                    section: .studio,
+                    groupLabel: studioName
+                )))
+            }
+        }
+
+        var payload: [String: Any] = [
+            "studio": studioName,
+            "tagline": studioTagline,
+            "sort": sort.rawValue,
+            "library_filter_applied": allowLibrary,
+            "count": items.count,
+            "works": items
+        ]
+        if items.isEmpty {
+            if hideWatched && !existingIDs.isEmpty {
+                payload["hint"] = "该厂牌的作品均已被你看过或在追；可关闭 hide_watched 后重新查询，不要把已看作品当成新作介绍。"
+            } else {
+                payload["hint"] = "站内未检索到该厂牌的作品，可尝试英文/日文原名或改用 web_search 查询。"
+            }
+        }
+        return AIToolExecutionOutput(
+            toolCallID: call.id,
+            toolName: call.name,
+            content: Self.encodeJSON(payload),
+            summaryNote: "已查阅厂牌「\(studioName)」\(sort.title)作品 · \(items.count) 部",
+            cards: cards
+        )
+    }
+
+    private func runBrowseAnimeCatalog(
+        model: AppModel,
+        call: AIToolCall,
+        args: [String: Any],
+        allowLibrary: Bool
+    ) async -> AIToolExecutionOutput {
+        let rawTags = (args["tags"] as? [String] ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let yearFrom = Self.intArg(args["year_from"])
+        let yearTo = Self.intArg(args["year_to"])
+        let rawForm = (args["form"] as? String)?.lowercased()
+        let form: CatalogLibraryForm? = rawForm.flatMap {
+            switch $0 {
+            case "tv": .tv
+            case "movie": .movie
+            case "ova": .ova
+            case "ona", "web": .ona
+            default: nil
+            }
+        }
+        let rawSort = (args["sort"] as? String ?? "score").lowercased()
+        let minRating = Self.doubleArg(args["min_rating"])
+        let excludeWatched = Self.boolArg(args["exclude_watched"]) ?? true
+        let limit = min(8, max(1, Self.intArg(args["limit"]) ?? 6))
+
+        let existingIDs: Set<String> = (excludeWatched && allowLibrary)
+            ? Set(model.libraryEntries(filter: .all, sort: .activity).filter {
+                $0.follow == .completed || $0.follow == .watching
+            }.map(\.subject.id))
+            : []
+
+        var fetched: [Subject] = []
+
+        if model.usesFixtures {
+            fetched = model.library.subjects.filter { s in
+                if !rawTags.isEmpty {
+                    let matchedTag = rawTags.contains { tag in
+                        s.genres.contains { $0.localizedCaseInsensitiveContains(tag) } || s.synopsis.localizedCaseInsensitiveContains(tag)
+                    }
+                    if !matchedTag { return false }
+                }
+                if let yf = yearFrom, s.year > 0, s.year < yf { return false }
+                if let yt = yearTo, s.year > 0, s.year > yt { return false }
+                if let mr = minRating, (s.rating ?? 0) < mr { return false }
+                return true
+            }
+        } else if rawSort == "popular" && rawTags.isEmpty && yearFrom == nil && yearTo == nil && form == nil {
+            if let page = try? await model.catalogClient.popular(force: false) {
+                fetched = page.data.map { $0.subject() }
+            }
+            if fetched.isEmpty {
+                fetched = model.popularSubjects
+            }
+            if let mr = minRating {
+                fetched = fetched.filter { ($0.rating ?? 0) >= mr }
+            }
+        } else {
+            let bangumiSort: String = switch rawSort {
+            case "heat", "latest", "popular": "heat"
+            default: "rank"
+            }
+            var airDates: [String] = []
+            if let yf = yearFrom, yf >= 1950 {
+                airDates.append(">=\(yf)-01-01")
+            }
+            if let yt = yearTo, yt >= 1950 {
+                airDates.append("<=\(yt)-12-31")
+            } else if rawSort == "latest" {
+                airDates.append("<=\(DiscoveryPolicy.day(.now))")
+            }
+            let ratingFilter: [String]? = minRating.map { [">=\(String(format: "%.1f", $0))"] }
+            let metaTags: [String]? = form.map { [$0.metaTag] }
+            let defaultVoteFloor: [String]? = (bangumiSort == "rank") ? [">=80"] : nil
+
+            let primaryFilter = DiscoveryQuery.Filter(
+                type: [2],
+                nsfw: false,
+                air_date: airDates.isEmpty ? nil : airDates,
+                rating: ratingFilter,
+                rating_count: defaultVoteFloor,
+                tag: rawTags.isEmpty ? nil : rawTags,
+                meta_tags: metaTags
+            )
+            if let page = try? await model.catalogClient.discoverySearch(
+                DiscoveryQuery(sort: bangumiSort, filter: primaryFilter),
+                offset: 0,
+                limit: 30
+            ) {
+                fetched = page.data.map { $0.subject() }
+            }
+
+            func remainingCount(_ list: [Subject]) -> Int {
+                list.filter { item in
+                    if excludeWatched && existingIDs.contains(item.id) { return false }
+                    if let mr = minRating, (item.rating ?? 0) < mr { return false }
+                    return true
+                }.count
+            }
+
+            // Paginate when watched exclusions leave too few fresh items.
+            if remainingCount(fetched) < limit && fetched.count >= 30 {
+                if let page2 = try? await model.catalogClient.discoverySearch(
+                    DiscoveryQuery(sort: bangumiSort, filter: primaryFilter),
+                    offset: 30,
+                    limit: 30
+                ) {
+                    var seen = Set(fetched.map(\.id))
+                    for item in page2.data.map({ $0.subject() }) where seen.insert(item.id).inserted {
+                        fetched.append(item)
+                    }
+                }
+            }
+
+            // Relax ONLY vote floor (preserve explicit `min_rating`) if niche tag/year combination returned too few items.
+            if remainingCount(fetched) < limit && defaultVoteFloor != nil {
+                let relaxedVoteFilter = DiscoveryQuery.Filter(
+                    type: [2],
+                    nsfw: false,
+                    air_date: airDates.isEmpty ? nil : airDates,
+                    rating: ratingFilter,
+                    rating_count: nil,
+                    tag: rawTags.isEmpty ? nil : rawTags,
+                    meta_tags: metaTags
+                )
+                if let page = try? await model.catalogClient.discoverySearch(
+                    DiscoveryQuery(sort: bangumiSort, filter: relaxedVoteFilter),
+                    offset: 0,
+                    limit: 30
+                ) {
+                    var seen = Set(fetched.map(\.id))
+                    for item in page.data.map({ $0.subject() }) where seen.insert(item.id).inserted {
+                        fetched.append(item)
+                    }
+                }
+            }
+        }
+
+        if let mr = minRating {
+            fetched = fetched.filter { ($0.rating ?? 0) >= mr }
+        }
+        if excludeWatched && !existingIDs.isEmpty {
+            // Respect the explicit exclusion instead of falling back to already-watched titles.
+            fetched = fetched.filter { !existingIDs.contains($0.id) }
+        }
+        if rawSort == "latest" {
+            fetched.sort {
+                if $0.year != $1.year { return $0.year > $1.year }
+                return ($0.rating ?? 0) > ($1.rating ?? 0)
+            }
+        } else if rawSort == "score" {
+            fetched.sort { ($0.rating ?? 0) > ($1.rating ?? 0) }
+        }
+
+        let chosen = Array(fetched.prefix(limit))
+        let filterDesc = [
+            rawTags.isEmpty ? nil : rawTags.joined(separator: "/"),
+            yearFrom.map { "\($0)年起" },
+            form?.title
+        ].compactMap { $0 }.joined(separator: " · ")
+        var cards: [AIRichCard] = []
+        var items: [[String: Any]] = []
+        for s in chosen {
+            model.catalogSubjects[s.id] = model.catalogSubjects[s.id] ?? s
+            var entry: [String: Any] = [
+                "id": s.id,
+                "title": s.title,
+                "year": s.year,
+                "total_episodes": s.totalEpisodes,
+                "genres": Array(s.genres.prefix(5))
+            ]
+            if let r = s.rating { entry["rating"] = r }
+            if !s.synopsis.isEmpty { entry["synopsis"] = String(s.synopsis.prefix(160)) }
+            items.append(entry)
+
+            cards.append(.subject(AISubjectCardData(
+                id: s.id,
+                title: s.title,
+                subtitle: s.genres.prefix(2).joined(separator: " · "),
+                posterURL: s.preferredCardPosterURL?.absoluteString,
+                rating: s.rating,
+                year: s.year > 0 ? s.year : nil,
+                totalEpisodes: s.totalEpisodes > 0 ? s.totalEpisodes : nil,
+                section: .catalog,
+                groupLabel: filterDesc.isEmpty ? nil : filterDesc
+            )))
+        }
+
+        let note = filterDesc.isEmpty
+            ? "已筛选站内片库 · \(items.count) 部"
+            : "已按「\(filterDesc)」筛选站内片库 · \(items.count) 部"
+
+        var catalogPayload: [String: Any] = [
+            "tags": rawTags,
+            "year_from": yearFrom as Any,
+            "year_to": yearTo as Any,
+            "sort": rawSort,
+            "library_filter_applied": allowLibrary,
+            "count": items.count,
+            "items": items
+        ]
+        if items.isEmpty {
+            catalogPayload["hint"] = excludeWatched
+                ? "在排除已看/在追作品后没有命中结果；可放宽题材、年份或降低最低评分再试，不要推荐用户已经看过的作品。"
+                : "站内未筛选到符合条件的作品，可放宽题材、年份或评分条件。"
+        }
+        return AIToolExecutionOutput(
+            toolCallID: call.id,
+            toolName: call.name,
+            content: Self.encodeJSON(catalogPayload),
+            summaryNote: note,
+            cards: cards
+        )
+    }
+
+    private func runWebSearch(
+        model: AppModel,
+        call: AIToolCall,
+        args: [String: Any]
+    ) async -> AIToolExecutionOutput {
+        let query = (args["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else {
+            return AIToolExecutionOutput(toolCallID: call.id, toolName: call.name, content: #"{"error":"empty_query"}"#)
+        }
+        let limit = min(6, max(1, Self.intArg(args["limit"]) ?? 5))
+        let outcome = await model.ai.runGeneralWebSearch(query: query, limit: limit)
+
+        if outcome.results.isEmpty && (outcome.summary?.isEmpty ?? true) {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: Self.encodeJSON([
+                    "query": query,
+                    "results": [],
+                    "note": "当前模型联网未返回结果（可能是设置关闭了模型原生联网、未配置 Tavily/SearXNG，或网络暂时不可达）。请明确告知用户暂无法联网核实，不要编造事实。"
+                ]),
+                summaryNote: "联网检索暂未返回结果"
+            )
+        }
+
+        var payload: [String: Any] = [
+            "query": query,
+            "origins": outcome.usedOrigins,
+            "results": outcome.results.map { r in
+                [
+                    "title": r.title,
+                    "url": r.url,
+                    "snippet": r.snippet,
+                    "origin": r.origin
+                ]
+            }
+        ]
+        if let summary = outcome.summary, !summary.isEmpty {
+            payload["summary"] = summary
+        }
+
+        let originText = outcome.usedOrigins.first ?? "联网"
+        return AIToolExecutionOutput(
+            toolCallID: call.id,
+            toolName: call.name,
+            content: Self.encodeJSON(payload),
+            summaryNote: "已通过\(originText)检索「\(String(query.prefix(18)))」"
+        )
+    }
+
+    private func runGetBroadcastSchedule(
+        model: AppModel,
+        call: AIToolCall,
+        args: [String: Any],
+        allowLibrary: Bool,
+        allowProgress: Bool
+    ) async -> AIToolExecutionOutput {
+        let rawScope = (args["scope"] as? String ?? "day").lowercased()
+        let rawWeekday = Self.intArg(args["weekday"])
+        let requestedWeekday = rawWeekday.flatMap { (1...7).contains($0) ? $0 : nil }
+        let watchingOnly = Self.boolArg(args["watching_only"]) ?? false
+
+        if watchingOnly && !allowLibrary {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: #"{"error":"library_access_disabled","message":"用户关闭了追番台账访问权限，仅可查询全站放送。"}"#,
+                summaryNote: "追番台账权限已关闭"
+            )
+        }
+
+        let watchingSet: Set<String> = allowLibrary
+            ? Set(model.libraryEntries(filter: .watching, sort: .activity).map(\.subject.id))
+            : []
+        let weekdayNames = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+        let now = Date.now
+        let todayISO = Self.isoWeekday(for: now)
+        let todayDateStr = Self.localDayString(for: now)
+
+        if rawScope == "week" {
+            if model.calendarSubjects(for: now).isEmpty && !model.usesFixtures {
+                await model.refreshCalendar(revalidate: false)
+            }
+            var weekDaysPayload: [[String: Any]] = []
+            var cards: [AIRichCard] = []
+            var totalShows = 0
+            for day in 1...7 {
+                let d = Self.dateForWeekday(day, relativeTo: now)
+                var daySubjects = model.calendarSubjects(for: d)
+                if watchingOnly {
+                    daySubjects = daySubjects.filter { watchingSet.contains($0.id) }
+                }
+                totalShows += daySubjects.count
+                let dayItems: [[String: Any]] = daySubjects.prefix(10).map { s in
+                    let airingTime = model.calendarAiringDisplay(for: s, on: d)?.shortLabel ?? s.broadcastTime
+                    var dict: [String: Any] = [
+                        "id": s.id,
+                        "title": s.title,
+                        "broadcast_time": airingTime,
+                        "is_watching": watchingSet.contains(s.id)
+                    ]
+                    if let r = s.rating { dict["rating"] = r }
+                    if allowLibrary && allowProgress && watchingSet.contains(s.id) {
+                        dict["watched_episodes"] = model.aiWatchedEpisodeCount(for: s.id)
+                    }
+                    return dict
+                }
+                weekDaysPayload.append([
+                    "weekday": day,
+                    "label": weekdayNames[day - 1],
+                    "is_today": day == todayISO,
+                    "items": dayItems
+                ])
+                for s in daySubjects where cards.count < 6 && (!watchingOnly || watchingSet.contains(s.id)) {
+                    if day == todayISO || (allowLibrary && watchingSet.contains(s.id)) {
+                        let airingTime = model.calendarAiringDisplay(for: s, on: d)?.shortLabel ?? s.broadcastTime
+                        cards.append(.subject(AISubjectCardData(
+                            id: s.id,
+                            title: s.title,
+                            subtitle: "\(weekdayNames[day - 1]) \(airingTime)",
+                            posterURL: s.preferredCardPosterURL?.absoluteString,
+                            rating: s.rating,
+                            year: s.year > 0 ? s.year : nil,
+                            totalEpisodes: s.totalEpisodes > 0 ? s.totalEpisodes : nil,
+                            section: .broadcast
+                        )))
+                    }
+                }
+            }
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: Self.encodeJSON([
+                    "today": todayDateStr,
+                    "today_weekday": todayISO,
+                    "scope": "week",
+                    "watching_only": watchingOnly,
+                    "total_count": totalShows,
+                    "days": weekDaysPayload
+                ]),
+                summaryNote: "已查询本周\(watchingOnly ? "在追" : "")放送排期 · 共 \(totalShows) 部",
+                cards: cards
+            )
+        }
+
+        let targetDate = Self.dateForWeekday(requestedWeekday, relativeTo: now)
+        var subjects = model.calendarSubjects(for: targetDate)
+        if subjects.isEmpty, !model.usesFixtures {
+            await model.refreshCalendar(revalidate: false)
+            subjects = model.calendarSubjects(for: targetDate)
+        }
+
+        if watchingOnly {
+            subjects = subjects.filter { watchingSet.contains($0.id) }
+        }
+        // Put user's actively watched shows first, then sort by Bangumi rating descending so top shows lead cards.
+        subjects.sort { lhs, rhs in
+            let lw = watchingSet.contains(lhs.id)
+            let rw = watchingSet.contains(rhs.id)
+            if lw != rw { return lw }
+            return (lhs.rating ?? 0) > (rhs.rating ?? 0)
+        }
+
+        var items: [[String: Any]] = []
+        var cards: [AIRichCard] = []
+        for s in subjects.prefix(14) {
+            let airingTime = model.calendarAiringDisplay(for: s, on: targetDate)?.shortLabel ?? s.broadcastTime
+            var entry: [String: Any] = [
+                "id": s.id,
+                "title": s.title,
+                "broadcast_time": airingTime,
+                "is_watching": watchingSet.contains(s.id)
+            ]
+            if let r = s.rating { entry["rating"] = r }
+            if allowLibrary && allowProgress && watchingSet.contains(s.id) {
+                entry["watched_episodes"] = model.aiWatchedEpisodeCount(for: s.id)
+            }
+            items.append(entry)
+            if cards.count < 6 {
+                cards.append(.subject(AISubjectCardData(
+                    id: s.id,
+                    title: s.title,
+                    subtitle: airingTime.isEmpty ? "当日放送" : "放送 \(airingTime)",
+                    posterURL: s.preferredCardPosterURL?.absoluteString,
+                    rating: s.rating,
+                    year: s.year > 0 ? s.year : nil,
+                    totalEpisodes: s.totalEpisodes > 0 ? s.totalEpisodes : nil,
+                    section: .broadcast
+                )))
+            }
+        }
+
+        let targetISO = requestedWeekday ?? todayISO
+        let label = requestedWeekday.map { weekdayNames[$0 - 1] } ?? "今日（\(weekdayNames[todayISO - 1])）"
+        let scopeLabel = watchingOnly ? "在追放送" : "放送排期"
+        return AIToolExecutionOutput(
+            toolCallID: call.id,
+            toolName: call.name,
+            content: Self.encodeJSON([
+                "today": todayDateStr,
+                "today_weekday": todayISO,
+                "queried_weekday": targetISO,
+                "day": label,
+                "watching_only": watchingOnly,
+                "count": items.count,
+                "items": items
+            ]),
+            summaryNote: "已查询\(label)\(scopeLabel) · \(items.count) 部",
+            cards: cards
+        )
+    }
+
+    private func runGetUserLibrary(
+        model: AppModel,
+        call: AIToolCall,
+        args: [String: Any],
+        allowLibrary: Bool,
+        allowProgress: Bool
+    ) -> AIToolExecutionOutput {
+        guard allowLibrary else {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: #"{"error":"library_access_disabled","message":"用户已在设置中关闭 AI 读取追番台账权限。"}"#,
+                summaryNote: "未授权读取追番台账"
+            )
+        }
+
+        let rawFilter = (args["filter"] as? String ?? "watching").lowercased()
+        let filter: LibraryFilter = switch rawFilter {
+        case "all": .all
+        case "today": .today
+        case "planned": .planned
+        case "completed": .completed
+        case "paused": .paused
+        default: .watching
+        }
+        let query = (args["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let limit = min(40, max(1, Self.intArg(args["limit"]) ?? 20))
+
+        var allEntries = model.libraryEntries(filter: filter, sort: .activity)
+        if !query.isEmpty {
+            let lower = query.lowercased()
+            let matched = allEntries.filter {
+                $0.subject.title.lowercased().contains(lower)
+                    || $0.subject.originalTitle.lowercased().contains(lower)
+                    || ($0.subject.aliases?.contains { $0.lowercased().contains(lower) } ?? false)
+            }
+            allEntries = matched
+        }
+        let totalMatching = allEntries.count
+        let entries = Array(allEntries.prefix(limit))
+
+        let summaryCounts: [String: Int] = [
+            "watching": model.libraryEntries(filter: .watching, sort: .activity).count,
+            "completed": model.libraryEntries(filter: .completed, sort: .activity).count,
+            "planned": model.libraryEntries(filter: .planned, sort: .activity).count,
+            "paused": model.libraryEntries(filter: .paused, sort: .activity).count
+        ]
+
+        var items: [[String: Any]] = []
+        var cards: [AIRichCard] = []
+        for entry in entries {
+            var dict: [String: Any] = [
+                "id": entry.subject.id,
+                "title": entry.subject.title,
+                "status": entry.follow.rawValue,
+                "year": entry.subject.year,
+                "genres": Array(entry.subject.genres.prefix(4)),
+                "is_today": entry.isToday
+            ]
+            if allowProgress {
+                dict["watched_episodes"] = entry.watchedCount ?? 0
+                dict["total_episodes"] = entry.totalEpisodes ?? entry.subject.totalEpisodes
+            }
+            if let rating = entry.subject.rating { dict["rating"] = rating }
+            if let userRate = model.accountCollectionRates[entry.subject.id], userRate > 0 {
+                dict["user_rate"] = userRate
+            }
+            items.append(dict)
+
+            if cards.count < 6 {
+                let progressSub: String?
+                if allowProgress, let watched = entry.watchedCount {
+                    if let total = entry.totalEpisodes, total > 0 {
+                        progressSub = "已看 \(watched)/\(total) 集"
+                    } else {
+                        progressSub = "已看 \(watched) 集"
+                    }
+                } else {
+                    progressSub = entry.follow.title
+                }
+                cards.append(.subject(AISubjectCardData(
+                    id: entry.subject.id,
+                    title: entry.subject.title,
+                    subtitle: progressSub,
+                    posterURL: entry.subject.preferredCardPosterURL?.absoluteString,
+                    rating: entry.subject.rating,
+                    year: entry.subject.year > 0 ? entry.subject.year : nil,
+                    totalEpisodes: entry.totalEpisodes,
+                    section: .library
+                )))
+            }
+        }
+
+        let note = query.isEmpty
+            ? "已读取你的「\(filter.title)」清单 · \(items.count)/\(totalMatching) 部"
+            : "已在追番台账检索「\(query)」· 命中 \(items.count) 部"
+        return AIToolExecutionOutput(
+            toolCallID: call.id,
+            toolName: call.name,
+            content: Self.encodeJSON([
+                "filter": filter.rawValue,
+                "filter_title": filter.title,
+                "query": query,
+                "total_matching": totalMatching,
+                "counts": summaryCounts,
+                "count": items.count,
+                "items": items
+            ]),
+            summaryNote: note,
+            cards: cards
+        )
+    }
+
+    private func runGetCreditDetail(
+        model: AppModel,
+        call: AIToolCall,
+        args: [String: Any]
+    ) async -> AIToolExecutionOutput {
+        var resolvedID = Self.intArg(args["bangumi_id"])
+        var isCharacter = Self.boolArg(args["is_character"])
+        let nameQuery = (args["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Bangumi character IDs and person IDs are overlapping integer namespaces:
+        // when `bangumi_id` is passed without `is_character`, require disambiguation instead of guessing.
+        if let rawID = resolvedID, rawID > 0, isCharacter == nil, nameQuery.isEmpty {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: #"{"error":"ambiguous_credit_type","hint":"传入 bangumi_id 时请同时指定 is_character（true=动漫角色，false=声优/监督/制作人员），或直接传入 name 查询。"}"#
+            )
+        }
+
+        if (resolvedID == nil || (resolvedID ?? 0) <= 0), !nameQuery.isEmpty {
+            let hits: [SearchEntityResult]
+            if isCharacter == true {
+                hits = await fetchEntities(model: model, query: nameQuery, scope: .characters, limit: 6)
+            } else if isCharacter == false {
+                // Search persons (voice actors, directors, staff, studios) without fetching characters.
+                hits = await fetchNonCharacterEntities(model: model, query: nameQuery, limit: 6)
+            } else {
+                hits = await fetchEntities(model: model, query: nameQuery, scope: .all, limit: 6)
+            }
+            let preferred = hits.first { hit in
+                if let isChar = isCharacter {
+                    return isChar ? (hit.kind == .character) : (hit.kind != .character)
+                }
+                return true
+            }
+            if let match = preferred {
+                resolvedID = match.bangumiID
+                isCharacter = (match.kind == .character)
+            }
+        }
+
+        guard let bangumiID = resolvedID, bangumiID > 0, let resolvedIsCharacter = isCharacter else {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: #"{"error":"credit_not_found","hint":"未找到对应的角色或人物，请检查名字或 is_character 类型，或改用 web_search 查询。"}"#
+            )
+        }
+        let creditModel = CreditDetailModel()
+        await creditModel.load(model: model, id: bangumiID, character: resolvedIsCharacter, force: false)
+
+        guard let detail = creditModel.detail else {
+            return AIToolExecutionOutput(toolCallID: call.id, toolName: call.name, content: #"{"error":"credit_not_found"}"#)
+        }
+
+        // `/persons/{id}/subjects` omits ratings and puts staff credits before voice-acting works;
+        // prioritize voice-acting / starring credits first so prolific VAs get real representative works.
+        let prioritizedWorks = creditModel.works.sorted { lhs, rhs in
+            let lRoles = creditModel.rolesBySubjectID[lhs.id] ?? []
+            let rRoles = creditModel.rolesBySubjectID[rhs.id] ?? []
+            let lScore = lRoles.contains(where: { $0.contains("主角") || $0.contains("声优") || $0.contains("饰") }) ? 2 : (lRoles.isEmpty ? 0 : 1)
+            let rScore = rRoles.contains(where: { $0.contains("主角") || $0.contains("声优") || $0.contains("饰") }) ? 2 : (rRoles.isEmpty ? 0 : 1)
+            if lScore != rScore { return lScore > rScore }
+            return lhs.bgmSubjectId > rhs.bgmSubjectId
+        }
+        let enrichedWorks = await Self.enrichSubjectsWithRatings(prioritizedWorks, model: model, limit: 24)
+        let sortedWorks = enrichedWorks.sorted { lhs, rhs in
+            if (lhs.rating ?? 0) != (rhs.rating ?? 0) {
+                return (lhs.rating ?? 0) > (rhs.rating ?? 0)
+            }
+            return lhs.year > rhs.year
+        }
+        let works = sortedWorks.prefix(10).map { work -> [String: Any] in
+            model.catalogSubjects[work.id] = model.catalogSubjects[work.id] ?? work
+            var dict: [String: Any] = ["id": work.id, "title": work.title, "year": work.year]
+            if let r = work.rating { dict["rating"] = r }
+            if let roles = creditModel.rolesBySubjectID[work.id], !roles.isEmpty {
+                dict["roles"] = Array(roles.prefix(3))
+            }
+            return dict
+        }
+
+        var cards: [AIRichCard] = [
+            .credit(AICreditCardData(
+                id: "\(resolvedIsCharacter ? "character" : "person")-\(bangumiID)",
+                bangumiID: bangumiID,
+                isCharacter: resolvedIsCharacter,
+                name: detail.name,
+                subtitle: sortedWorks.first?.title,
+                avatarURL: detail.images?.large ?? detail.images?.medium
+            ))
+        ]
+        for work in sortedWorks.prefix(3) {
+            cards.append(.subject(AISubjectCardData(
+                id: work.id,
+                title: work.title,
+                subtitle: work.genres.prefix(2).joined(separator: " · "),
+                posterURL: work.preferredCardPosterURL?.absoluteString,
+                rating: work.rating,
+                year: work.year > 0 ? work.year : nil,
+                totalEpisodes: work.totalEpisodes > 0 ? work.totalEpisodes : nil,
+                section: .credit
+            )))
+        }
+
+        var payload: [String: Any] = [
+            "bangumi_id": bangumiID,
+            "is_character": resolvedIsCharacter,
+            "name": detail.name,
+            "summary": String(creditModel.cleanedSummary.prefix(500)),
+            "works": works
+        ]
+        if resolvedIsCharacter {
+            let vas: [String] = !creditModel.voiceActors.isEmpty
+                ? Array(creditModel.voiceActors.prefix(4).map(\.name))
+                : Array(creditModel.actors.prefix(4).map(\.name))
+            if !vas.isEmpty { payload["voice_actors"] = vas }
+        }
+        let facts = creditModel.displayFacts.prefix(6).map { "\($0.label)：\($0.value)" }
+        if !facts.isEmpty { payload["facts"] = facts }
+
+        return AIToolExecutionOutput(
+            toolCallID: call.id,
+            toolName: call.name,
+            content: Self.encodeJSON(payload),
+            summaryNote: "已读取「\(detail.name)」档案与代表作",
+            cards: cards
+        )
+    }
+
+    // MARK: - Search Helpers
+
+    private func fetchSubjects(model: AppModel, query: String, limit: Int) async -> [Subject] {
+        if model.usesFixtures {
+            return Array(model.library.search(query).prefix(limit))
+        }
+        do {
+            let page = try await model.catalogClient.search(query, offset: 0, force: false)
+            return page.data.prefix(limit).map { $0.subject() }
+        } catch {
+            // Fallback to local catalog subjects match when offline.
+            let lower = query.lowercased()
+            return model.catalogSubjects.values
+                .filter { $0.title.lowercased().contains(lower) || $0.originalTitle.lowercased().contains(lower) }
+                .prefix(limit)
+                .map { $0 }
+        }
+    }
+
+    private func fetchNonCharacterEntities(
+        model: AppModel,
+        query: String,
+        limit: Int
+    ) async -> [SearchEntityResult] {
+        if model.usesFixtures {
+            return Array(model.library.searchEntities(query, scope: .all).filter { $0.kind != .character }.prefix(limit))
+        }
+        let local = EntitySearchMatcher.localCuratedMatches(for: query, scope: .all, limit: limit)
+            .filter { $0.kind != .character }
+        let resolveImage: @Sendable (String?) -> URL? = { raw in
+            guard let raw, let url = URL(string: raw) else { return nil }
+            return url
+        }
+        var remote: [SearchEntityResult] = []
+        if let page = try? await model.catalogClient.searchPersons(query, careers: nil, limit: limit, offset: 0, force: false) {
+            remote += page.data.compactMap {
+                EntitySearchMatcher.makeResult(from: $0, query: query, resolveImage: resolveImage)
+            }
+        }
+        return Array(EntitySearchMatcher.merge(local: local, remote: remote, scope: .all)
+            .filter { $0.kind != .character }
+            .prefix(limit))
+    }
+
+    private func fetchEntities(
+        model: AppModel,
+        query: String,
+        scope: SearchScope,
+        limit: Int
+    ) async -> [SearchEntityResult] {
+        if model.usesFixtures {
+            return Array(model.library.searchEntities(query, scope: scope).prefix(limit))
+        }
+
+        let local = EntitySearchMatcher.localCuratedMatches(for: query, scope: scope, limit: limit)
+        let resolveImage: @Sendable (String?) -> URL? = { raw in
+            guard let raw, let url = URL(string: raw) else { return nil }
+            return url
+        }
+
+        var remote: [SearchEntityResult] = []
+        if scope == .characters || scope == .all {
+            if let page = try? await model.catalogClient.searchCharacters(query, limit: limit, offset: 0, force: false) {
+                remote += page.data.map { EntitySearchMatcher.makeResult(from: $0, query: query, resolveImage: resolveImage) }
+            }
+        }
+        if scope != .characters {
+            let careers: [String]? = switch scope {
+            case .voiceActors: ["seiyu"]
+            case .studios: ["producer"]
+            default: nil
+            }
+            if let page = try? await model.catalogClient.searchPersons(query, careers: careers, limit: limit, offset: 0, force: false) {
+                remote += page.data.compactMap {
+                    EntitySearchMatcher.makeResult(from: $0, query: query, resolveImage: resolveImage)
+                }
+            }
+        }
+        return Array(EntitySearchMatcher.merge(local: local, remote: remote, scope: scope).prefix(limit))
+    }
+
+    // MARK: - Batch 3: Dual-Track Source Discovery, Anti-Hallucination Verification & Source Doctor
+
+    private func runDiscoverSourceSubscriptions(
+        model: AppModel,
+        call: AIToolCall,
+        args: [String: Any]
+    ) async -> AIToolExecutionOutput {
+        let query = (args["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let maxResults = min(6, max(1, Self.intArg(args["max_results"]) ?? 4))
+        let settings = model.ai.webSearchSettings
+        let tavilyKey = model.ai.tavilyAPIKey()
+
+        let discovery = await discoveryService.discover(
+            query: query,
+            settings: settings,
+            tavilyAPIKey: tavilyKey,
+            nativeSearchProvider: { [weak model] in
+                guard let model else { return [] }
+                return await model.ai.runNativeWebSearch(query: query)
+            },
+            maxCandidates: 10
+        )
+
+        let verification = await verifyCandidates(
+            discovery.candidates,
+            model: model,
+            maxVerified: maxResults
+        )
+
+        var payload: [String: Any] = [
+            "query": query,
+            "used_origins": discovery.usedOrigins,
+            "discovered_count": discovery.candidates.count,
+            "verified_count": verification.verified.count,
+            "rejected_count": verification.rejected.count,
+            "verified": verification.verified.map { card in
+                [
+                    "url": card.url,
+                    "name": card.suggestedName,
+                    "usable_rule_count": card.usableRuleCount,
+                    "total_rule_count": card.totalRuleCount,
+                    "format": card.formatSummary,
+                    "sample_sites": card.sampleSiteNames,
+                    "skipped_summary": card.skippedSummary ?? "",
+                    "already_subscribed": card.alreadySubscribed,
+                    "origin": card.discoveryOrigin
+                ]
+            },
+            "rejected_samples": Array(verification.rejected.prefix(5))
+        ]
+        if !discovery.notes.isEmpty {
+            payload["notes"] = discovery.notes
+        }
+
+        let summaryNote: String
+        if !verification.verified.isEmpty {
+            summaryNote = "本地实测通过 \(verification.verified.count) 个片源订阅（已过滤 \(verification.rejected.count) 个无效链接）"
+        } else if discovery.candidates.isEmpty {
+            summaryNote = "暂未检索到公开聚合订阅链接"
+        } else {
+            summaryNote = "已校验 \(discovery.candidates.count) 个候选链接，均未通过格式/可用性检测"
+        }
+
+        return AIToolExecutionOutput(
+            toolCallID: call.id,
+            toolName: call.name,
+            content: Self.encodeJSON(payload),
+            summaryNote: summaryNote,
+            cards: verification.verified.map(AIRichCard.sourceCandidate)
+        )
+    }
+
+    private func runVerifySourceSubscriptions(
+        model: AppModel,
+        call: AIToolCall,
+        args: [String: Any]
+    ) async -> AIToolExecutionOutput {
+        let rawURLs = (args["urls"] as? [String] ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !rawURLs.isEmpty else {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: #"{"error":"empty_urls"}"#,
+                summaryNote: "未提供需要校验的订阅链接"
+            )
+        }
+
+        var preRejected: [[String: String]] = []
+        var sanitizedCandidates: [AIWebDiscoveryCandidate] = []
+        var seen = Set<String>()
+
+        let boundedURLs = Array(rawURLs.prefix(8))
+        for raw in boundedURLs {
+            guard let clean = AISourceURLSanitizer.sanitizePublicHTTPSURL(raw),
+                  SourceSubscriptionURL.validate(clean) != nil else {
+                preRejected.append([
+                    "url": Self.redactedURLForLog(raw),
+                    "reason": "链接不合规（仅允许不含账号凭据/Token 参数的公开 HTTPS 链接）"
+                ])
+                continue
+            }
+            if seen.insert(clean).inserted {
+                sanitizedCandidates.append(
+                    AIWebDiscoveryCandidate(url: clean, origin: "本地实测校验")
+                )
+            }
+        }
+
+        let verification = await verifyCandidates(
+            sanitizedCandidates,
+            model: model,
+            maxVerified: 8
+        )
+        let allRejected = preRejected + verification.rejected
+
+        let payload: [String: Any] = [
+            "checked_count": boundedURLs.count,
+            "verified_count": verification.verified.count,
+            "rejected_count": allRejected.count,
+            "verified": verification.verified.map { card in
+                [
+                    "url": card.url,
+                    "name": card.suggestedName,
+                    "usable_rule_count": card.usableRuleCount,
+                    "format": card.formatSummary,
+                    "sample_sites": card.sampleSiteNames,
+                    "skipped_summary": card.skippedSummary ?? "",
+                    "already_subscribed": card.alreadySubscribed
+                ]
+            },
+            "rejected": allRejected
+        ]
+
+        let note = verification.verified.isEmpty
+            ? "校验 \(boundedURLs.count) 个链接均未通过（已拦截明文 HTTP/失效/无在线源链接）"
+            : "实测通过 \(verification.verified.count) 个订阅（拦截 \(allRejected.count) 个无效链接）"
+
+        return AIToolExecutionOutput(
+            toolCallID: call.id,
+            toolName: call.name,
+            content: Self.encodeJSON(payload),
+            summaryNote: note,
+            cards: verification.verified.map(AIRichCard.sourceCandidate)
+        )
+    }
+
+    private func verifyCandidates(
+        _ candidates: [AIWebDiscoveryCandidate],
+        model: AppModel,
+        maxVerified: Int
+    ) async -> (verified: [AISourceCandidateCardData], rejected: [[String: String]]) {
+        var verified: [AISourceCandidateCardData] = []
+        var rejected: [[String: String]] = []
+        var seenURLs = Set<String>()
+
+        for candidate in candidates.prefix(10) {
+            if verified.count >= maxVerified { break }
+            try? Task.checkCancellation()
+            if Task.isCancelled { break }
+
+            guard let cleanURL = AISourceURLSanitizer.sanitizePublicHTTPSURL(candidate.url),
+                  SourceSubscriptionURL.validate(cleanURL) != nil else {
+                rejected.append(["url": Self.redactedURLForLog(candidate.url), "reason": "非公开 HTTPS 或包含敏感参数"])
+                continue
+            }
+            guard seenURLs.insert(cleanURL).inserted else { continue }
+
+            do {
+                let preview: SourceSubscriptionPreview
+                if let customPreviewer = subscriptionPreviewer {
+                    preview = try await customPreviewer(cleanURL, candidate.title.isEmpty ? nil : candidate.title)
+                } else {
+                    preview = try await model.previewSourceSubscription(
+                        cleanURL,
+                        preferredName: candidate.title.isEmpty ? nil : candidate.title
+                    )
+                }
+
+                guard preview.platformSupportedCount > 0 else {
+                    rejected.append([
+                        "url": cleanURL,
+                        "reason": "未包含当前平台可用的在线片源（可能是纯 BT/RSS 或空目录）"
+                    ])
+                    continue
+                }
+
+                let formatSummary = Self.summarizeSubscriptionFormat(preview: preview, url: cleanURL)
+                let sampleSites = Array(preview.report.rules.prefix(4).map(\.name))
+
+                verified.append(
+                    AISourceCandidateCardData(
+                        url: preview.url,
+                        suggestedName: preview.suggestedName,
+                        usableRuleCount: preview.platformSupportedCount,
+                        totalRuleCount: preview.report.rules.count,
+                        formatSummary: formatSummary,
+                        skippedSummary: preview.report.skippedSummary,
+                        sampleSiteNames: sampleSites,
+                        discoveryOrigin: candidate.origin,
+                        alreadySubscribed: preview.alreadySubscribed
+                    )
+                )
+            } catch {
+                let reason = (error as? any LocalizedError)?.errorDescription ?? error.localizedDescription
+                rejected.append(["url": cleanURL, "reason": String(reason.prefix(120))])
+            }
+        }
+
+        return (verified, rejected)
+    }
+
+    private static func summarizeSubscriptionFormat(preview: SourceSubscriptionPreview, url: String) -> String {
+        let rules = preview.report.rules
+        if url.lowercased().contains("index.json") || rules.contains(where: { $0.factoryId.lowercased().contains("kazumi") }) {
+            return "Kazumi 规则仓"
+        }
+        if rules.contains(where: { $0.factoryId.lowercased().contains("maccms") }) {
+            return "MacCMS / 苹果 CMS"
+        }
+        if rules.contains(where: { $0.factoryId.lowercased().contains("animeko") || $0.factoryId.lowercased().contains("web-selector") }) {
+            return "Animeko 在线源"
+        }
+        return "Doki 聚合源"
+    }
+
+    private func runDiagnoseSubjectSources(
+        model: AppModel,
+        call: AIToolCall,
+        args: [String: Any]
+    ) async -> AIToolExecutionOutput {
+        let query = (args["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let subject = await resolveTargetSubject(model: model, args: args)
+        let subjectTitle = subject?.title
+            ?? (query?.isEmpty == false ? query! : nil)
+            ?? "当前作品"
+
+        let totalSubscriptions = model.sourceSubscriptions.count
+        let enabledSubscriptions = model.sourceSubscriptions.filter(\.enabled)
+        let subscriptionErrors = model.sourceSubscriptions.compactMap { sub -> String? in
+            guard let err = sub.lastError, !err.isEmpty else { return nil }
+            return "\(sub.name)：\(err)"
+        }
+        let activeRules = model.onlineRules.filter { $0.supported && model.isOnlineRuleEnabled($0.id) }
+        let disabledCount = model.onlineRules.count - activeRules.count
+
+        // Inspect real episode audit statuses ONLY when the current audit belongs to this subject.
+        let auditMatchesSubject = subject.map { subj in
+            model.sourceAuditKey?.hasPrefix("\(subj.id)|") == true
+        } ?? false
+        var availableCount = 0
+        var notFoundCount = 0
+        var timeoutOrRateLimitCount = 0
+        var failedCount = 0
+        var failingSiteReasons: [String] = []
+
+        if auditMatchesSubject {
+            for rule in activeRules {
+                guard let check = model.episodeSourceChecks[rule.id] else { continue }
+                switch check.status {
+                case .played, .ready, .sampled:
+                    availableCount += 1
+                case .noSearchResults, .nameNeedsConfirmation, .seasonConflict, .episodeUnmapped, .ambiguous:
+                    notFoundCount += 1
+                case .timedOut, .rateLimited:
+                    timeoutOrRateLimitCount += 1
+                    if failingSiteReasons.count < 3 {
+                        failingSiteReasons.append("\(rule.name)（\(check.status == .timedOut ? "超时" : "限流")）")
+                    }
+                case .searchFailed, .mediaFailed, .failed:
+                    failedCount += 1
+                    if failingSiteReasons.count < 3 {
+                        let msg = check.reason.isEmpty ? check.status.label : check.reason
+                        failingSiteReasons.append("\(rule.name)（\(msg)）")
+                    }
+                case .untested, .checking, .unsupported, .disabled:
+                    break
+                }
+            }
+        }
+
+        // Also check historical sourceHealth if no active episode audit exists yet.
+        let unhealthyRulesCount = activeRules.filter { rule in
+            guard let h = model.sourceHealth[rule.id] else { return false }
+            return h.qualityScore() < 0.25
+        }.count
+
+        let keywords = subject.map(Self.buildAlternativeSearchKeywords(for:)) ?? []
+        let severity: AISourceDoctorCardData.Severity
+        let headline: String
+        let detail: String
+
+        if model.onlineRules.isEmpty {
+            severity = .missingSubscriptions
+            headline = "尚未添加片源订阅"
+            detail = "Doki 开源版本不内置任何站点规则。你可以直接点下方「帮我找新片源」联网检索并通过本地实测添加聚合订阅。"
+        } else if activeRules.isEmpty {
+            severity = .missingSubscriptions
+            headline = "所有已安装站点均处于停用状态"
+            detail = "当前共收录 \(model.onlineRules.count) 个片源，但全部被停用（\(disabledCount) 个）；请前往「设置 → 播放源」重新启用至少一个站点。"
+        } else if availableCount > 0 {
+            severity = .healthy
+            headline = "检测到 \(availableCount) 个可用线路"
+            var extra = "当前共启用 \(activeRules.count) 个在线站点，其中 \(availableCount) 个已确认可播。"
+            if failedCount + timeoutOrRateLimitCount > 0 {
+                extra += " 另有 \(failedCount + timeoutOrRateLimitCount) 个站点异常（\(failingSiteReasons.joined(separator: "、"))），建议优先切换健康线路。"
+            }
+            detail = extra
+        } else if notFoundCount > 0 && notFoundCount * 2 >= activeRules.count && notFoundCount >= (timeoutOrRateLimitCount + failedCount) {
+            severity = .warning
+            headline = "现有站点大多未匹配到《\(subjectTitle)》"
+            detail = "已有 \(notFoundCount)/\(activeRules.count) 个启用站点返回未找到，常见原因是站内片名缩写、季数写法不同或该片源未收录；建议先试一键「改词重搜」，或联网补充新的聚合订阅。"
+        } else if timeoutOrRateLimitCount + failedCount > 0 {
+            severity = .warning
+            headline = "多个片源站点超时或解析失败"
+            detail = "检测到 \(timeoutOrRateLimitCount) 个超时/限流、\(failedCount) 个解析/实播失败（\(failingSiteReasons.joined(separator: "、"))）。可尝试改词重搜、检查网络代理，或联网补充更稳的聚合订阅。"
+        } else if !subscriptionErrors.isEmpty {
+            severity = .warning
+            headline = "部分片源订阅刷新失败"
+            detail = "共 \(totalSubscriptions) 个订阅（启用 \(enabledSubscriptions.count) 个），异常：\(subscriptionErrors.prefix(2).joined(separator: "；"))。建议刷新订阅或寻找替代源。"
+        } else {
+            severity = .warning
+            headline = "当前启用 \(activeRules.count) 个片源，尚未完成本集探测"
+            var msg = "如果《\(subjectTitle)》直接开播搜不到或匹配错季，建议直接点下方推荐关键词「改词重搜」强制用更精准词搜索。"
+            if unhealthyRulesCount > 0 {
+                msg += "（历史健康度较低站点：\(unhealthyRulesCount) 个）"
+            }
+            detail = msg
+        }
+
+        let doctorCard = AISourceDoctorCardData(
+            subjectID: subject?.id,
+            subjectTitle: subjectTitle,
+            severity: severity,
+            headline: headline,
+            detail: detail,
+            activeRuleCount: activeRules.count,
+            availableCount: availableCount,
+            failedCount: failedCount + timeoutOrRateLimitCount + notFoundCount,
+            suggestedKeywords: Array(keywords.prefix(4)),
+            canTriggerSourceSearch: true
+        )
+
+        let payload: [String: Any] = [
+            "subject_id": subject?.id ?? "",
+            "subject_title": subjectTitle,
+            "severity": severity.rawValue,
+            "headline": headline,
+            "detail": detail,
+            "subscription_count": totalSubscriptions,
+            "active_rule_count": activeRules.count,
+            "available_count": availableCount,
+            "not_found_count": notFoundCount,
+            "timeout_or_rate_limit_count": timeoutOrRateLimitCount,
+            "failed_count": failedCount,
+            "subscription_errors": subscriptionErrors,
+            "last_playback_error": model.automaticPlaybackError ?? "",
+            "suggested_keywords": doctorCard.suggestedKeywords
+        ]
+
+        return AIToolExecutionOutput(
+            toolCallID: call.id,
+            toolName: call.name,
+            content: Self.encodeJSON(payload),
+            summaryNote: "片源医生：\(headline)",
+            cards: [.sourceDoctor(doctorCard)]
+        )
+    }
+
+    public static func buildAlternativeSearchKeywords(for subject: Subject) -> [String] {
+        var candidates: [String] = []
+        var seen = Set<String>()
+
+        func push(_ raw: String) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.count >= 2, trimmed.count <= 36 else { return }
+            let key = trimmed.lowercased()
+            if seen.insert(key).inserted {
+                candidates.append(trimmed)
+            }
+        }
+
+        let title = subject.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 1. Strip season/part suffixes like " 第二季" / " Season 2" / " Part 2" / " 第2期"
+        let seasonPattern = #"(?i)\s*(第[一二三四五六七八九十0-9]+[季期部]|season\s*\d+|part\s*\d+|cour\s*\d+|s\d+|2nd\s*season|3rd\s*season|\d+期)\s*$"#
+        if let regex = try? NSRegularExpression(pattern: seasonPattern) {
+            let stripped = regex.stringByReplacingMatches(
+                in: title,
+                range: NSRange(title.startIndex..<title.endIndex, in: title),
+                withTemplate: ""
+            ).trimmingCharacters(in: .whitespacesAndNewlines)
+            if stripped != title {
+                push(stripped)
+            }
+        }
+
+        // 2. Main title before subtitle separators (`：` / `:` / ` - ` / `～` / `~`)
+        for sep in ["：", ":", " - ", "—", "～", "~", "（", "("] {
+            if let range = title.range(of: sep) {
+                let prefix = String(title[..<range.lowerBound])
+                if prefix.count >= 2 && prefix != title {
+                    push(prefix)
+                }
+            }
+        }
+
+        // 3. Aliases (prefer shorter Chinese/common nicknames)
+        if let aliases = subject.aliases {
+            for alias in aliases.sorted(by: { $0.count < $1.count }).prefix(3) {
+                push(alias)
+            }
+        }
+
+        // 4. Original Japanese/foreign title
+        if !subject.originalTitle.isEmpty && subject.originalTitle != title {
+            push(subject.originalTitle)
+        }
+
+        // 5. Fallback to full title if nothing else was generated
+        if candidates.isEmpty {
+            push(title)
+        }
+        return Array(candidates.prefix(4))
+    }
+
+    // MARK: - Batch 5: Creative Anime Tools (Roadmap, Cast Overlap, Taste Picks, Memory, Review Draft, Report)
+
+    private func resolveTargetSubject(model: AppModel, args: [String: Any]) async -> Subject? {
+        // Strict target precedence: explicit subject_id -> explicit query -> activePageContext (.subject / .player).
+        var subjectID = Self.canonicalSubjectID(args["subject_id"] as? String)
+        let queryText = (args["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if subjectID == nil, !queryText.isEmpty {
+            var hits = await fetchSubjects(model: model, query: queryText, limit: 1)
+            if let first = hits.first {
+                model.catalogSubjects[first.id] = model.catalogSubjects[first.id] ?? first
+                subjectID = first.id
+            }
+            if subjectID == nil {
+                let cleaned = Self.cleanSearchQuery(queryText)
+                if !cleaned.isEmpty && cleaned != queryText {
+                    hits = await fetchSubjects(model: model, query: cleaned, limit: 1)
+                    if let first = hits.first {
+                        model.catalogSubjects[first.id] = model.catalogSubjects[first.id] ?? first
+                        subjectID = first.id
+                    }
+                }
+            }
+            if subjectID == nil, !model.usesFixtures {
+                let lower = queryText.lowercased()
+                if let local = model.catalogSubjects.values.first(where: {
+                    $0.title.lowercased().contains(lower) || $0.originalTitle.lowercased().contains(lower)
+                }) {
+                    subjectID = local.id
+                }
+            }
+        }
+        if subjectID == nil && queryText.isEmpty {
+            switch model.ai.activePageContext {
+            case .subject(let id, _, _, _, _, _, _, _, _):
+                subjectID = id
+            case .player(let id, _, _, _, _, _, _):
+                subjectID = id
+            default:
+                break
+            }
+        }
+        guard let subjectID, !subjectID.isEmpty else { return nil }
+        if let existing = model.subject(id: subjectID) {
+            return existing
+        }
+        if !model.usesFixtures, let bgmID = Self.parseBangumiID(subjectID),
+           let raw = try? await model.catalogClient.subject(bgmID, force: false) {
+            model.mergeCatalog(raw)
+            return model.subject(id: "bgm-\(raw.id)") ?? raw.subject()
+        }
+        return nil
+    }
+
+    private func runGetSeriesRoadmap(
+        model: AppModel,
+        call: AIToolCall,
+        args: [String: Any],
+        allowLibrary: Bool,
+        allowProgress: Bool
+    ) async -> AIToolExecutionOutput {
+        guard let subject = await resolveTargetSubject(model: model, args: args) else {
+            return AIToolExecutionOutput(toolCallID: call.id, toolName: call.name, content: #"{"error":"subject_not_found"}"#)
+        }
+        if !model.usesFixtures && model.series(for: subject.id).count <= 1 {
+            await model.loadSeries(subject.id, more: false)
+        }
+        var items = model.series(for: subject.id)
+        if items.isEmpty {
+            items = [subject]
+        }
+        // Long franchises (Fate / Monogatari / Gundam / Conan) exceed 8 entries; keep up to 24.
+        let maxSteps = 24
+        let shownItems = Array(items.prefix(maxSteps))
+
+        // Resolve relation labels from Bangumi's explicit relation graph (正传/续集/前传/剧场版/衍生…).
+        var relationLabels: [String: String] = [:]
+        if !model.usesFixtures, let rootBGM = Self.parseBangumiID(subject.id), rootBGM > 0 {
+            let rootRelations = (try? await model.catalogClient.relations(rootBGM)) ?? []
+            for rel in rootRelations where rel.type == 2 {
+                relationLabels["bgm-\(rel.id)"] = rel.relation
+            }
+            if relationLabels.isEmpty {
+                // Fallback: inspect each item's relations to locate the root or a parent relation.
+                for item in shownItems where item.id != subject.id {
+                    guard let bgm = Self.parseBangumiID(item.id), bgm > 0,
+                          let rels = try? await model.catalogClient.relations(bgm) else { continue }
+                    if let direct = rels.first(where: { $0.type == 2 && $0.id == rootBGM }) {
+                        // Bangumi `/v0/subjects/{item}/subjects` expresses root's relation to item;
+                        // invert directional labels so Season 2 is labeled "续集", not "前传".
+                        relationLabels[item.id] = Self.invertedRelationLabel(direct.relation)
+                    }
+                }
+            }
+        }
+        let seasonIDs = Set(model.seasonSeries(for: subject.id).map(\.id))
+
+        let steps: [AISeriesRoadmapCardData.Step] = shownItems.map { item in
+            let status: AISeriesRoadmapCardData.WatchStatus
+            if !allowLibrary {
+                status = .unwatched
+            } else {
+                let follow = model.resolvedFollowState(for: item.id)
+                let watchedCount = allowProgress ? model.aiWatchedEpisodeCount(for: item.id) : 0
+                if !model.hasCollection(for: item) {
+                    if watchedCount > 0 {
+                        status = (item.totalEpisodes > 0 && watchedCount >= item.totalEpisodes) ? .completed : .watching
+                    } else {
+                        status = .unwatched
+                    }
+                } else {
+                    switch follow {
+                    case .completed: status = .completed
+                    case .watching: status = .watching
+                    case .planned: status = .planned
+                    default: status = .unwatched
+                    }
+                }
+            }
+            let relationLabel: String
+            if item.id == subject.id {
+                relationLabel = "当前作品"
+            } else if let rel = relationLabels[item.id], !rel.isEmpty {
+                relationLabel = rel
+            } else if item.isFilm {
+                relationLabel = "剧场版"
+            } else if !seasonIDs.isEmpty && !seasonIDs.contains(item.id) {
+                relationLabel = "衍生 / 番外"
+            } else {
+                relationLabel = "正传"
+            }
+            let episodeText = item.totalEpisodes > 0 ? "共 \(item.totalEpisodes) 话" : nil
+            let note = [relationLabel, episodeText].compactMap { $0 }.joined(separator: " · ")
+            return AISeriesRoadmapCardData.Step(
+                id: item.id,
+                title: item.title,
+                year: item.year > 0 ? item.year : nil,
+                note: note,
+                status: status,
+                posterURL: item.preferredCardPosterURL?.absoluteString
+            )
+        }
+
+        let card = AISeriesRoadmapCardData(seriesTitle: subject.title, steps: steps)
+        let jsonSteps = steps.map { [
+            "id": $0.id,
+            "title": $0.title,
+            "year": $0.year ?? 0,
+            "relation": $0.note ?? "",
+            "status": $0.status.badgeText
+        ] }
+        let truncatedNote = items.count > maxSteps ? "（共 \(items.count) 部，已列出前 \(maxSteps) 部）" : ""
+        return AIToolExecutionOutput(
+            toolCallID: call.id,
+            toolName: call.name,
+            content: Self.encodeJSON([
+                "series_title": subject.title,
+                "total_count": items.count,
+                "count": steps.count,
+                "steps": jsonSteps
+            ]),
+            summaryNote: "已梳理《\(subject.title)》系列路线图 · \(steps.count) 部\(truncatedNote)",
+            cards: [.seriesRoadmap(card)]
+        )
+    }
+
+    private func runGetCastOverlap(
+        model: AppModel,
+        call: AIToolCall,
+        args: [String: Any],
+        allowLibrary: Bool
+    ) async -> AIToolExecutionOutput {
+        guard allowLibrary else {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: #"{"error":"library_access_disabled","message":"用户已关闭追番台账访问权限，无法比对已看作品交集。"}"#,
+                summaryNote: "追番台账权限已关闭"
+            )
+        }
+        guard let subject = await resolveTargetSubject(model: model, args: args) else {
+            return AIToolExecutionOutput(toolCallID: call.id, toolName: call.name, content: #"{"error":"subject_not_found"}"#)
+        }
+        if !model.usesFixtures && (model.characterCredits[subject.id]?.isEmpty ?? true) {
+            await model.loadCredits(subject.id)
+        }
+
+        let userEntries = model.libraryEntries(filter: .all, sort: .activity)
+        let userSubjectsByID: [String: Subject] = Dictionary(
+            uniqueKeysWithValues: userEntries
+                .filter { $0.subject.id != subject.id && ($0.follow == .completed || $0.follow == .watching || $0.follow == .paused) }
+                .map { ($0.subject.id, $0.subject) }
+        )
+        guard !userSubjectsByID.isEmpty else {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: Self.encodeJSON([
+                    "subject": subject.title,
+                    "overlaps": [],
+                    "note": "用户追番台账为空，暂无可比对的已看作品。"
+                ]),
+                summaryNote: "追番台账为空，暂无羁绊交集"
+            )
+        }
+
+        // Collect unique top VAs & key staff (bounded to 5 people so lookups stay snappy).
+        var people: [(id: Int, name: String, role: String)] = []
+        var seenPerson = Set<Int>()
+        for char in (model.characterCredits[subject.id] ?? []).prefix(8) {
+            if let actor = char.actors?.first, seenPerson.insert(actor.id).inserted {
+                people.append((actor.id, actor.name, "声优（饰 \(char.name)）"))
+                if people.count >= 4 { break }
+            }
+        }
+        for staff in (model.staffCredits[subject.id] ?? []).prefix(4) {
+            if seenPerson.insert(staff.id).inserted {
+                let role = staff.relation?.isEmpty == false ? staff.relation! : "制作人员"
+                people.append((staff.id, staff.name, role))
+                if people.count >= 5 { break }
+            }
+        }
+
+        var overlaps: [AICastOverlapCardData.OverlapItem] = []
+        for person in people {
+            let creditModel = CreditDetailModel()
+            await creditModel.load(model: model, id: person.id, character: false, force: false)
+            let shared: [AICastOverlapCardData.SharedWork] = creditModel.works
+                .filter { userSubjectsByID[$0.id] != nil }
+                .prefix(4)
+                .map { AICastOverlapCardData.SharedWork(id: $0.id, title: $0.title) }
+            if !shared.isEmpty {
+                overlaps.append(
+                    AICastOverlapCardData.OverlapItem(
+                        personID: person.id,
+                        personName: person.name,
+                        roleLabel: person.role,
+                        sharedWorks: shared
+                    )
+                )
+            }
+        }
+
+        let cards: [AIRichCard] = overlaps.isEmpty ? [] : [
+            .castOverlap(AICastOverlapCardData(subjectTitle: subject.title, items: overlaps))
+        ]
+        return AIToolExecutionOutput(
+            toolCallID: call.id,
+            toolName: call.name,
+            content: Self.encodeJSON([
+                "subject": subject.title,
+                "checked_people": people.count,
+                "overlaps": overlaps.map { item in
+                    [
+                        "person": item.personName,
+                        "role": item.roleLabel,
+                        "shared_works": item.sharedWorks.map(\.title)
+                    ]
+                }
+            ]),
+            summaryNote: overlaps.isEmpty
+                ? "暂未发现《\(subject.title)》与已看片单的重叠声优/Staff"
+                : "发现 \(overlaps.count) 位声优/Staff 与你看过的番有羁绊",
+            cards: cards
+        )
+    }
+
+    private func runGetTasteRecommendations(
+        model: AppModel,
+        call: AIToolCall,
+        args: [String: Any],
+        allowLibrary: Bool
+    ) async -> AIToolExecutionOutput {
+        let mood = (args["mood"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let limit = min(6, max(1, Self.intArg(args["limit"]) ?? 5))
+        let profile = allowLibrary ? model.personalInterestProfile() : .empty
+        let topTags = profile.likedTags.prefix(4).map(\.name)
+        let dislikedTags = Set(profile.dislikedTags.prefix(6).map(\.name))
+
+        let existingIDs: Set<String> = allowLibrary
+            ? Set(model.libraryEntries(filter: .all, sort: .activity).map(\.subject.id))
+            : []
+
+        let moodTags = Self.mapMoodToBangumiTags(mood)
+        // Explicit mood/genre requests must override historical dislikedTags so asking for
+        // e.g. "恋爱" does not discard 100% of matching candidates.
+        let effectiveDislikedTags = dislikedTags.subtracting(moodTags)
+        let queryTags: [String] = {
+            if !moodTags.isEmpty { return moodTags }
+            if !topTags.isEmpty { return Array(topTags.prefix(2)) }
+            return ["日常", "治愈"]
+        }()
+
+        var candidates: [Subject] = []
+        var seen = Set<String>()
+        func addCandidates(_ list: [Subject]) {
+            for s in list where seen.insert(s.id).inserted {
+                let hasDisliked = !effectiveDislikedTags.isEmpty && s.genres.contains(where: { effectiveDislikedTags.contains($0) })
+                if !hasDisliked {
+                    candidates.append(s)
+                }
+            }
+        }
+
+        if model.usesFixtures {
+            let matching = model.library.subjects.filter { s in
+                queryTags.contains { tag in s.genres.contains { $0.contains(tag) } }
+            }
+            addCandidates(matching.isEmpty ? model.library.subjects : matching)
+        } else {
+            // 1. When no specific mood overrides, incorporate Doki's curated personal shelves first.
+            if mood.isEmpty && allowLibrary {
+                let personalSubjects = model.discoverPersonalShelves
+                    .flatMap { $0.picks.compactMap { model.subject(id: $0.subjectID) } }
+                addCandidates(personalSubjects)
+            }
+
+            // 2. Real tag-filtered, high-rated Bangumi discovery query (never keyword title search!).
+            let primaryFilter = DiscoveryQuery.Filter(
+                type: [2],
+                nsfw: false,
+                rating: [">=7.2"],
+                rating_count: [">=100"],
+                tag: queryTags
+            )
+            if let page = try? await model.catalogClient.discoverySearch(
+                DiscoveryQuery(sort: "rank", filter: primaryFilter),
+                offset: 0,
+                limit: 30
+            ) {
+                addCandidates(page.data.map { $0.subject() })
+            }
+
+            // 3. Relax to single primary tag if multi-tag intersection was narrow.
+            if candidates.filter({ !existingIDs.contains($0.id) }).count < limit, let firstTag = queryTags.first, queryTags.count > 1 {
+                let relaxedFilter = DiscoveryQuery.Filter(
+                    type: [2],
+                    nsfw: false,
+                    rating: [">=7.0"],
+                    rating_count: [">=80"],
+                    tag: [firstTag]
+                )
+                if let page = try? await model.catalogClient.discoverySearch(
+                    DiscoveryQuery(sort: "rank", filter: relaxedFilter),
+                    offset: 0,
+                    limit: 30
+                ) {
+                    addCandidates(page.data.map { $0.subject() })
+                }
+            }
+        }
+
+        let sorted = candidates.sorted { ($0.rating ?? 0) > ($1.rating ?? 0) }
+        // Never fall back to watched/followed works when the caller asked for fresh picks.
+        let fresh = sorted.filter { !existingIDs.contains($0.id) }.prefix(limit)
+        let chosen = Array(fresh)
+
+        var cards: [AIRichCard] = []
+        var items: [[String: Any]] = []
+        let moodLabel = mood.isEmpty ? queryTags.joined(separator: "/") : mood
+        for s in chosen {
+            model.catalogSubjects[s.id] = model.catalogSubjects[s.id] ?? s
+            var entry: [String: Any] = [
+                "id": s.id,
+                "title": s.title,
+                "year": s.year,
+                "total_episodes": s.totalEpisodes,
+                "genres": Array(s.genres.prefix(5))
+            ]
+            if let r = s.rating { entry["rating"] = r }
+            if !s.synopsis.isEmpty { entry["synopsis"] = String(s.synopsis.prefix(160)) }
+            items.append(entry)
+            cards.append(.subject(AISubjectCardData(
+                id: s.id,
+                title: s.title,
+                subtitle: s.genres.prefix(2).joined(separator: " · "),
+                posterURL: s.preferredCardPosterURL?.absoluteString,
+                rating: s.rating,
+                year: s.year > 0 ? s.year : nil,
+                totalEpisodes: s.totalEpisodes > 0 ? s.totalEpisodes : nil,
+                section: .recommendation,
+                groupLabel: moodLabel
+            )))
+        }
+
+        var tastePayload: [String: Any] = [
+            "mood": mood,
+            "matched_tags": queryTags,
+            "liked_tags": topTags,
+            "disliked_tags": Array(effectiveDislikedTags),
+            "library_filter_applied": allowLibrary,
+            "recommendations": items
+        ]
+        if items.isEmpty {
+            tastePayload["hint"] = allowLibrary
+                ? "没有找到未看过的高分匹配作品；可换一个氛围词或题材，切勿把已看/在追作品当成新推荐。"
+                : "没有找到符合该题材的高分匹配作品；可换一个氛围词或题材再试。"
+        }
+        let tasteSummaryNote = allowLibrary
+            ? "已按「\(queryTags.joined(separator: "/"))」高分筛选 \(cards.count) 部未看佳作"
+            : "已按「\(queryTags.joined(separator: "/"))」高分筛选 \(cards.count) 部佳作"
+        return AIToolExecutionOutput(
+            toolCallID: call.id,
+            toolName: call.name,
+            content: Self.encodeJSON(tastePayload),
+            summaryNote: tasteSummaryNote,
+            cards: cards
+        )
+    }
+
+    private func runSaveUserMemory(
+        model: AppModel,
+        call: AIToolCall,
+        args: [String: Any],
+        expectedScope: String
+    ) -> AIToolExecutionOutput {
+        guard !Task.isCancelled else {
+            return AIToolExecutionOutput(toolCallID: call.id, toolName: call.name, content: #"{"error":"cancelled"}"#)
+        }
+        let content = (args["content"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let category = (args["category"] as? String ?? "口味偏好").trimmingCharacters(in: .whitespacesAndNewlines)
+        let scopeGuard = expectedScope.isEmpty ? nil : expectedScope
+        guard let saved = model.ai.addOrUpdateMemory(content: content, category: category, expectedScope: scopeGuard) else {
+            return AIToolExecutionOutput(toolCallID: call.id, toolName: call.name, content: #"{"error":"empty_memory"}"#)
+        }
+        return AIToolExecutionOutput(
+            toolCallID: call.id,
+            toolName: call.name,
+            content: Self.encodeJSON(["ok": true, "id": saved.id, "category": saved.category, "content": saved.content]),
+            summaryNote: "已记下羁绊记忆：「\(String(saved.content.prefix(18)))」"
+        )
+    }
+
+    private func runDraftBangumiReview(
+        model: AppModel,
+        call: AIToolCall,
+        args: [String: Any]
+    ) async -> AIToolExecutionOutput {
+        let rawDraft = (args["draft_text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawDraft.isEmpty else {
+            return AIToolExecutionOutput(toolCallID: call.id, toolName: call.name, content: #"{"error":"empty_draft"}"#)
+        }
+        let subject = await resolveTargetSubject(model: model, args: args)
+        let rawSubjectID = (args["subject_id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let validatedRawID = Self.parseBangumiID(rawSubjectID).map { "bgm-\($0)" } ?? ""
+        let subjectID = subject?.id ?? validatedRawID
+        // Without a resolved subject ID the "一键填入短评框" card cannot open the editor,
+        // so return a clear tool error instead of rendering a dead button.
+        guard !subjectID.isEmpty else {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: #"{"error":"subject_not_found","hint":"未在站内定位到该番剧，请先用 search_anime_entities 换更精准的核心词/原名搜索，再调用 draft_bangumi_review 传入正确的 subject_id。"}"#,
+                summaryNote: "未定位到番剧，无法生成可回填的短评草稿"
+            )
+        }
+        let subjectTitle = subject?.title ?? (args["query"] as? String ?? "这部作品")
+        let suggestedRate = Self.intArg(args["suggested_rate"]).map { max(1, min(10, $0)) }
+        let tags = ((args["tags"] as? [String]) ?? []).prefix(4).map { String($0.prefix(16)) }
+        let clampedDraft = String(rawDraft.prefix(380))
+
+        let card = AIReviewDraftCardData(
+            subjectID: subjectID,
+            subjectTitle: subjectTitle,
+            suggestedRate: suggestedRate,
+            draftText: clampedDraft,
+            tags: tags
+        )
+        return AIToolExecutionOutput(
+            toolCallID: call.id,
+            toolName: call.name,
+            content: Self.encodeJSON([
+                "subject_id": subjectID,
+                "subject_title": subjectTitle,
+                "char_count": clampedDraft.count,
+                "draft_text": clampedDraft
+            ]),
+            summaryNote: "已生成《\(subjectTitle)》Bangumi 短评草稿（\(clampedDraft.count)/380 字）",
+            cards: [.reviewDraft(card)]
+        )
+    }
+
+    /// Fetches real Bangumi ratings for a list of works returned by `/persons/{id}/subjects`
+    /// (which omit rating/air date) so "代表作" sorting is meaningful for non-curated studios
+    /// and voice actors/directors.
+    private static func enrichSubjectsWithRatings(
+        _ works: [Subject],
+        model: AppModel,
+        limit: Int
+    ) async -> [Subject] {
+        guard !model.usesFixtures else { return works }
+        let needsEnrichment = Array(works.prefix(limit).filter { $0.rating == nil })
+        guard !needsEnrichment.isEmpty else { return works }
+        let client = model.catalogClient
+        var fetched: [String: Subject] = [:]
+        // Batch requests (max 6 concurrent) to avoid tripping Bangumi 429 rate limits.
+        let batchSize = 6
+        var idx = 0
+        while idx < needsEnrichment.count {
+            if Task.isCancelled { break }
+            let slice = needsEnrichment[idx..<min(idx + batchSize, needsEnrichment.count)]
+            idx += slice.count
+            await withTaskGroup(of: (String, Subject?).self) { group in
+                for work in slice {
+                    guard let bgmID = parseBangumiID(work.id), bgmID > 0 else { continue }
+                    group.addTask {
+                        guard !Task.isCancelled,
+                              let raw = try? await client.subject(bgmID, force: false) else {
+                            return (work.id, nil)
+                        }
+                        return (work.id, raw.subject())
+                    }
+                }
+                for await (sid, subj) in group {
+                    if let subj {
+                        fetched[sid] = subj
+                    }
+                }
+            }
+        }
+        guard !fetched.isEmpty else { return works }
+        return works.map { work in
+            if let enriched = fetched[work.id] {
+                return enriched
+            }
+            return work
+        }
+    }
+
+    private func runGetWatchReport(
+        model: AppModel,
+        call: AIToolCall,
+        args: [String: Any],
+        allowLibrary: Bool
+    ) -> AIToolExecutionOutput {
+        guard allowLibrary else {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: #"{"error":"library_access_disabled","message":"用户已关闭追番台账访问权限，无法生成宅力报告。"}"#,
+                summaryNote: "追番台账权限已关闭"
+            )
+        }
+        let periodTitle = (args["period_title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = (periodTitle?.isEmpty == false) ? periodTitle! : "个人宅力报告"
+
+        let completed = model.libraryEntries(filter: .completed, sort: .activity)
+        let watching = model.libraryEntries(filter: .watching, sort: .activity)
+        let planned = model.libraryEntries(filter: .planned, sort: .activity)
+        let profile = model.personalInterestProfile()
+
+        let validRates = model.accountCollectionRates.values.filter { $0 > 0 }
+        let avgRate: Double? = validRates.isEmpty
+            ? nil
+            : Double(validRates.reduce(0, +)) / Double(validRates.count)
+
+        var genreCounts: [String: Int] = [:]
+        for entry in completed + watching {
+            for g in entry.subject.genres.prefix(3) {
+                genreCounts[g, default: 0] += 1
+            }
+        }
+        let topGenres: [String] = {
+            let fromProfile = profile.likedTags.prefix(4).map(\.name)
+            if !fromProfile.isEmpty { return fromProfile }
+            return genreCounts.sorted { $0.value > $1.value }.prefix(4).map(\.key)
+        }()
+
+        let highlights = (watching.prefix(2) + completed.prefix(2)).map { "《\($0.subject.title)》" }
+        let headline: String
+        if let firstGenre = topGenres.first {
+            headline = "核心基因偏向「\(firstGenre)」，累计看过 \(completed.count) 部、在追 \(watching.count) 部"
+        } else {
+            headline = "累计看过 \(completed.count) 部、在追 \(watching.count) 部、想看 \(planned.count) 部"
+        }
+
+        let card = AIWatchReportCardData(
+            periodTitle: title,
+            completedCount: completed.count,
+            watchingCount: watching.count,
+            plannedCount: planned.count,
+            averageRating: avgRate,
+            topGenres: topGenres,
+            highlights: highlights,
+            headline: headline
+        )
+        return AIToolExecutionOutput(
+            toolCallID: call.id,
+            toolName: call.name,
+            content: Self.encodeJSON([
+                "period_title": title,
+                "completed_count": completed.count,
+                "watching_count": watching.count,
+                "planned_count": planned.count,
+                "average_rating": avgRate as Any,
+                "top_genres": topGenres,
+                "highlights": highlights
+            ]),
+            summaryNote: "已汇总\(title)",
+            cards: [.watchReport(card)]
+        )
+    }
+
+    private static func isoWeekday(for date: Date) -> Int {
+        let cal = Calendar.current
+        let sysWeekday = cal.component(.weekday, from: date)
+        return sysWeekday == 1 ? 7 : sysWeekday - 1
+    }
+
+    private static func localDayString(for date: Date) -> String {
+        let comps = Calendar.current.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", comps.year ?? 2026, comps.month ?? 1, comps.day ?? 1)
+    }
+
+    private static func dateForWeekday(_ weekday: Int?, relativeTo reference: Date = .now) -> Date {
+        guard let weekday, (1...7).contains(weekday) else { return reference }
+        let cal = Calendar.current
+        let isoToday = isoWeekday(for: reference)
+        let delta = weekday - isoToday
+        return cal.date(byAdding: .day, value: delta, to: reference) ?? reference
+    }
+
+    private static func invertedRelationLabel(_ label: String) -> String {
+        switch label.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "前传": return "续集"
+        case "续集": return "前传"
+        case "主线故事": return "番外篇"
+        case "番外篇": return "主线故事"
+        case "主线": return "衍生"
+        case "衍生": return "主线"
+        case "总集篇": return "正篇"
+        default: return label
+        }
+    }
+
+    private static func redactedURLForLog(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var comps = URLComponents(string: trimmed) else {
+            return String(trimmed.prefix(80))
+        }
+        comps.user = nil
+        comps.password = nil
+        comps.query = nil
+        comps.fragment = nil
+        let safe = comps.url?.absoluteString ?? String(trimmed.prefix(80))
+        return String(safe.prefix(120))
+    }
+
+    private static func intArg(_ value: Any?) -> Int? {
+        if let i = value as? Int { return i }
+        if let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return n.intValue }
+        if let s = value as? String { return Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        return nil
+    }
+
+    private static func doubleArg(_ value: Any?) -> Double? {
+        if let d = value as? Double { return d }
+        if let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return n.doubleValue }
+        if let s = value as? String { return Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        return nil
+    }
+
+    private static func boolArg(_ value: Any?) -> Bool? {
+        if let b = value as? Bool { return b }
+        if let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() { return n.boolValue }
+        if let s = value as? String {
+            switch s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "true", "1", "yes": return true
+            case "false", "0", "no": return false
+            default: return nil
+            }
+        }
+        return nil
+    }
+
+    private static func cleanSearchQuery(_ raw: String) -> String {
+        let half = raw.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? raw
+        let stripped = half
+            .replacingOccurrences(of: "《", with: "")
+            .replacingOccurrences(of: "》", with: "")
+            .replacingOccurrences(of: "「", with: "")
+            .replacingOccurrences(of: "」", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        for sep in ["：", ":", " - ", "（", "("] {
+            if let range = stripped.range(of: sep) {
+                let prefix = String(stripped[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if prefix.count >= 2 { return prefix }
+            }
+        }
+        return stripped
+    }
+
+    /// Maps casual Chinese mood descriptions ("治愈下饭", "烧脑反转") into canonical Bangumi tags
+    /// so `get_taste_recommendations` executes real high-rated tag queries instead of title search.
+    public static func mapMoodToBangumiTags(_ mood: String) -> [String] {
+        let trimmed = mood.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let rules: [(keywords: [String], tag: String)] = [
+            (["下饭", "轻松", "日常", "萌", "摸鱼", "放松", "惬意"], "日常"),
+            (["治愈", "温暖", "温馨", "放松", "慢节奏"], "治愈"),
+            (["搞笑", "喜剧", "沙雕", "爆笑", "欢乐", "喜剧"], "搞笑"),
+            (["悬疑", "烧脑", "反转", "推理", "智斗", "解密"], "悬疑"),
+            (["推理", "侦探", "破案"], "推理"),
+            (["科幻", "赛博", "机甲", "宇宙", "未来", "时间穿越"], "科幻"),
+            (["奇幻", "魔法", "异世界", "冒险", "剑与魔法"], "奇幻"),
+            (["恋爱", "狗粮", "纯爱", "甜", "发糖", "青春恋爱"], "恋爱"),
+            (["校园", "青春", "社团"], "校园"),
+            (["热血", "燃", "战斗", "打戏", "爽"], "战斗"),
+            (["百合", "贴贴", "轻百"], "百合"),
+            (["音乐", "乐队", "偶像"], "音乐"),
+            (["运动", "体育", "竞技"], "运动"),
+            (["催泪", "致郁", "刀", "感人", "剧情"], "催泪"),
+            (["原创"], "原创"),
+            (["美食", "做饭", "料理"], "美食"),
+            (["机战", "萝卜", "高达"], "萝卜")
+        ]
+        var tags: [String] = []
+        var seen = Set<String>()
+        for rule in rules {
+            if rule.keywords.contains(where: { trimmed.contains($0) }) {
+                if seen.insert(rule.tag).inserted {
+                    tags.append(rule.tag)
+                }
+            }
+            if tags.count >= 2 { break }
+        }
+        if tags.isEmpty && trimmed.count <= 6 && !trimmed.contains(" ") {
+            tags.append(trimmed)
+        }
+        return tags
+    }
+
+    private static func parseBangumiID(_ raw: String) -> Int? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let numeric: Int?
+        if trimmed.hasPrefix("bgm-") {
+            numeric = Int(trimmed.dropFirst(4))
+        } else {
+            numeric = Int(trimmed)
+        }
+        guard let id = numeric, id > 0 else { return nil }
+        return id
+    }
+
+    private static func canonicalSubjectID(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else { return nil }
+        if let bgmID = parseBangumiID(trimmed) {
+            return "bgm-\(bgmID)"
+        }
+        return trimmed
+    }
+
+    private static func encodeJSON(_ object: Any) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: object),
+              let text = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return text
+    }
+}
+
+public extension AppModel {
+    /// Number of episodes currently marked watched (used for "已看 N 集" summaries).
+    func aiWatchedEpisodeCount(for subjectID: String) -> Int {
+        aiEpisodeProgress(for: subjectID).count
+    }
+
+    /// Highest watched regular episode position (used as the spoiler red line).
+    /// This differs from the watched count when a user skips episodes.
+    func aiFurthestWatchedEpisode(for subjectID: String) -> Int? {
+        aiEpisodeProgress(for: subjectID).furthestOrNil
+    }
+
+    /// Returns (count: watched regular episodes, furthest: highest watched regular episode position,
+    /// furthestOrNil: nil when no regular episode is watched).
+    func aiEpisodeProgress(for subjectID: String) -> (count: Int, furthest: Int, furthestOrNil: Int?) {
+        if let subject = subject(id: subjectID) {
+            let eps = episodes(for: subject).filter { !$0.isProvisional && !DanmakuEpisodeNumber.isSpecial($0.title) }
+            if !eps.isEmpty {
+                let watched = eps.filter { isWatched($0) }
+                let count = watched.count
+                let hasEpisodeStates = remoteEpisodeStatesFetchedAt[subject.id] != nil
+                    || eps.contains(where: { manualWatchOverrides[$0.id] != nil })
+                if count > 0 || hasEpisodeStates {
+                    // Use `max(0, ...)` so watching Episode 0 / Prologue does not advance the
+                    // spoiler redline to Episode 1 and unlock Episode 1 spoilers.
+                    let furthest = watched
+                        .map { max(0, Int($0.sort.rounded(.down))) }
+                        .max() ?? 0
+                    return (count, furthest, furthest > 0 ? furthest : nil)
+                }
+            }
+        }
+        let fallback = max(0, accountCollectionEpStatus[subjectID] ?? 0)
+        return (fallback, fallback, fallback > 0 ? fallback : nil)
+    }
+
+    func aiPageContext(for subject: Subject) -> AIPageContext {
+        let progress = aiEpisodeProgress(for: subject.id)
+        return .subject(
+            id: subject.id,
+            title: subject.title,
+            year: subject.year > 0 ? subject.year : nil,
+            rating: subject.rating,
+            watchedEpisodes: progress.furthest,
+            totalEpisodes: subject.totalEpisodes > 0 ? subject.totalEpisodes : nil,
+            isFilm: SubjectSeriesPresentation.isFilm(subject),
+            furthestEpisode: progress.furthestOrNil,
+            watchedEpisodeCount: progress.count
+        )
+    }
+
+    /// Loads a subject by ID into `catalogSubjects` if not yet hydrated in memory (e.g. after app restart).
+    func ensureSubjectLoadedForAI(_ subjectID: String) async -> Subject? {
+        if let existing = subject(id: subjectID) {
+            return existing
+        }
+        guard !usesFixtures else { return nil }
+        await refreshSubjectMetadata(subjectID)
+        return subject(id: subjectID)
+    }
+
+    /// Primary play action from AI rich cards or Source Doctor. Uses the same
+    /// watch-action semantics as the detail page (aired/upcoming/completed),
+    /// instead of bypassing them with a raw episode lookup.
+    func playSubjectFromAI(_ subject: Subject) async {
+        if episodes(for: subject).isEmpty && !usesFixtures {
+            await refreshSubjectMetadata(subject.id)
+        }
+        let latest = self.subject(id: subject.id) ?? subject
+        switch subjectWatchAction(for: latest) {
+        case .resume(let episode, let seconds):
+            presentPlayer(for: latest, episode: episode, startAt: seconds)
+        case .play(let episode):
+            presentPlayer(for: latest, episode: episode)
+        case .upcoming(let date):
+            if let date {
+                showToast("将于 \(date.formatted(.dateTime.month().day())) 放送，暂未开播")
+            } else {
+                showToast("下一话尚未更新，暂无可播章节")
+            }
+        case .completed:
+            if let first = episodes(for: latest).first(where: { !$0.isProvisional }) {
+                presentPlayer(for: latest, episode: first, startAt: 0)
+            } else {
+                showToast("已看完，暂无重看章节")
+            }
+        case .unavailable:
+            showToast("当前没有可播放的章节")
+        }
+    }
+
+    /// Applies a Source Doctor suggested search keyword across active online rules
+    /// (loading subject metadata, rules & episodes first if not yet hydrated) and starts playback search.
+    func applySourceDoctorKeyword(_ keyword: String, for subjectID: String) {
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let subject = await self.ensureSubjectLoadedForAI(subjectID) else {
+                self.showToast("未能加载该番剧信息，请稍后再试")
+                return
+            }
+            if self.onlineRules.isEmpty {
+                await self.loadOnlineRules()
+            }
+            let enabledRules = self.onlineRules.filter { $0.supported && self.isOnlineRuleEnabled($0.id) }
+            for rule in enabledRules {
+                self.rememberSourceKeyword(trimmed, ruleID: rule.id, subjectID: subject.id)
+            }
+            await self.playSubjectFromAI(subject)
+        }
+    }
+}

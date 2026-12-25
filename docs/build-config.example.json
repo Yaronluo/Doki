@@ -1,0 +1,33 @@
+{
+  "defaultProfile": "personal",
+  "profiles": {
+    "personal": {
+      "tmdbRelayHost": "tmdb.example.com",
+      "tmdbRelayKey": "REPLACE_WITH_PERSONAL_RELAY_KEY",
+      "danmakuRelayHost": "dandan.example.com",
+      "danmakuRelayKey": "REPLACE_WITH_PERSONAL_RELAY_KEY",
+      "bangumiCustomRoot": "bgm.example.com",
+      "progressSyncServerURL": "https://sync.example.com",
+      "progressSyncToken": "REPLACE_WITH_HOME_SYNC_TOKEN",
+      "defaultSourceSubscriptionURL": "https://sources.example.com/doki-sources.json",
+      "defaultSourceSubscriptionName": "我的片源聚合"
+    },
+    "friends": {
+      "tmdbRelayHost": "tmdb.example.com",
+      "tmdbRelayKey": "REPLACE_WITH_PUBLIC_OR_FRIEND_RELAY_KEY",
+      "danmakuRelayHost": "dandan.example.com",
+      "danmakuRelayKey": "REPLACE_WITH_PUBLIC_OR_FRIEND_RELAY_KEY",
+      "bangumiCustomRoot": "bgm.example.com",
+      "defaultSourceSubscriptionURL": "https://sources.example.com/doki-sources.json",
+      "defaultSourceSubscriptionName": "默认片源聚合"
+    },
+    "public": {
+      "tmdbRelayHost": "tmdb.example.com",
+      "tmdbRelayKey": "REPLACE_WITH_PUBLIC_RELAY_KEY",
+      "danmakuRelayHost": "dandan.example.com",
+      "danmakuRelayKey": "REPLACE_WITH_PUBLIC_RELAY_KEY",
+      "defaultSourceSubscriptionURL": "https://sources.example.com/doki-sources.json",
+      "defaultSourceSubscriptionName": "默认片源聚合"
+    }
+  }
+}

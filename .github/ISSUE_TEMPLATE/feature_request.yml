@@ -1,0 +1,38 @@
+name: 功能建议 / Feature Request
+description: 提出新功能想法、交互优化或 Apple 原生体验建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提出改进想法！请注意 Doki 的边界定位：
+        - 专注 Apple TV (tvOS 26+)、iPhone (iOS 26+) 与 Apple Silicon Mac (macOS 26+)；
+        - 主仓保持**零内置真实片源规则**，且暂不计划支持发送弹幕、BT/PT、做种或服务端转码。
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 适用平台 / Target Platform
+      options:
+        - 三端通用
+        - iPhone (iOS)
+        - Apple Silicon Mac (macOS)
+        - Apple TV (tvOS)
+        - AI 看板娘 / 弹幕 / 播放引擎
+        - SyncServer / 构建与工具链
+    validations:
+      required: true
+  - type: textarea
+    id: motivation
+    attributes:
+      label: 使用场景与痛点 / Motivation
+      placeholder: 你在什么追番场景下遇到了什么不便？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的实现或交互方式 / Proposed Solution
+      placeholder: 希望如何呈现或交互？（贴合 Apple 原生体验尤佳）
+    validations:
+      required: true

@@ -1,0 +1,2510 @@
+import Foundation
+import Observation
+import DokiCore
+import DokiAI
+
+/// Standalone observable sub-model owning AI provider profiles, Keychain secret
+/// access, Bangumi persona contracts, privacy preferences,
+/// multi-conversation SQLite persistence, and multi-turn Function Calling streaming.
+@MainActor
+@Observable
+public final class AICompanionModel {
+    private enum StorageKeys {
+        static let profiles = "doki.ai.profiles.v1"
+        static let activeProfileID = "doki.ai.activeProfileID.v1"
+        static let activePersonaID = "doki.ai.activePersonaID.v1"
+        static let allowLibraryContext = "doki.ai.allowLibraryContext.v1"
+        static let allowProgressContext = "doki.ai.allowProgressContext.v1"
+        static let webSearchSettings = "doki.ai.webSearchSettings.v1"
+        static let autoTranslateForeignMetadata = "doki.ai.autoTranslateForeignMetadata.v1"
+        static let confirmBeforeSendingScreenshot = "doki.ai.confirmBeforeSendingScreenshot.v1"
+        static let watchAlongBubblesEnabled = "doki.ai.watchAlongBubblesEnabled.v1"
+    }
+
+    public static let maxToolRounds = 6
+
+    // MARK: - Provider & Keychain State
+
+    public var profiles: [AIProviderProfile] = []
+    public var activeProfileID: String = ""
+    public var credentialRevision: Int = 0
+
+    // MARK: - Persona & Privacy State
+
+    public var personas: [AIPersona] = [AIPersona.dokiDefault]
+    public var activePersonaID: String = AIPersona.defaultBuiltInID
+
+    public var allowLibraryContext: Bool = true {
+        didSet {
+            defaults.set(allowLibraryContext, forKey: StorageKeys.allowLibraryContext)
+        }
+    }
+
+    public var allowProgressContext: Bool = true {
+        didSet {
+            defaults.set(allowProgressContext, forKey: StorageKeys.allowProgressContext)
+        }
+    }
+
+    public var webSearchSettings: AIWebSearchSettings = AIWebSearchSettings() {
+        didSet {
+            if let data = try? JSONEncoder().encode(webSearchSettings) {
+                defaults.set(data, forKey: StorageKeys.webSearchSettings)
+            }
+        }
+    }
+
+    // MARK: - Batch 4: Metadata Translation State & Permanent Cache
+
+    public var autoTranslateForeignMetadata: Bool = false {
+        didSet {
+            defaults.set(autoTranslateForeignMetadata, forKey: StorageKeys.autoTranslateForeignMetadata)
+        }
+    }
+
+    // MARK: - Batch 5: Player Companion, Memories & Tea Party State
+
+    public var confirmBeforeSendingScreenshot: Bool = true {
+        didSet {
+            defaults.set(confirmBeforeSendingScreenshot, forKey: StorageKeys.confirmBeforeSendingScreenshot)
+        }
+    }
+
+    public var watchAlongBubblesEnabled: Bool = false {
+        didSet {
+            defaults.set(watchAlongBubblesEnabled, forKey: StorageKeys.watchAlongBubblesEnabled)
+        }
+    }
+
+    public var memories: [AIMemoryRecord] = []
+    public var teaPartySecondPersonaID: String? = nil
+    public var watchAlongCuesByEpisode: [String: [AIWatchAlongCue]] = [:]
+    public var isGeneratingWatchAlongCues = false
+
+    @ObservationIgnored public var translationCache: [String: String] = [:]
+    @ObservationIgnored private var translationMissCache: Set<String> = []
+    @ObservationIgnored private var translationGeneration: Int = 0
+    @ObservationIgnored private var seasonTranslationAttemptedKeys: Set<String> = []
+    @ObservationIgnored private var watchAlongInFlightKeys: Set<String> = []
+    public var activeTranslationKeys: Set<String> = []
+    public var translationErrors: [String: String] = [:]
+    public var showingOriginalTranslationKeys: Set<String> = []
+    public var translationCacheRevision: Int = 0
+
+    // MARK: - Connection & Model Discovery State
+
+    public var isTestingConnection = false
+    public var connectionResult: AIConnectionCheckResult?
+    public var isRefreshingModels = false
+    public var modelDiscoveryError: String?
+
+    // MARK: - Conversation, Context & Streaming State
+
+    public var conversations: [AIConversationRecord] = []
+    public var activeConversationID: String?
+    public var messages: [AIMessageRecord] = []
+    public var isStreaming = false
+    public var activeToolStatus: String?
+    public var lastChatError: String?
+    public var activePageContext: AIPageContext?
+
+    // MARK: - Dependencies
+
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let credentialStore: any CredentialStore
+    @ObservationIgnored private let userDBProvider: () -> DokiUserDB
+    @ObservationIgnored private let scopeProvider: () -> String
+    @ObservationIgnored private let client: AIProviderClient
+    @ObservationIgnored private let translationService: AITranslationService
+    @ObservationIgnored private let sourceDiscoveryService: AISourceDiscoveryService
+    @ObservationIgnored private let toolExecutor: (any AICompanionToolExecuting)?
+
+    @ObservationIgnored private var loadedScope: String?
+    @ObservationIgnored private var hasCustomBuiltInPersona = false
+    @ObservationIgnored private var streamingTask: Task<Void, Never>?
+    @ObservationIgnored private var streamingGeneration: Int = 0
+    @ObservationIgnored private var streamingScope: String?
+    @ObservationIgnored private var streamingConversationID: String?
+    @ObservationIgnored private var pendingStreamMessageID: String?
+    @ObservationIgnored private var pendingStreamText: String = ""
+    @ObservationIgnored private var pendingStreamReasoning: String = ""
+    @ObservationIgnored private var pendingStreamNeedsSeparator: Bool = false
+    @ObservationIgnored private var pendingStreamLastFlush: ContinuousClock.Instant = .now
+    @ObservationIgnored private var pendingStreamFlushTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingCollectedCards: [(round: Int, card: AIRichCard)] = []
+    @ObservationIgnored private var watchAlongGeneration: Int = 0
+    @ObservationIgnored private var messageLoadTask: Task<Void, Never>?
+    @ObservationIgnored private var conversationPageContexts: [String: AIPageContext] = [:]
+    @ObservationIgnored private var connectionTestGeneration: Int = 0
+    @ObservationIgnored private var modelDiscoveryGeneration: Int = 0
+
+    public init(
+        defaults: UserDefaults,
+        credentialStore: any CredentialStore,
+        userDBProvider: @escaping () -> DokiUserDB,
+        scopeProvider: @escaping () -> String,
+        client: AIProviderClient = AIProviderClient(),
+        toolExecutor: (any AICompanionToolExecuting)? = nil
+    ) {
+        self.defaults = defaults
+        self.credentialStore = credentialStore
+        self.userDBProvider = userDBProvider
+        self.scopeProvider = scopeProvider
+        self.client = client
+        self.translationService = AITranslationService(client: client)
+        self.sourceDiscoveryService = AISourceDiscoveryService()
+        self.toolExecutor = toolExecutor
+        hydrateProfiles()
+        hydratePrivacyPreferences()
+        reloadForCurrentScopeIfNeeded(force: true)
+    }
+
+    // MARK: - Derived Properties
+
+    public var activeProfile: AIProviderProfile {
+        if let match = profiles.first(where: { $0.id == activeProfileID }) {
+            return match
+        }
+        return profiles.first ?? AIProviderProfile(providerKind: .deepseek)
+    }
+
+    public var activePersona: AIPersona {
+        if let match = personas.first(where: { $0.id == activePersonaID }) {
+            return match
+        }
+        return personas.first ?? AIPersona.dokiDefault
+    }
+
+    public func persona(for id: String?) -> AIPersona {
+        guard let id else { return activePersona }
+        if let found = personas.first(where: { $0.id == id }) {
+            return found
+        }
+        // Deleted/unknown persona: always fall back to the built-in Doki persona so
+        // historical messages never change face when the user switches active personas.
+        return personas.first(where: { $0.id == AIPersona.defaultBuiltInID })
+            ?? personas.first(where: { $0.isBuiltIn })
+            ?? AIPersona.dokiDefault
+    }
+
+    public var activeConversation: AIConversationRecord? {
+        guard let activeConversationID else { return nil }
+        return conversations.first(where: { $0.id == activeConversationID })
+    }
+
+    public var isActiveProviderReady: Bool {
+        _ = credentialRevision
+        let profile = activeProfile
+        if profile.providerKind == .appleFoundation {
+            return AIProviderClient.appleFoundationAvailabilityDescription().available
+        }
+        guard AIProviderClient.isValidBaseURL(for: profile) else {
+            return false
+        }
+        if !profile.providerKind.requiresAPIKey {
+            return true
+        }
+        return !(apiKey(for: profile)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+
+    public var settingsSummaryValue: String {
+        _ = credentialRevision
+        let profile = activeProfile
+        if !isActiveProviderReady {
+            return "未配置"
+        }
+        let model = profile.modelID.isEmpty ? profile.providerKind.defaultModelID : profile.modelID
+        return "\(profile.providerKind.displayName) · \(model)"
+    }
+
+    // MARK: - Persona Management & Bangumi Contract
+
+    public func selectPersona(_ id: String) {
+        reloadForCurrentScopeIfNeeded()
+        guard personas.contains(where: { $0.id == id }) else { return }
+        activePersonaID = id
+        if teaPartySecondPersonaID == id {
+            teaPartySecondPersonaID = nil
+        }
+        defaults.set(id, forKey: activePersonaStorageKey(for: currentScope()))
+    }
+
+    public func upsertPersona(_ persona: AIPersona, activate: Bool = true) {
+        reloadForCurrentScopeIfNeeded()
+        var copy = persona
+        copy.updatedAt = .now
+        if copy.id == AIPersona.defaultBuiltInID {
+            hasCustomBuiltInPersona = true
+        }
+        if let idx = personas.firstIndex(where: { $0.id == copy.id }) {
+            personas[idx] = copy
+        } else {
+            personas.insert(copy, at: min(1, personas.count))
+        }
+        persistPersona(copy, scope: currentScope())
+        if activate {
+            selectPersona(copy.id)
+        }
+    }
+
+    public func deletePersona(_ id: String) {
+        reloadForCurrentScopeIfNeeded()
+        guard id != AIPersona.defaultBuiltInID else { return }
+        personas.removeAll { $0.id == id }
+        userDBProvider().deleteAIPersona(id: id, scope: currentScope())
+        if teaPartySecondPersonaID == id {
+            teaPartySecondPersonaID = nil
+        }
+        if activePersonaID == id {
+            selectPersona(AIPersona.defaultBuiltInID)
+        }
+    }
+
+    public func exportPersonaJSON(_ persona: AIPersona) throws -> Data {
+        let card = AIPersonaTransferCard(from: persona)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(card)
+    }
+
+    @discardableResult
+    public func importPersonaJSON(_ data: Data) throws -> AIPersona {
+        guard data.count <= 256_000 else {
+            throw AIError.decodingFailed("角色卡文件过大（上限 250 KB）。")
+        }
+        let card = try JSONDecoder().decode(AIPersonaTransferCard.self, from: data)
+        let trimmedName = card.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            throw AIError.decodingFailed("角色卡缺少角色名称。")
+        }
+        let persona = card.makePersona()
+        upsertPersona(persona, activate: true)
+        return persona
+    }
+
+    public func searchCharactersForContract(query: String) async throws -> [SearchEntityResult] {
+        guard let toolExecutor else { return [] }
+        return try await toolExecutor.searchCharacters(query: query)
+    }
+
+    @discardableResult
+    public func contractCharacter(_ entity: SearchEntityResult) async -> AIPersona {
+        let contracted: AIPersona
+        if let toolExecutor {
+            contracted = await toolExecutor.contractCharacter(entity)
+        } else {
+            contracted = AIPersona(
+                id: "persona-char-\(entity.bangumiID)",
+                name: entity.displayName,
+                sourceCharacterID: entity.bangumiID,
+                avatarURL: entity.imageURL?.absoluteString,
+                summary: entity.subtitle
+            )
+        }
+        upsertPersona(contracted, activate: true)
+        return contracted
+    }
+
+    // MARK: - Profile & Keychain Management
+
+    public func profile(for kind: AIProviderKind) -> AIProviderProfile {
+        if let existing = profiles.first(where: { $0.providerKind == kind }) {
+            return existing
+        }
+        let created = AIProviderProfile(providerKind: kind)
+        profiles.append(created)
+        persistProfiles()
+        return created
+    }
+
+    public func selectProvider(_ kind: AIProviderKind) {
+        let target = profile(for: kind)
+        activeProfileID = target.id
+        connectionTestGeneration &+= 1
+        modelDiscoveryGeneration &+= 1
+        isTestingConnection = false
+        isRefreshingModels = false
+        connectionResult = nil
+        modelDiscoveryError = nil
+        persistProfiles()
+    }
+
+    public func updateActiveProfile(_ mutate: (inout AIProviderProfile) -> Void) {
+        let oldBaseURL: String
+        let newBaseURL: String
+        if let idx = profiles.firstIndex(where: { $0.id == activeProfileID }) {
+            oldBaseURL = profiles[idx].baseURL
+            mutate(&profiles[idx])
+            newBaseURL = profiles[idx].baseURL
+            if oldBaseURL != newBaseURL {
+                profiles[idx].discoveredModels = []
+            }
+        } else {
+            var created = activeProfile
+            oldBaseURL = created.baseURL
+            mutate(&created)
+            newBaseURL = created.baseURL
+            if oldBaseURL != newBaseURL {
+                created.discoveredModels = []
+            }
+            profiles.append(created)
+            activeProfileID = created.id
+        }
+        if oldBaseURL != newBaseURL {
+            connectionTestGeneration &+= 1
+            modelDiscoveryGeneration &+= 1
+            isTestingConnection = false
+            isRefreshingModels = false
+            connectionResult = nil
+            modelDiscoveryError = nil
+        }
+        persistProfiles()
+    }
+
+    public func apiKey(for profile: AIProviderProfile) -> String? {
+        _ = credentialRevision
+        guard let data = credentialStore.read(profile.keychainAccountName) else { return nil }
+        let decoded = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return decoded.isEmpty ? nil : decoded
+    }
+
+    @discardableResult
+    public func saveAPIKey(_ rawKey: String, for profile: AIProviderProfile) -> String? {
+        let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            credentialStore.clear(profile.keychainAccountName)
+            credentialRevision &+= 1
+            connectionTestGeneration &+= 1
+            modelDiscoveryGeneration &+= 1
+            isTestingConnection = false
+            isRefreshingModels = false
+            connectionResult = nil
+            modelDiscoveryError = nil
+            return nil
+        }
+        do {
+            try credentialStore.save(Data(trimmed.utf8), name: profile.keychainAccountName)
+            credentialRevision &+= 1
+            connectionTestGeneration &+= 1
+            modelDiscoveryGeneration &+= 1
+            isTestingConnection = false
+            isRefreshingModels = false
+            connectionResult = nil
+            modelDiscoveryError = nil
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    public func clearAPIKey(for profile: AIProviderProfile) {
+        credentialStore.clear(profile.keychainAccountName)
+        credentialRevision &+= 1
+        connectionTestGeneration &+= 1
+        modelDiscoveryGeneration &+= 1
+        isTestingConnection = false
+        isRefreshingModels = false
+        connectionResult = nil
+        modelDiscoveryError = nil
+    }
+
+    // MARK: - Optional Web Search Fallback Credentials (Tavily)
+
+    public func tavilyAPIKey() -> String? {
+        _ = credentialRevision
+        guard let data = credentialStore.read(AIWebSearchSettings.tavilyKeychainAccount) else { return nil }
+        let decoded = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return decoded.isEmpty ? nil : decoded
+    }
+
+    @discardableResult
+    public func saveTavilyAPIKey(_ rawKey: String) -> String? {
+        let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            credentialStore.clear(AIWebSearchSettings.tavilyKeychainAccount)
+            credentialRevision &+= 1
+            return nil
+        }
+        do {
+            try credentialStore.save(Data(trimmed.utf8), name: AIWebSearchSettings.tavilyKeychainAccount)
+            credentialRevision &+= 1
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    public func clearTavilyAPIKey() {
+        credentialStore.clear(AIWebSearchSettings.tavilyKeychainAccount)
+        credentialRevision &+= 1
+    }
+
+    public func runNativeWebSearch(query: String) async -> [AIWebDiscoveryCandidate] {
+        guard webSearchSettings.allowNativeWebSearch else { return [] }
+        let profile = activeProfile
+        let key = apiKey(for: profile)
+        return await client.runNativeWebSearch(query: query, profile: profile, apiKey: key)
+    }
+
+    public func runGeneralWebSearch(
+        query: String,
+        limit: Int = 5
+    ) async -> (results: [AIWebSearchResult], summary: String?, usedOrigins: [String]) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return ([], nil, []) }
+        let settings = webSearchSettings
+        let profile = activeProfile
+        let key = apiKey(for: profile)
+        let tavilyKey = tavilyAPIKey()
+
+        var mergedResults: [AIWebSearchResult] = []
+        var summary: String?
+        var origins: [String] = []
+
+        // 1. Optional configured Tavily / SearXNG general search
+        if settings.fallbackProvider == .tavily || settings.fallbackProvider == .searxng {
+            let fallback = await sourceDiscoveryService.searchGeneralWeb(
+                query: trimmed,
+                settings: settings,
+                tavilyAPIKey: tavilyKey,
+                limit: limit
+            )
+            if !fallback.results.isEmpty {
+                mergedResults.append(contentsOf: fallback.results)
+                if let origin = fallback.origin { origins.append(origin) }
+            }
+        }
+
+        // 2. Provider native general web search (DeepSeek /v1/tools/search or isolated native search)
+        if mergedResults.isEmpty && settings.allowNativeWebSearch {
+            let native = await client.runGeneralWebSearch(
+                query: trimmed,
+                limit: limit,
+                profile: profile,
+                apiKey: key
+            )
+            if !native.results.isEmpty {
+                mergedResults.append(contentsOf: native.results)
+            }
+            if let s = native.summary, !s.isEmpty {
+                summary = s
+            }
+            if let origin = native.origin {
+                origins.append(origin)
+            }
+        }
+
+        // Deduplicate by URL (keeping entries without URL intact)
+        var seenURLs = Set<String>()
+        var deduped: [AIWebSearchResult] = []
+        for item in mergedResults {
+            let urlKey = item.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if urlKey.isEmpty || seenURLs.insert(urlKey).inserted {
+                deduped.append(item)
+            }
+        }
+        return (Array(deduped.prefix(limit)), summary, origins)
+    }
+
+    // MARK: - Batch 4: Metadata Text Translation & Permanent Local Cache
+
+    public static func translationKey(
+        entityType: AITranslationEntityType,
+        entityID: String,
+        sourceText: String
+    ) -> String {
+        let hash = AITranslationLanguageDetector.sourceHash(for: sourceText)
+        return "\(entityType.rawValue)|\(entityID)|\(hash)"
+    }
+
+    private static func episodeSourceKeyText(title: String, synopsis: String?) -> String {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSyn = synopsis?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmedSyn.isEmpty ? trimmedTitle : "\(trimmedTitle)\n---\n\(trimmedSyn)"
+    }
+
+    /// 0ms synchronous lookup from in-memory map or WAL SQLite `ai_translations` table.
+    /// Does not mutate any `@Observable` stored property so it is completely safe to call from SwiftUI `View.body`.
+    public func cachedTranslation(
+        entityType: AITranslationEntityType,
+        entityID: String,
+        sourceText: String
+    ) -> String? {
+        _ = translationCacheRevision
+        let trimmed = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let hash = AITranslationLanguageDetector.sourceHash(for: trimmed)
+        let key = "\(entityType.rawValue)|\(entityID)|\(hash)"
+        if let hit = translationCache[key] {
+            return hit
+        }
+        if translationMissCache.contains(key) {
+            return nil
+        }
+        if let stored = userDBProvider().loadAITranslation(
+            entityType: entityType.rawValue,
+            entityID: entityID,
+            sourceHash: hash
+        ) {
+            translationCache[key] = stored
+            return stored
+        }
+        translationMissCache.insert(key)
+        return nil
+    }
+
+    public func isTranslatingMetadata(
+        entityType: AITranslationEntityType,
+        entityID: String,
+        sourceText: String
+    ) -> Bool {
+        let key = Self.translationKey(entityType: entityType, entityID: entityID, sourceText: sourceText)
+        return activeTranslationKeys.contains(key)
+    }
+
+    public func translationError(
+        entityType: AITranslationEntityType,
+        entityID: String,
+        sourceText: String
+    ) -> String? {
+        let key = Self.translationKey(entityType: entityType, entityID: entityID, sourceText: sourceText)
+        return translationErrors[key]
+    }
+
+    public func isShowingTranslatedMetadata(
+        entityType: AITranslationEntityType,
+        entityID: String,
+        sourceText: String
+    ) -> Bool {
+        guard cachedTranslation(entityType: entityType, entityID: entityID, sourceText: sourceText) != nil else {
+            return false
+        }
+        let key = Self.translationKey(entityType: entityType, entityID: entityID, sourceText: sourceText)
+        return !showingOriginalTranslationKeys.contains(key)
+    }
+
+    public func toggleMetadataTranslationDisplay(
+        entityType: AITranslationEntityType,
+        entityID: String,
+        sourceText: String
+    ) {
+        let key = Self.translationKey(entityType: entityType, entityID: entityID, sourceText: sourceText)
+        if showingOriginalTranslationKeys.contains(key) {
+            showingOriginalTranslationKeys.remove(key)
+        } else {
+            showingOriginalTranslationKeys.insert(key)
+        }
+    }
+
+    public func translateMetadata(
+        entityType: AITranslationEntityType,
+        entityID: String,
+        sourceText: String,
+        glossary: [AITranslationGlossaryEntry] = []
+    ) async {
+        let trimmed = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let hash = AITranslationLanguageDetector.sourceHash(for: trimmed)
+        let key = "\(entityType.rawValue)|\(entityID)|\(hash)"
+
+        if cachedTranslation(entityType: entityType, entityID: entityID, sourceText: trimmed) != nil {
+            showingOriginalTranslationKeys.remove(key)
+            translationErrors.removeValue(forKey: key)
+            return
+        }
+
+        guard !activeTranslationKeys.contains(key) else { return }
+        guard isActiveProviderReady else {
+            translationErrors[key] = "尚未配置 AI 模型 API Key，请先在「设置 → 看板娘」完成配置。"
+            return
+        }
+
+        activeTranslationKeys.insert(key)
+        translationErrors.removeValue(forKey: key)
+        let gen = translationGeneration
+        defer {
+            if gen == translationGeneration {
+                activeTranslationKeys.remove(key)
+            }
+        }
+
+        do {
+            let profile = activeProfile
+            let keySecret = apiKey(for: profile)
+            let translated = try await translationService.translateText(
+                trimmed,
+                entityType: entityType,
+                glossary: glossary,
+                profile: profile,
+                apiKey: keySecret
+            )
+            guard gen == translationGeneration else { return }
+            translationCache[key] = translated
+            translationMissCache.remove(key)
+            showingOriginalTranslationKeys.remove(key)
+            userDBProvider().upsertAITranslation(
+                entityType: entityType.rawValue,
+                entityID: entityID,
+                sourceHash: hash,
+                translatedText: translated
+            )
+            translationCacheRevision &+= 1
+        } catch is CancellationError {
+            // Cancelled cleanly; keep original text intact.
+        } catch let error as AIError where error == .cancelled {
+            // Navigation-away cancellation is normal: do not surface a red error or lock auto-translate.
+        } catch {
+            guard gen == translationGeneration else { return }
+            translationErrors[key] = error.localizedDescription
+        }
+    }
+
+    // MARK: - Batch Season Episode Translation
+
+    public func cachedEpisodeTranslation(
+        episodeID: String,
+        originalTitle: String,
+        originalSynopsis: String? = nil
+    ) -> AITranslationEpisodeResult? {
+        let source = Self.episodeSourceKeyText(title: originalTitle, synopsis: originalSynopsis)
+        guard let raw = cachedTranslation(entityType: .episodeMeta, entityID: episodeID, sourceText: source) else {
+            return nil
+        }
+        if let data = raw.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(AITranslationEpisodeResult.self, from: data) {
+            return decoded
+        }
+        return AITranslationEpisodeResult(id: episodeID, title: raw, synopsis: nil)
+    }
+
+    public func displayedEpisodeTitle(
+        episodeID: String,
+        originalTitle: String,
+        originalSynopsis: String? = nil
+    ) -> String {
+        let source = Self.episodeSourceKeyText(title: originalTitle, synopsis: originalSynopsis)
+        let key = Self.translationKey(entityType: .episodeMeta, entityID: episodeID, sourceText: source)
+        guard !showingOriginalTranslationKeys.contains(key),
+              let translated = cachedEpisodeTranslation(
+                episodeID: episodeID,
+                originalTitle: originalTitle,
+                originalSynopsis: originalSynopsis
+              ),
+              !translated.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return originalTitle
+        }
+        return translated.title
+    }
+
+    public func seasonEpisodeTranslationStatus(
+        subjectID: String,
+        episodes: [(id: String, title: String, synopsis: String?)]
+    ) -> (translatableCount: Int, cachedCount: Int, isTranslating: Bool, showingTranslated: Bool, error: String?) {
+        let foreign = episodes.filter { ep in
+            AITranslationLanguageDetector.needsTranslation(ep.title, shortTitleMode: true, allowSingleEnglishWord: true)
+                || (ep.synopsis.map { AITranslationLanguageDetector.needsTranslation($0) } ?? false)
+        }
+        guard !foreign.isEmpty else {
+            return (0, 0, false, false, nil)
+        }
+        let batchKey = "season_batch|\(subjectID)"
+        var cachedCount = 0
+        var visibleTranslated = 0
+        for ep in foreign {
+            let source = Self.episodeSourceKeyText(title: ep.title, synopsis: ep.synopsis)
+            if cachedTranslation(entityType: .episodeMeta, entityID: ep.id, sourceText: source) != nil {
+                cachedCount += 1
+                let key = Self.translationKey(entityType: .episodeMeta, entityID: ep.id, sourceText: source)
+                if !showingOriginalTranslationKeys.contains(key) {
+                    visibleTranslated += 1
+                }
+            }
+        }
+        return (
+            foreign.count,
+            cachedCount,
+            activeTranslationKeys.contains(batchKey),
+            cachedCount > 0 && visibleTranslated > 0,
+            translationErrors[batchKey]
+        )
+    }
+
+    public func toggleSeasonEpisodeTranslations(
+        episodes: [(id: String, title: String, synopsis: String?)]
+    ) {
+        let foreign = episodes.filter { ep in
+            AITranslationLanguageDetector.needsTranslation(ep.title, shortTitleMode: true, allowSingleEnglishWord: true)
+                || (ep.synopsis.map { AITranslationLanguageDetector.needsTranslation($0) } ?? false)
+        }
+        let keys = foreign.map { ep in
+            Self.translationKey(
+                entityType: .episodeMeta,
+                entityID: ep.id,
+                sourceText: Self.episodeSourceKeyText(title: ep.title, synopsis: ep.synopsis)
+            )
+        }
+        let anyShowingTranslated = keys.contains { !showingOriginalTranslationKeys.contains($0) }
+        for k in keys {
+            if anyShowingTranslated {
+                showingOriginalTranslationKeys.insert(k)
+            } else {
+                showingOriginalTranslationKeys.remove(k)
+            }
+        }
+    }
+
+    public func hasAttemptedSeasonTranslation(subjectID: String) -> Bool {
+        seasonTranslationAttemptedKeys.contains("season_batch|\(subjectID)")
+    }
+
+    public func translateSeasonEpisodes(
+        subjectID: String,
+        subjectTitle: String,
+        episodes: [AITranslationEpisodeInput],
+        glossary: [AITranslationGlossaryEntry] = []
+    ) async {
+        let batchKey = "season_batch|\(subjectID)"
+        guard !activeTranslationKeys.contains(batchKey) else { return }
+
+        let foreign = episodes.filter { ep in
+            AITranslationLanguageDetector.needsTranslation(ep.title, shortTitleMode: true, allowSingleEnglishWord: true)
+                || (ep.synopsis.map { AITranslationLanguageDetector.needsTranslation($0) } ?? false)
+        }
+        guard !foreign.isEmpty else { return }
+
+        var pending: [AITranslationEpisodeInput] = []
+        for ep in foreign {
+            let source = Self.episodeSourceKeyText(title: ep.title, synopsis: ep.synopsis)
+            let key = Self.translationKey(entityType: .episodeMeta, entityID: ep.id, sourceText: source)
+            if cachedTranslation(entityType: .episodeMeta, entityID: ep.id, sourceText: source) != nil {
+                showingOriginalTranslationKeys.remove(key)
+            } else {
+                pending.append(ep)
+            }
+        }
+        guard !pending.isEmpty else {
+            translationErrors.removeValue(forKey: batchKey)
+            return
+        }
+
+        guard isActiveProviderReady else {
+            translationErrors[batchKey] = "尚未配置 AI 模型 API Key，请先在「设置 → 看板娘」完成配置。"
+            return
+        }
+
+        activeTranslationKeys.insert(batchKey)
+        translationErrors.removeValue(forKey: batchKey)
+        let gen = translationGeneration
+        defer {
+            if gen == translationGeneration {
+                activeTranslationKeys.remove(batchKey)
+            }
+        }
+
+        let pendingByID = Dictionary(uniqueKeysWithValues: pending.map { ($0.id, $0) })
+        let persistChunk: @MainActor ([String: AITranslationEpisodeResult]) -> Void = { [weak self] chunkMap in
+            guard let self, gen == self.translationGeneration else { return }
+            let encoder = JSONEncoder()
+            var wroteAny = false
+            for (epID, translated) in chunkMap {
+                guard let ep = pendingByID[epID] else { continue }
+                let cleanTitle = translated.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleanSyn = translated.synopsis?.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleanTitle.isEmpty || (cleanSyn?.isEmpty == false) else { continue }
+                let source = Self.episodeSourceKeyText(title: ep.title, synopsis: ep.synopsis)
+                let hash = AITranslationLanguageDetector.sourceHash(for: source)
+                let key = "\(AITranslationEntityType.episodeMeta.rawValue)|\(ep.id)|\(hash)"
+                let serialized: String
+                if let data = try? encoder.encode(translated), let str = String(data: data, encoding: .utf8) {
+                    serialized = str
+                } else {
+                    serialized = cleanTitle
+                }
+                self.translationCache[key] = serialized
+                self.translationMissCache.remove(key)
+                self.showingOriginalTranslationKeys.remove(key)
+                self.userDBProvider().upsertAITranslation(
+                    entityType: AITranslationEntityType.episodeMeta.rawValue,
+                    entityID: ep.id,
+                    sourceHash: hash,
+                    translatedText: serialized
+                )
+                wroteAny = true
+            }
+            if wroteAny {
+                self.translationCacheRevision &+= 1
+            }
+        }
+
+        do {
+            let profile = activeProfile
+            let keySecret = apiKey(for: profile)
+            let results = try await translationService.translateEpisodesBatch(
+                pending,
+                subjectTitle: subjectTitle,
+                glossary: glossary,
+                profile: profile,
+                apiKey: keySecret,
+                onChunkCompleted: { chunkMap in
+                    await MainActor.run {
+                        persistChunk(chunkMap)
+                    }
+                }
+            )
+            guard gen == translationGeneration else { return }
+            persistChunk(results)
+            seasonTranslationAttemptedKeys.insert(batchKey)
+        } catch is CancellationError {
+            // Cancelled cleanly.
+        } catch let error as AIError where error == .cancelled {
+            // Navigating away cancels the in-flight batch cleanly; do not lock auto-translate.
+        } catch {
+            guard gen == translationGeneration else { return }
+            // Do NOT mark a failed/partial batch as attempted; `translationErrors[batchKey]`
+            // prevents auto-translate loops while letting the user manually tap to retry.
+            translationErrors[batchKey] = error.localizedDescription
+        }
+    }
+
+    public func translationCacheStats() -> (count: Int, formattedSize: String) {
+        _ = translationCacheRevision
+        userDBProvider().flush()
+        let raw = userDBProvider().aiTranslationCacheStats()
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return (raw.count, formatter.string(fromByteCount: Int64(raw.bytes)))
+    }
+
+    public func clearAllTranslationsCache() {
+        translationGeneration &+= 1
+        userDBProvider().clearAllAITranslations()
+        translationCache.removeAll()
+        translationMissCache.removeAll()
+        activeTranslationKeys.removeAll()
+        seasonTranslationAttemptedKeys.removeAll()
+        translationErrors.removeAll()
+        showingOriginalTranslationKeys.removeAll()
+        translationCacheRevision &+= 1
+    }
+
+    // MARK: - Batch 5: Local Bond Memories CRUD
+
+    @discardableResult
+    public func addOrUpdateMemory(
+        content: String,
+        category: String = "口味偏好",
+        id: String? = nil,
+        expectedScope: String? = nil
+    ) -> AIMemoryRecord? {
+        reloadForCurrentScopeIfNeeded()
+        let scope = currentScope()
+        if let expectedScope, expectedScope != scope {
+            return nil
+        }
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let normalizedContent = String(trimmed.prefix(160))
+        let trimmedCat = category.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanCategory = trimmedCat.isEmpty ? "口味偏好" : trimmedCat
+        let normalizedCategory = String(cleanCategory.prefix(20))
+
+        // Resolve by explicit ID first so editing never hijacks a different entry;
+        // deduplicate any other entry whose normalized content now collides.
+        if let id, let idIdx = memories.firstIndex(where: { $0.id == id }) {
+            var updated = memories[idIdx]
+            updated.content = normalizedContent
+            updated.category = normalizedCategory
+            updated.updatedAt = .now
+            memories.remove(at: idIdx)
+            let duplicateIDs = memories
+                .filter { $0.content.lowercased() == normalizedContent.lowercased() }
+                .map(\.id)
+            if !duplicateIDs.isEmpty {
+                let dupSet = Set(duplicateIDs)
+                memories.removeAll { dupSet.contains($0.id) }
+                for dupID in duplicateIDs {
+                    userDBProvider().deleteAIMemory(id: dupID, scope: scope)
+                }
+            }
+            memories.insert(updated, at: 0)
+            persistMemory(updated, scope: scope)
+            return updated
+        }
+
+        if let existingIdx = memories.firstIndex(where: {
+            $0.content.lowercased() == normalizedContent.lowercased()
+        }) {
+            var updated = memories[existingIdx]
+            updated.content = normalizedContent
+            updated.category = normalizedCategory
+            updated.updatedAt = .now
+            memories.remove(at: existingIdx)
+            memories.insert(updated, at: 0)
+            persistMemory(updated, scope: scope)
+            return updated
+        }
+
+        let created = AIMemoryRecord(
+            id: id ?? UUID().uuidString,
+            content: normalizedContent,
+            category: normalizedCategory
+        )
+        memories.insert(created, at: 0)
+        if memories.count > 40 {
+            let dropped = memories.removeLast()
+            userDBProvider().deleteAIMemory(id: dropped.id, scope: scope)
+        }
+        persistMemory(created, scope: scope)
+        return created
+    }
+
+    public func deleteMemory(_ id: String) {
+        reloadForCurrentScopeIfNeeded()
+        memories.removeAll { $0.id == id }
+        userDBProvider().deleteAIMemory(id: id, scope: currentScope())
+    }
+
+    public func clearAllMemories() {
+        reloadForCurrentScopeIfNeeded()
+        memories.removeAll()
+        userDBProvider().deleteAllAIMemories(scope: currentScope())
+    }
+
+    private func persistMemory(_ memory: AIMemoryRecord, scope: String) {
+        if let data = try? JSONEncoder().encode(memory) {
+            userDBProvider().upsertAIMemoryPayload(data, id: memory.id, scope: scope, updatedAt: memory.updatedAt)
+        }
+    }
+
+    // MARK: - Batch 5: Player Watch-Along Micro-Reactions (Independent of Danmaku)
+
+    public func watchAlongKey(episodeID: String) -> String {
+        "\(currentScope())|\(episodeID)|\(activePersona.id)"
+    }
+
+    public func watchAlongCues(for episodeID: String) -> [AIWatchAlongCue] {
+        watchAlongCuesByEpisode[watchAlongKey(episodeID: episodeID)] ?? []
+    }
+
+    public func prepareWatchAlongCues(
+        subjectTitle: String,
+        episodeID: String,
+        episodeLabel: String,
+        episodeTitle: String,
+        episodeSynopsis: String
+    ) async {
+        let key = watchAlongKey(episodeID: episodeID)
+        guard watchAlongCuesByEpisode[key] == nil, !watchAlongInFlightKeys.contains(key) else { return }
+        guard isActiveProviderReady else { return }
+
+        let scope = currentScope()
+        let gen = watchAlongGeneration
+        watchAlongInFlightKeys.insert(key)
+        isGeneratingWatchAlongCues = !watchAlongInFlightKeys.isEmpty
+        defer {
+            if gen == watchAlongGeneration {
+                watchAlongInFlightKeys.remove(key)
+                isGeneratingWatchAlongCues = !watchAlongInFlightKeys.isEmpty
+            }
+        }
+
+        let persona = activePersona
+        let styleLine = persona.speechStyle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let addrLine = persona.userAddressing.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prompt = """
+        你现在扮演「\(persona.name)」陪用户一起看《\(subjectTitle)》\(episodeLabel)（\(episodeTitle)）。
+        \(persona.summary.isEmpty ? "" : "角色背景：\(String(persona.summary.prefix(200)))")
+        \(styleLine.isEmpty ? "" : "说话风格：\(styleLine)")
+        \(addrLine.isEmpty || addrLine == "你" ? "" : "称呼用户为「\(addrLine)」。")
+        互动分寸：\(persona.banterIntensity.promptGuidance)
+        \(episodeSynopsis.isEmpty ? "" : "本集参考简介：\(String(episodeSynopsis.prefix(200)))")
+        请严格按本集节奏生成 3 条简短、不剧透的陪看微吐槽（开场 8%、中段 46%、临近片尾 82%），每条不超过 24 个字，语气自然贴合角色人设。
+        progress 必须是 0 到 1 之间的小数，禁止写秒数或百分比整数。
+        只输出纯 JSON 数组：`[{"progress":0.08,"text":"..."},{"progress":0.46,"text":"..."},{"progress":0.82,"text":"..."}]`
+        """
+        let request = AICompletionRequest(
+            profile: activeProfile,
+            apiKey: apiKey(for: activeProfile),
+            systemPrompt: "你是二次元看番陪看搭子，只输出合法 JSON 数组，严禁任何额外文字或剧透。",
+            messages: [AIChatInputMessage(role: .user, text: prompt)],
+            thinkingEnabled: false,
+            tools: [],
+            webSearchEnabled: false
+        )
+
+        var raw = ""
+        do {
+            for try await event in client.streamCompletion(request) {
+                try Task.checkCancellation()
+                if case .textDelta(let delta) = event { raw += delta }
+            }
+            guard gen == watchAlongGeneration, currentScope() == scope else { return }
+            let parsed = Self.parseWatchAlongCues(from: raw, personaName: persona.name)
+            if !parsed.isEmpty {
+                watchAlongCuesByEpisode[key] = parsed
+            }
+        } catch {
+            // Silently ignore watch-along generation failures; playback is never affected.
+        }
+    }
+
+    /// Extracts the first balanced JSON array from model output (ignoring bracket notes
+    /// like `[说明]`), normalizes progress values, and guarantees cues stay strictly
+    /// inside the episode (never all collapsing to the 95% cap).
+    public static func parseWatchAlongCues(from raw: String, personaName: String) -> [AIWatchAlongCue] {
+        let candidates = Self.extractBalancedJSONArrays(from: raw)
+        let fallbackFractions = [0.08, 0.46, 0.82]
+        for slice in candidates {
+            guard let data = slice.data(using: .utf8),
+                  let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+                continue
+            }
+            var parsed: [AIWatchAlongCue] = []
+            var usedFractions: [Double] = []
+            for (idx, item) in arr.enumerated() {
+                guard let text = (item["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !text.isEmpty else { continue }
+                let fallback = fallbackFractions[min(idx, fallbackFractions.count - 1)]
+                let rawProgress: Double
+                if let d = item["progress"] as? Double {
+                    rawProgress = d
+                } else if let n = item["progress"] as? NSNumber {
+                    rawProgress = n.doubleValue
+                } else if let s = item["progress"] as? String {
+                    let clean = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                        .replacingOccurrences(of: "%", with: "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    rawProgress = Double(clean) ?? fallback
+                } else {
+                    rawProgress = fallback
+                }
+                var progress: Double
+                if rawProgress.isFinite, rawProgress > 1.0, rawProgress <= 100.0 {
+                    // Percentage form (e.g. 8, 46, 82).
+                    progress = rawProgress / 100.0
+                } else if rawProgress.isFinite, rawProgress >= 0.0, rawProgress <= 1.0 {
+                    progress = rawProgress
+                } else {
+                    // Seconds or out-of-range values: do not jam everything at the 95% cap.
+                    progress = fallback
+                }
+                progress = min(0.92, max(0.03, progress))
+                // Keep cues distinct and monotonically spread if the model returned duplicates.
+                if usedFractions.contains(where: { abs($0 - progress) < 0.04 }) {
+                    progress = fallback
+                }
+                usedFractions.append(progress)
+                parsed.append(
+                    AIWatchAlongCue(
+                        progressFraction: progress,
+                        text: String(text.prefix(32)),
+                        personaName: personaName
+                    )
+                )
+            }
+            if !parsed.isEmpty {
+                return parsed.sorted { $0.progressFraction < $1.progressFraction }
+            }
+        }
+        return []
+    }
+
+    private static func extractBalancedJSONArrays(from text: String) -> [String] {
+        var results: [String] = []
+        var inString = false
+        var escaped = false
+        var depth = 0
+        var startIndex: String.Index?
+        var idx = text.startIndex
+        while idx < text.endIndex {
+            let ch = text[idx]
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == "\"" {
+                    inString = false
+                }
+            } else if ch == "\"" {
+                inString = true
+            } else if ch == "[" {
+                if depth == 0 { startIndex = idx }
+                depth += 1
+            } else if ch == "]" && depth > 0 {
+                depth -= 1
+                if depth == 0, let start = startIndex {
+                    results.append(String(text[start...idx]))
+                    startIndex = nil
+                }
+            }
+            idx = text.index(after: idx)
+        }
+        return results
+    }
+
+    // MARK: - Batch 5: Player Episode Recap
+
+    public func sendEpisodeRecap(
+        subject: Subject,
+        currentEpisode: Episode,
+        allEpisodes: [Episode],
+        pageContext: AIPageContext
+    ) {
+        // Exclude specials (OP/ED/PV/SP/总集篇 etc.) and only include regular earlier episodes.
+        let prior = allEpisodes
+            .filter { ep in
+                ep.sort < currentEpisode.sort
+                    && ep.sort > 0
+                    && !DanmakuEpisodeNumber.isSpecial(ep.title)
+            }
+            .sorted { $0.sort < $1.sort }
+            .suffix(6)
+        let currentEpNumber = max(1, Int(currentEpisode.sort.rounded(.down)))
+        let priorSummary: String
+        let bubbleText: String
+        if prior.isEmpty {
+            bubbleText = "前情回顾：开看导览"
+            priorSummary = "用户即将观看《\(subject.title)》第 \(currentEpNumber) 集，还没有前作分集内容。请结合《\(subject.title)》的基础世界观设定做一段 1 分钟开看导览。"
+        } else {
+            let lines = prior.map { ep in
+                let syn = ep.synopsis.trimmingCharacters(in: .whitespacesAndNewlines)
+                return "第 \(Int(ep.sort)) 话「\(ep.title)」\(syn.isEmpty ? "" : "：\(String(syn.prefix(120)))")"
+            }.joined(separator: "\n")
+            bubbleText = "前情回顾：看到第 \(currentEpNumber) 集之前"
+            priorSummary = """
+            请帮我快速回顾《\(subject.title)》到当前第 \(currentEpNumber) 话之前的前情提要（1 分钟读完，分 3 个要点）。
+            已看前集资料：
+            \(lines)
+            """
+        }
+        sendMessage(priorSummary, displayText: bubbleText, pageContext: pageContext)
+    }
+
+    public func testActiveConnection() async {
+        connectionTestGeneration &+= 1
+        let gen = connectionTestGeneration
+        let profile = activeProfile
+        let key = apiKey(for: profile)
+        isTestingConnection = true
+        connectionResult = nil
+
+        let result = await client.testConnection(profile: profile, apiKey: key)
+        guard gen == connectionTestGeneration else { return }
+        isTestingConnection = false
+        connectionResult = result
+    }
+
+    public func refreshModelsForActiveProfile() async {
+        modelDiscoveryGeneration &+= 1
+        let gen = modelDiscoveryGeneration
+        let profile = activeProfile
+        let targetProfileID = profile.id
+        let key = apiKey(for: profile)
+        isRefreshingModels = true
+        modelDiscoveryError = nil
+
+        do {
+            let discovered = try await client.fetchModels(profile: profile, apiKey: key)
+            guard gen == modelDiscoveryGeneration, activeProfileID == targetProfileID else { return }
+            isRefreshingModels = false
+            if discovered.isEmpty {
+                modelDiscoveryError = "未返回可用模型列表，可手动输入模型名称。"
+            } else if let idx = profiles.firstIndex(where: { $0.id == targetProfileID }) {
+                profiles[idx].discoveredModels = discovered
+                persistProfiles()
+            }
+        } catch {
+            guard gen == modelDiscoveryGeneration, activeProfileID == targetProfileID else { return }
+            isRefreshingModels = false
+            modelDiscoveryError = error.localizedDescription
+        }
+    }
+
+    // MARK: - Scope & Persistence
+
+    private func activePersonaStorageKey(for scope: String) -> String {
+        "\(StorageKeys.activePersonaID).\(scope)"
+    }
+
+    public func reloadForCurrentScopeIfNeeded(force: Bool = false) {
+        let scope = currentScope()
+        guard force || loadedScope != scope else { return }
+        // Persist the cancelled state under the OLD scope before switching, so an
+        // in-flight A-account stream can never be written into B-account's SQLite.
+        stopStreaming()
+        watchAlongGeneration &+= 1
+        watchAlongInFlightKeys.removeAll()
+        messageLoadTask?.cancel()
+        messageLoadTask = nil
+        loadedScope = scope
+        lastChatError = nil
+        teaPartySecondPersonaID = nil
+        watchAlongCuesByEpisode.removeAll()
+        isGeneratingWatchAlongCues = false
+        activePageContext = nil
+        conversationPageContexts.removeAll()
+
+        let db = userDBProvider()
+        db.flush()
+        let decoder = JSONDecoder()
+
+        // Hydrate personas
+        let storedPersonas = db.loadAIPersonaPayloads(scope: scope)
+            .compactMap { try? decoder.decode(AIPersona.self, from: $0) }
+        var mergedPersonas: [AIPersona] = []
+        if let customBuiltIn = storedPersonas.first(where: { $0.id == AIPersona.defaultBuiltInID }) {
+            hasCustomBuiltInPersona = true
+            mergedPersonas.append(customBuiltIn)
+        } else {
+            hasCustomBuiltInPersona = false
+            mergedPersonas.append(AIPersona.dokiDefault)
+        }
+        mergedPersonas.append(contentsOf: storedPersonas.filter { $0.id != AIPersona.defaultBuiltInID })
+        personas = mergedPersonas
+
+        let savedPersonaID = defaults.string(forKey: activePersonaStorageKey(for: scope))
+            ?? defaults.string(forKey: StorageKeys.activePersonaID)
+        if let savedPersonaID, personas.contains(where: { $0.id == savedPersonaID }) {
+            activePersonaID = savedPersonaID
+        } else {
+            activePersonaID = AIPersona.defaultBuiltInID
+        }
+
+        // Hydrate bond memories
+        memories = db.loadAIMemoryPayloads(scope: scope)
+            .compactMap { try? decoder.decode(AIMemoryRecord.self, from: $0) }
+            .sorted { $0.updatedAt > $1.updatedAt }
+
+        // Hydrate conversations
+        let loaded = db.loadAIConversationPayloads(scope: scope)
+            .compactMap { try? decoder.decode(AIConversationRecord.self, from: $0) }
+            .sorted { $0.updatedAt > $1.updatedAt }
+        conversations = loaded
+
+        if let first = loaded.first {
+            activeConversationID = first.id
+            messages = []
+            loadMessagesForConversation(conversationID: first.id, scope: scope)
+        } else {
+            activeConversationID = nil
+            messages = []
+        }
+    }
+
+    public func createNewConversation(context: AIPageContext? = nil) {
+        reloadForCurrentScopeIfNeeded()
+        stopStreaming()
+        messageLoadTask?.cancel()
+        messageLoadTask = nil
+        lastChatError = nil
+        activePageContext = context
+        activeConversationID = nil
+        messages = []
+    }
+
+    /// Clears the active work/page association from both the live banner and the
+    /// conversation's remembered mapping, so clearing or starting a fresh chat
+    /// cannot silently restore the previous work's context.
+    public func clearPageContext() {
+        activePageContext = nil
+        guard let id = activeConversationID else { return }
+        conversationPageContexts.removeValue(forKey: id)
+    }
+
+    /// Opens (or starts) the conversation dedicated to the player watch-along drawer.
+    /// Reuses the current conversation only when it already belongs to the same anime;
+    /// otherwise starts a fresh player conversation so unrelated main-chat history never leaks in.
+    public func openPlayerConversation(context: AIPageContext) {
+        reloadForCurrentScopeIfNeeded()
+        guard case .player(let subjectID, _, _, _, _, _, _) = context else {
+            activePageContext = context
+            return
+        }
+        let matchesCurrent: Bool = {
+            guard let activeConversationID else { return false }
+            let existing = conversationPageContexts[activeConversationID] ?? activePageContext
+            guard let existing else { return false }
+            switch existing {
+            case .player(let id, _, _, _, _, _, _):
+                return id == subjectID
+            case .subject(let id, _, _, _, _, _, _, _, _):
+                return id == subjectID
+            default:
+                return false
+            }
+        }()
+        if matchesCurrent, let activeConversationID {
+            activePageContext = context
+            conversationPageContexts[activeConversationID] = context
+        } else {
+            createNewConversation(context: context)
+        }
+    }
+
+    /// Called when leaving the player: keeps the anime context for all player conversations
+    /// belonging to this subject, downgraded to a detail-page subject context so no stale
+    /// playback timestamp remains.
+    public func leavePlayerConversation(
+        subjectID: String,
+        episodeSort: Double,
+        fallbackContext: AIPageContext? = nil
+    ) {
+        let watchedBeforeCurrent = max(0, Int(episodeSort.rounded(.down)) - 1)
+        func downgraded(for title: String) -> AIPageContext {
+            if let fallbackContext {
+                return fallbackContext
+            }
+            return .subject(
+                id: subjectID,
+                title: title,
+                year: nil,
+                rating: nil,
+                watchedEpisodes: watchedBeforeCurrent,
+                totalEpisodes: nil,
+                furthestEpisode: watchedBeforeCurrent
+            )
+        }
+
+        for (convID, stored) in conversationPageContexts {
+            if case .player(let id, let title, _, _, _, _, _) = stored, id == subjectID {
+                conversationPageContexts[convID] = downgraded(for: title)
+            }
+        }
+        if let ctx = activePageContext,
+           case .player(let id, let title, _, _, _, _, _) = ctx,
+           id == subjectID {
+            let next = downgraded(for: title)
+            activePageContext = next
+            if let activeConversationID {
+                conversationPageContexts[activeConversationID] = next
+            }
+        }
+    }
+
+    /// Restores the active conversation's remembered page context after transient UI clears.
+    public func restoreActiveConversationContextIfNeeded() {
+        guard activePageContext == nil, let id = activeConversationID else { return }
+        if let ctx = conversationPageContexts[id] {
+            activePageContext = ctx
+        }
+    }
+
+    public func selectConversation(_ id: String) {
+        reloadForCurrentScopeIfNeeded()
+        guard activeConversationID != id else { return }
+        stopStreaming()
+        messageLoadTask?.cancel()
+        messageLoadTask = nil
+        lastChatError = nil
+        // Switching conversations must never leak a previous work's page context.
+        activePageContext = conversationPageContexts[id]
+        userDBProvider().flush()
+        activeConversationID = id
+        loadMessagesForConversation(conversationID: id, scope: currentScope())
+        if let conv = conversations.first(where: { $0.id == id }),
+           let pid = conv.personaID,
+           personas.contains(where: { $0.id == pid }) {
+            selectPersona(pid)
+        }
+    }
+
+    public func deleteConversation(_ id: String) {
+        reloadForCurrentScopeIfNeeded()
+        if activeConversationID == id {
+            stopStreaming()
+            messageLoadTask?.cancel()
+            messageLoadTask = nil
+        }
+        conversationPageContexts.removeValue(forKey: id)
+        let scope = currentScope()
+        userDBProvider().deleteAIConversation(id: id, scope: scope)
+        conversations.removeAll { $0.id == id }
+        if activeConversationID == id {
+            lastChatError = nil
+            if let next = conversations.first {
+                activePageContext = conversationPageContexts[next.id]
+                userDBProvider().flush()
+                activeConversationID = next.id
+                loadMessagesForConversation(conversationID: next.id, scope: scope)
+                if let pid = next.personaID,
+                   personas.contains(where: { $0.id == pid }) {
+                    selectPersona(pid)
+                }
+            } else {
+                activeConversationID = nil
+                activePageContext = nil
+                messages = []
+            }
+        }
+    }
+
+    public func clearAllConversations() {
+        reloadForCurrentScopeIfNeeded()
+        stopStreaming()
+        messageLoadTask?.cancel()
+        messageLoadTask = nil
+        lastChatError = nil
+        conversationPageContexts.removeAll()
+        userDBProvider().deleteAllAIData(scope: currentScope())
+        conversations = []
+        activeConversationID = nil
+        activePageContext = nil
+        messages = []
+    }
+
+    // MARK: - Streaming Chat Execution with Multi-turn Tool Calling & Dual-Persona Tea Party
+
+    public func sendMessage(
+        _ rawText: String,
+        displayText: String? = nil,
+        pageContext: AIPageContext? = nil,
+        imageAttachment: AIImageAttachment? = nil
+    ) {
+        reloadForCurrentScopeIfNeeded()
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty || imageAttachment != nil else { return }
+        guard isActiveProviderReady else {
+            lastChatError = "尚未配置当前 AI 模型凭据，请先在「设置 → 看板娘」完成配置。"
+            return
+        }
+        let effectiveText = text.isEmpty ? "帮我看看这张画面里的内容" : text
+
+        if isStreaming {
+            stopStreaming()
+        }
+        let scope = currentScope()
+        if let existing = activeConversationID, conversations.contains(where: { $0.id == existing }) {
+            hydratePendingMessageLoadIfNeeded(conversationID: existing, scope: scope)
+        } else {
+            messageLoadTask?.cancel()
+            messageLoadTask = nil
+        }
+
+        if let pageContext {
+            activePageContext = pageContext
+        }
+
+        lastChatError = nil
+        let now = Date.now
+        let persona = activePersona
+
+        let conversationID: String
+        if let existing = activeConversationID, conversations.contains(where: { $0.id == existing }) {
+            conversationID = existing
+        } else {
+            let titleSource = displayText ?? effectiveText
+            let newConv = AIConversationRecord(
+                title: Self.deriveConversationTitle(from: titleSource),
+                personaID: persona.id,
+                createdAt: now,
+                updatedAt: now
+            )
+            conversations.insert(newConv, at: 0)
+            activeConversationID = newConv.id
+            persistConversation(newConv, scope: scope)
+            conversationID = newConv.id
+        }
+        if let activePageContext {
+            conversationPageContexts[conversationID] = activePageContext
+        }
+
+        let userMessage = AIMessageRecord(
+            conversationID: conversationID,
+            role: .user,
+            content: effectiveText,
+            displayContent: displayText,
+            personaID: persona.id,
+            imageAttachment: imageAttachment,
+            state: .completed,
+            createdAt: now
+        )
+        messages.append(userMessage)
+        persistMessage(userMessage, scope: scope)
+        touchConversation(id: conversationID, scope: scope, titleIfDefault: displayText ?? effectiveText, personaID: persona.id)
+
+        startAssistantTurn(conversationID: conversationID, scope: scope, pageContext: pageContext ?? activePageContext)
+    }
+
+    public func retryLastMessage() {
+        reloadForCurrentScopeIfNeeded()
+        guard let conversationID = activeConversationID, !isStreaming else { return }
+        let scope = currentScope()
+        hydratePendingMessageLoadIfNeeded(conversationID: conversationID, scope: scope)
+        guard messages.contains(where: { $0.role == .user }) else { return }
+        guard isActiveProviderReady else {
+            lastChatError = "尚未配置当前 AI 模型凭据，请先在「设置 → 看板娘」完成配置。"
+            return
+        }
+        // Pop ALL trailing assistant bubbles (including Tea Party partner replies) from memory AND SQLite.
+        while let last = messages.last, last.role == .assistant {
+            let removed = messages.removeLast()
+            userDBProvider().deleteAIMessage(id: removed.id, scope: scope)
+        }
+        lastChatError = nil
+        startAssistantTurn(conversationID: conversationID, scope: scope, pageContext: activePageContext)
+    }
+
+    public func stopStreaming() {
+        guard isStreaming || streamingTask != nil else { return }
+        // Commit any buffered streaming deltas before invalidating the generation so
+        // manual stops never drop the last few characters.
+        flushPendingStreamBuffers()
+        let collectedForCancelledTurn = pendingCollectedCards
+        let collectedOwnerMessageID = pendingStreamMessageID
+        clearPendingStreamState()
+
+        streamingGeneration &+= 1
+        streamingTask?.cancel()
+        streamingTask = nil
+        isStreaming = false
+        activeToolStatus = nil
+
+        // Persist under the scope that owns the in-flight stream, never the current account.
+        let ownerScope = streamingScope ?? currentScope()
+        streamingScope = nil
+        streamingConversationID = nil
+        if let idx = messages.indices.last,
+           messages[idx].role == .assistant,
+           messages[idx].state == .streaming {
+            let trimmedText = messages[idx].content.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedText.isEmpty || !messages[idx].richCards.isEmpty {
+                if !trimmedText.isEmpty,
+                   messages[idx].richCards.isEmpty,
+                   messages[idx].id == collectedOwnerMessageID,
+                   !collectedForCancelledTurn.isEmpty {
+                    messages[idx].richCards = Self.selectRelevantCards(
+                        collectedForCancelledTurn,
+                        replyText: messages[idx].content,
+                        limit: 8
+                    )
+                }
+                messages[idx].state = .cancelled
+                persistMessage(messages[idx], scope: ownerScope)
+            } else {
+                // Never persist an empty ghost bubble (e.g. stopped during thinking/tool phase).
+                let emptyBubble = messages.remove(at: idx)
+                userDBProvider().deleteAIMessage(id: emptyBubble.id, scope: ownerScope)
+            }
+        }
+    }
+
+    private func clearPendingStreamState() {
+        pendingStreamFlushTask?.cancel()
+        pendingStreamFlushTask = nil
+        pendingStreamMessageID = nil
+        pendingStreamText.removeAll(keepingCapacity: false)
+        pendingStreamReasoning.removeAll(keepingCapacity: false)
+        pendingStreamNeedsSeparator = false
+        pendingCollectedCards.removeAll(keepingCapacity: false)
+    }
+
+    private func enqueueStreamDelta(
+        messageID: String,
+        conversationID: String,
+        generation: Int,
+        textDelta: String? = nil,
+        reasoningDelta: String? = nil,
+        needsRoundSeparator: Bool = false
+    ) {
+        if pendingStreamMessageID != messageID {
+            flushPendingStreamBuffers()
+            pendingStreamMessageID = messageID
+        }
+        var shouldFlushImmediately = false
+        if let reasoningDelta, !reasoningDelta.isEmpty {
+            if let idx = messages.firstIndex(where: { $0.id == messageID }),
+               (messages[idx].reasoningContent?.isEmpty ?? true),
+               pendingStreamReasoning.isEmpty {
+                shouldFlushImmediately = true
+            }
+            pendingStreamReasoning += reasoningDelta
+        }
+        if let textDelta, !textDelta.isEmpty {
+            if needsRoundSeparator && pendingStreamText.isEmpty {
+                pendingStreamNeedsSeparator = true
+            }
+            if let idx = messages.firstIndex(where: { $0.id == messageID }),
+               messages[idx].content.isEmpty,
+               pendingStreamText.isEmpty {
+                shouldFlushImmediately = true
+            }
+            pendingStreamText += textDelta
+        }
+
+        let elapsed = ContinuousClock.now - pendingStreamLastFlush
+        if shouldFlushImmediately || elapsed >= .milliseconds(50) {
+            flushPendingStreamBuffers(expectedGeneration: generation, expectedConversationID: conversationID)
+            return
+        }
+
+        if pendingStreamFlushTask == nil {
+            pendingStreamFlushTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(50))
+                guard let self, !Task.isCancelled else { return }
+                self.flushPendingStreamBuffers(expectedGeneration: generation, expectedConversationID: conversationID)
+            }
+        }
+    }
+
+    private func flushPendingStreamBuffers(
+        expectedGeneration: Int? = nil,
+        expectedConversationID: String? = nil
+    ) {
+        pendingStreamFlushTask?.cancel()
+        pendingStreamFlushTask = nil
+        guard let messageID = pendingStreamMessageID else {
+            pendingStreamText.removeAll(keepingCapacity: true)
+            pendingStreamReasoning.removeAll(keepingCapacity: true)
+            pendingStreamNeedsSeparator = false
+            return
+        }
+        if let expectedGeneration, expectedGeneration != streamingGeneration {
+            pendingStreamText.removeAll(keepingCapacity: true)
+            pendingStreamReasoning.removeAll(keepingCapacity: true)
+            pendingStreamNeedsSeparator = false
+            return
+        }
+        if let expectedConversationID, expectedConversationID != activeConversationID {
+            pendingStreamText.removeAll(keepingCapacity: true)
+            pendingStreamReasoning.removeAll(keepingCapacity: true)
+            pendingStreamNeedsSeparator = false
+            return
+        }
+        guard !pendingStreamText.isEmpty || !pendingStreamReasoning.isEmpty else { return }
+        guard let idx = messages.firstIndex(where: { $0.id == messageID }) else {
+            pendingStreamText.removeAll(keepingCapacity: true)
+            pendingStreamReasoning.removeAll(keepingCapacity: true)
+            pendingStreamNeedsSeparator = false
+            return
+        }
+
+        if !pendingStreamReasoning.isEmpty {
+            let current = messages[idx].reasoningContent ?? ""
+            messages[idx].reasoningContent = current + pendingStreamReasoning
+            pendingStreamReasoning.removeAll(keepingCapacity: true)
+        }
+        if !pendingStreamText.isEmpty {
+            if pendingStreamNeedsSeparator {
+                messages[idx].content += "\n\n"
+                pendingStreamNeedsSeparator = false
+            }
+            messages[idx].content += pendingStreamText
+            pendingStreamText.removeAll(keepingCapacity: true)
+        }
+        pendingStreamLastFlush = .now
+    }
+
+    private func startAssistantTurn(
+        conversationID: String,
+        scope: String,
+        pageContext: AIPageContext?
+    ) {
+        let profile = activeProfile
+        let key = apiKey(for: profile)
+        let effectivePersona = activePersona
+
+        let systemPrompt = effectivePersona.buildSystemPrompt(
+            pageContext: pageContext,
+            memories: memories,
+            allowProgressContext: allowProgressContext
+        )
+
+        var workingMessages = Self.buildWorkingMessages(
+            from: messages,
+            maxHistoryCharacters: 24_000,
+            personaName: { [personas] id in
+                guard let id else { return "" }
+                return personas.first(where: { $0.id == id })?.name ?? ""
+            }
+        )
+
+        let tools: [AIToolDefinition] = (profile.providerKind != .appleFoundation && profile.currentModelDescriptor.supportsToolCalling)
+            ? (toolExecutor?.availableTools() ?? [])
+            : []
+
+        let assistantID = UUID().uuidString
+        let placeholder = AIMessageRecord(
+            id: assistantID,
+            conversationID: conversationID,
+            role: .assistant,
+            content: "",
+            reasoningContent: nil,
+            modelID: profile.modelID,
+            providerKind: profile.providerKind,
+            personaID: effectivePersona.id,
+            toolStatusNotes: [],
+            richCards: [],
+            state: .streaming,
+            createdAt: .now
+        )
+        messages.append(placeholder)
+
+        streamingGeneration &+= 1
+        let gen = streamingGeneration
+        clearPendingStreamState()
+        pendingStreamMessageID = assistantID
+        pendingStreamLastFlush = .now
+        streamingScope = scope
+        streamingConversationID = conversationID
+        isStreaming = true
+        activeToolStatus = nil
+
+        streamingTask = Task { [weak self] in
+            guard let self else { return }
+            var currentTargetMsgID = assistantID
+            var collectedCards: [(round: Int, card: AIRichCard)] = []
+            do {
+                var seenCardIDs = Set<String>()
+                var toolNotes: [String] = []
+                var hasToolHistory = false
+                var clearedFillerText: String?
+
+                for round in 0..<Self.maxToolRounds {
+                    try Task.checkCancellation()
+                    let isFinalRound = round == Self.maxToolRounds - 1
+                    let roundSystemPrompt = isFinalRound && hasToolHistory
+                        ? systemPrompt + "\n【系统提示】工具信息已收集完毕，请直接整合以上工具结果用自然语言完整回复用户，不要再调用新工具。"
+                        : systemPrompt
+                    // Keep `tools` present whenever tool_use/tool_result history exists (DeepSeek, OpenAI,
+                    // Anthropic & Gemini all expect consistent tool schemas across a tool loop) and use
+                    // `toolChoice: "none"` on the final synthesis round.
+                    let roundTools: [AIToolDefinition] = {
+                        if !isFinalRound { return tools }
+                        return hasToolHistory ? tools : []
+                    }()
+                    let roundToolChoice: String? = (isFinalRound && hasToolHistory && !roundTools.isEmpty) ? "none" : nil
+
+                    let request = AICompletionRequest(
+                        profile: profile,
+                        apiKey: key,
+                        systemPrompt: roundSystemPrompt,
+                        messages: workingMessages,
+                        thinkingEnabled: profile.thinkingEnabled,
+                        tools: roundTools,
+                        toolChoice: roundToolChoice
+                    )
+
+                    var roundText = ""
+                    var roundReasoning = ""
+                    var roundReasoningSignature: String?
+                    var roundRedactedReasoning: [String] = []
+                    var roundToolCalls: [AIToolCall] = []
+                    let previousDisplayed = self.messages.first(where: { $0.id == assistantID })?.content ?? ""
+                    var needsRoundSeparator = round > 0
+                        && !previousDisplayed.isEmpty
+                        && !previousDisplayed.hasSuffix("\n")
+
+                    for try await event in self.client.streamCompletion(request) {
+                        guard gen == self.streamingGeneration,
+                              self.activeConversationID == conversationID else { return }
+                        guard self.messages.contains(where: { $0.id == assistantID }) else { return }
+
+                        switch event {
+                        case .reasoningDelta(let delta):
+                            roundReasoning += delta
+                            self.enqueueStreamDelta(
+                                messageID: assistantID,
+                                conversationID: conversationID,
+                                generation: gen,
+                                reasoningDelta: delta
+                            )
+                        case .reasoningSignature(let sig):
+                            roundReasoningSignature = (roundReasoningSignature ?? "") + sig
+                        case .redactedReasoning(let data):
+                            roundRedactedReasoning.append(data)
+                        case .textDelta(let delta):
+                            if !delta.isEmpty {
+                                let sep = needsRoundSeparator
+                                needsRoundSeparator = false
+                                roundText += delta
+                                self.enqueueStreamDelta(
+                                    messageID: assistantID,
+                                    conversationID: conversationID,
+                                    generation: gen,
+                                    textDelta: delta,
+                                    needsRoundSeparator: sep
+                                )
+                            }
+                        case .toolCall(let call):
+                            roundToolCalls.append(call)
+                        case .usage, .finished:
+                            break
+                        }
+                    }
+
+                    self.flushPendingStreamBuffers(expectedGeneration: gen, expectedConversationID: conversationID)
+                    guard gen == self.streamingGeneration else { return }
+
+                    if roundToolCalls.isEmpty || self.toolExecutor == nil || isFinalRound {
+                        // Final round (or no tool calls): this round's text is the real answer.
+                        break
+                    }
+
+                    // Track a short transitional filler (<=80 chars) to replace with the final
+                    // answer, but NEVER wipe an earlier round's substantive prose (>80 chars).
+                    let trimmedPreTool = roundText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedPreTool.isEmpty && trimmedPreTool.count <= 80 {
+                        if let idx = self.messages.firstIndex(where: { $0.id == assistantID }) {
+                            let existing = self.messages[idx].content
+                            if !existing.isEmpty, existing.hasSuffix(roundText) {
+                                clearedFillerText = roundText
+                                self.messages[idx].content = String(existing.dropLast(roundText.count))
+                            }
+                        }
+                    }
+
+                    hasToolHistory = true
+                    // Preserve `roundReasoning` (+ signatures) so DeepSeek/Anthropic/Gemini thinking
+                    // multi-turn tool loops stay valid (no HTTP 400).
+                    workingMessages.append(
+                        AIChatInputMessage(
+                            role: .assistant,
+                            text: roundText,
+                            reasoningContent: roundReasoning.isEmpty ? nil : roundReasoning,
+                            reasoningSignature: roundReasoningSignature,
+                            redactedReasoningData: roundRedactedReasoning,
+                            toolCalls: roundToolCalls
+                        )
+                    )
+
+                    let uniqueToolNames = Set(roundToolCalls.map(\.name))
+                    if uniqueToolNames.count == 1, let toolName = uniqueToolNames.first {
+                        self.activeToolStatus = Self.friendlyToolStatus(for: toolName)
+                    } else {
+                        self.activeToolStatus = "正在查阅站内相关资料…"
+                    }
+
+                    // Execute parallel tool calls under structured concurrency so cancelling
+                    // `streamingTask` immediately cancels every in-flight tool and prevents
+                    // cross-account writes after a scope switch.
+                    let allowLibrary = self.allowLibraryContext
+                    let allowProgress = self.allowProgressContext
+                    let outputs = await self.executeToolCallsConcurrently(
+                        roundToolCalls,
+                        allowLibrary: allowLibrary,
+                        allowProgress: allowProgress,
+                        scope: scope
+                    )
+                    try Task.checkCancellation()
+                    guard gen == self.streamingGeneration else { return }
+
+                    self.activeToolStatus = nil
+                    for output in outputs {
+                        if let note = output.summaryNote, !note.isEmpty {
+                            toolNotes.append(note)
+                        }
+                        for card in output.cards where seenCardIDs.insert(card.id).inserted {
+                            collectedCards.append((round: round, card: card))
+                        }
+                        workingMessages.append(
+                            AIChatInputMessage(
+                                role: .tool,
+                                text: output.content,
+                                toolCallID: output.toolCallID,
+                                toolName: output.toolName
+                            )
+                        )
+                    }
+                    self.pendingCollectedCards = collectedCards
+                    if let idx = self.messages.firstIndex(where: { $0.id == assistantID }) {
+                        // Stage rich cards until the written reply finishes so anime cards never
+                        // pop in ahead of the assistant's text or jump while text streams above them.
+                        self.messages[idx].toolStatusNotes = toolNotes
+                    }
+                }
+
+                self.flushPendingStreamBuffers(expectedGeneration: gen, expectedConversationID: conversationID)
+                guard gen == self.streamingGeneration else { return }
+
+                var primaryReplyText = ""
+                if let idx = self.messages.firstIndex(where: { $0.id == assistantID }) {
+                    var content = self.messages[idx].content
+                    // If the model only emitted transitional filler before tools and never produced
+                    // a final synthesis text, restore the filler rather than showing an empty bubble.
+                    if content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                       let filler = clearedFillerText, !filler.isEmpty {
+                        content = filler
+                        self.messages[idx].content = filler
+                    }
+                    let trimmedReply = content.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let curatedCards = Self.selectRelevantCards(collectedCards, replyText: content, limit: 8)
+                    if trimmedReply.isEmpty {
+                        // Never leave a blank `.completed` bubble: surface as failed so Retry is offered,
+                        // while preserving any verified tool cards (e.g. Source Doctor / candidates).
+                        let failure = AIError.emptyResponse.localizedDescription
+                        self.messages[idx].state = .failed(failure)
+                        self.messages[idx].toolStatusNotes = toolNotes
+                        self.messages[idx].richCards = curatedCards
+                        self.lastChatError = failure
+                        self.persistMessage(self.messages[idx], scope: scope)
+                        self.clearPendingStreamState()
+                        self.isStreaming = false
+                        self.activeToolStatus = nil
+                        self.streamingTask = nil
+                        self.streamingScope = nil
+                        self.streamingConversationID = nil
+                        return
+                    }
+                    primaryReplyText = content
+                    self.messages[idx].state = .completed
+                    self.messages[idx].toolStatusNotes = toolNotes
+                    self.messages[idx].richCards = curatedCards
+                    self.pendingCollectedCards.removeAll(keepingCapacity: false)
+                    self.persistMessage(self.messages[idx], scope: scope)
+                    self.touchConversation(id: conversationID, scope: scope, titleIfDefault: nil, personaID: effectivePersona.id)
+                }
+
+                // Dual-Persona Tea Party: invite the 2nd contracted persona to chime in!
+                if let partnerID = self.teaPartySecondPersonaID,
+                   partnerID != effectivePersona.id,
+                   let partner = self.personas.first(where: { $0.id == partnerID }),
+                   !primaryReplyText.isEmpty {
+                    let partnerMsgID = UUID().uuidString
+                    currentTargetMsgID = partnerMsgID
+                    self.pendingStreamMessageID = partnerMsgID
+                    self.pendingStreamLastFlush = .now
+                    let partnerPlaceholder = AIMessageRecord(
+                        id: partnerMsgID,
+                        conversationID: conversationID,
+                        role: .assistant,
+                        content: "",
+                        modelID: profile.modelID,
+                        providerKind: profile.providerKind,
+                        personaID: partner.id,
+                        state: .streaming,
+                        createdAt: .now
+                    )
+                    self.messages.append(partnerPlaceholder)
+
+                    let teaPrompt = partner.buildSystemPrompt(
+                        pageContext: pageContext,
+                        memories: self.memories,
+                        allowProgressContext: self.allowProgressContext
+                    ) + "\n【双角色茶话会模式】刚才「\(effectivePersona.name)」已经回复了用户。请你以「\(partner.name)」的口吻自然接话、吐槽或补充不同视角，保持简短有趣（2-4 句话），不要重复对方已经说过的信息。"
+                    // Exclude the primary persona's just-finished reply (`assistantID`) from the
+                    // partner's `assistant` history so the partner never mistakes it for its own
+                    // prior turn; instead pass the primary reply (with card anchors) via the
+                    // dedicated Tea Party handoff prompt.
+                    let primaryHistorySummary = self.messages
+                        .first(where: { $0.id == assistantID })
+                        .map(Self.assistantHistoryTextWithCards(for:)) ?? primaryReplyText
+                    let partnerHistorySource = self.messages.filter { $0.id != partnerMsgID && $0.id != assistantID }
+                    let cleanHistory = Self.buildWorkingMessages(
+                        from: partnerHistorySource,
+                        maxHistoryCharacters: 24_000,
+                        personaName: { [personas = self.personas] id in
+                            guard let id else { return "" }
+                            return personas.first(where: { $0.id == id })?.name ?? ""
+                        }
+                    )
+                    let partnerMessages = Self.buildTeaPartyPartnerMessages(
+                        workingMessages: cleanHistory,
+                        primaryPersonaName: effectivePersona.name,
+                        primaryReplyText: primaryHistorySummary,
+                        partnerName: partner.name
+                    )
+                    let partnerReq = AICompletionRequest(
+                        profile: profile,
+                        apiKey: key,
+                        systemPrompt: teaPrompt,
+                        messages: partnerMessages,
+                        thinkingEnabled: false,
+                        tools: [],
+                        webSearchEnabled: false
+                    )
+                    for try await event in self.client.streamCompletion(partnerReq) {
+                        guard gen == self.streamingGeneration,
+                              self.activeConversationID == conversationID else { return }
+                        guard self.messages.contains(where: { $0.id == partnerMsgID }) else { return }
+                        if case .textDelta(let delta) = event, !delta.isEmpty {
+                            self.enqueueStreamDelta(
+                                messageID: partnerMsgID,
+                                conversationID: conversationID,
+                                generation: gen,
+                                textDelta: delta
+                            )
+                        }
+                    }
+                    self.flushPendingStreamBuffers(expectedGeneration: gen, expectedConversationID: conversationID)
+                    // Re-check generation BEFORE persisting to avoid a stale write race.
+                    guard gen == self.streamingGeneration else { return }
+                    if let pidx = self.messages.firstIndex(where: { $0.id == partnerMsgID }) {
+                        let trimmedPartner = self.messages[pidx].content.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmedPartner.isEmpty {
+                            self.messages.remove(at: pidx)
+                        } else {
+                            self.messages[pidx].state = .completed
+                            self.persistMessage(self.messages[pidx], scope: scope)
+                        }
+                    }
+                }
+
+                guard gen == self.streamingGeneration else { return }
+                self.clearPendingStreamState()
+                self.isStreaming = false
+                self.activeToolStatus = nil
+                self.streamingTask = nil
+                self.streamingScope = nil
+                self.streamingConversationID = nil
+            } catch let error as AIError where error == .cancelled {
+                self.flushPendingStreamBuffers(expectedGeneration: gen, expectedConversationID: conversationID)
+                guard gen == self.streamingGeneration else { return }
+                self.clearPendingStreamState()
+                self.isStreaming = false
+                self.activeToolStatus = nil
+                self.streamingTask = nil
+                self.streamingScope = nil
+                self.streamingConversationID = nil
+                if let idx = self.messages.firstIndex(where: { $0.id == currentTargetMsgID }) {
+                    let trimmedText = self.messages[idx].content.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedText.isEmpty || !self.messages[idx].richCards.isEmpty {
+                        if !trimmedText.isEmpty,
+                           self.messages[idx].richCards.isEmpty,
+                           currentTargetMsgID == assistantID,
+                           !collectedCards.isEmpty {
+                            self.messages[idx].richCards = Self.selectRelevantCards(
+                                collectedCards,
+                                replyText: self.messages[idx].content,
+                                limit: 8
+                            )
+                        }
+                        self.messages[idx].state = .cancelled
+                        self.persistMessage(self.messages[idx], scope: scope)
+                    } else {
+                        let emptyBubble = self.messages.remove(at: idx)
+                        self.userDBProvider().deleteAIMessage(id: emptyBubble.id, scope: scope)
+                    }
+                }
+            } catch {
+                self.flushPendingStreamBuffers(expectedGeneration: gen, expectedConversationID: conversationID)
+                guard gen == self.streamingGeneration else { return }
+                self.clearPendingStreamState()
+                self.isStreaming = false
+                self.activeToolStatus = nil
+                self.streamingTask = nil
+                self.streamingScope = nil
+                self.streamingConversationID = nil
+                let message = error.localizedDescription
+                self.lastChatError = message
+                if let idx = self.messages.firstIndex(where: { $0.id == currentTargetMsgID }) {
+                    if currentTargetMsgID == assistantID,
+                       self.messages[idx].richCards.isEmpty,
+                       !collectedCards.isEmpty {
+                        self.messages[idx].richCards = Self.selectRelevantCards(
+                            collectedCards,
+                            replyText: self.messages[idx].content,
+                            limit: 8
+                        )
+                    }
+                    self.messages[idx].state = .failed(message)
+                    self.persistMessage(self.messages[idx], scope: scope)
+                }
+            }
+        }
+    }
+
+    /// Builds the provider history with recent images retained, duplicate-role turns merged
+    /// without dropping images, and an overall character budget so long chats never blow
+    /// small context windows.
+    public static func buildWorkingMessages(
+        from messages: [AIMessageRecord],
+        maxHistoryCharacters: Int,
+        personaName: (String?) -> String = { _ in "" }
+    ) -> [AIChatInputMessage] {
+        let eligibleHistory = messages.filter { msg in
+            guard msg.role == .user || msg.role == .assistant else { return false }
+            if msg.role == .assistant {
+                if case .failed = msg.state { return false }
+                if msg.state == .streaming { return false }
+            }
+            return !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || msg.imageAttachment != nil
+                || (msg.role == .assistant && !msg.richCards.isEmpty)
+        }
+        let recentWindowStart = max(0, eligibleHistory.count - 6)
+        var retainedImageIDs = Set<String>()
+        for msg in eligibleHistory[recentWindowStart...].reversed() where msg.role == .user && msg.imageAttachment != nil {
+            retainedImageIDs.insert(msg.id)
+            if retainedImageIDs.count >= 2 { break }
+        }
+        // Trim oldest history once total characters exceed budget (always keep latest 2 turns).
+        var startIdx = 0
+        let perMessage = eligibleHistory.map { msg -> String in
+            if msg.role == .assistant {
+                return assistantHistoryTextWithCards(for: msg)
+            }
+            if let img = msg.imageAttachment {
+                let cap = img.caption?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let keepImage = retainedImageIDs.contains(msg.id)
+                if keepImage {
+                    return (!cap.isEmpty && !msg.content.contains(cap)) ? "\(msg.content)\n[画面来源：\(cap)]" : msg.content
+                }
+                let note = cap.isEmpty ? "[此前发送过一张图片]" : "[此前发送过画面截屏：\(cap)]"
+                return "\(msg.displayContent ?? msg.content)\n\(note)"
+            }
+            return msg.content
+        }
+        var totalChars = perMessage.reduce(0) { $0 + $1.count }
+        while startIdx < max(0, eligibleHistory.count - 2), totalChars > maxHistoryCharacters {
+            totalChars -= perMessage[startIdx].count
+            startIdx += 1
+        }
+        // Anthropic Messages / Gemini strictly require the history to start on a `user` turn.
+        while startIdx < eligibleHistory.count - 1 && eligibleHistory[startIdx].role != .user {
+            startIdx += 1
+        }
+        var workingMessages: [AIChatInputMessage] = []
+        var workingPersonaIDs: [String?] = []
+        var workingAssistantLabeled: [Bool] = []
+        for offset in startIdx..<eligibleHistory.count {
+            let msg = eligibleHistory[offset]
+            let effectiveText = perMessage[offset]
+            let keepImage = msg.role == .user && retainedImageIDs.contains(msg.id)
+            let attachment = keepImage ? msg.imageAttachment : nil
+            if let prev = workingMessages.last, prev.role == msg.role {
+                var mergedText: String
+                if msg.role == .assistant {
+                    // Consecutive assistant bubbles (Tea Party) must stay attributed to their
+                    // speaker, without re-prefixing an already-labeled merged slot on 3+ bubbles.
+                    let alreadyLabeled = workingAssistantLabeled.last ?? false
+                    let prevName = alreadyLabeled ? "" : personaName(workingPersonaIDs.last ?? nil)
+                    let curName = personaName(msg.personaID)
+                    let prevBlock = prevName.isEmpty ? prev.text : "【\(prevName)】\(prev.text)"
+                    let curBlock = curName.isEmpty ? effectiveText : "【\(curName)】\(effectiveText)"
+                    mergedText = [prevBlock, curBlock].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                    workingAssistantLabeled[workingAssistantLabeled.count - 1] = true
+                } else {
+                    mergedText = [prev.text, effectiveText].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                }
+                var extras = prev.extraImageAttachments
+                if let attachment {
+                    if prev.imageAttachment == nil {
+                        // Attach as primary below.
+                    } else if prev.imageAttachment != attachment {
+                        extras.append(attachment)
+                    }
+                }
+                let primaryImage = prev.imageAttachment ?? attachment
+                workingMessages[workingMessages.count - 1] = AIChatInputMessage(
+                    role: prev.role,
+                    text: mergedText,
+                    imageAttachment: primaryImage,
+                    extraImageAttachments: extras
+                )
+            } else {
+                workingMessages.append(
+                    AIChatInputMessage(
+                        role: msg.role,
+                        text: effectiveText,
+                        imageAttachment: attachment
+                    )
+                )
+                workingPersonaIDs.append(msg.personaID)
+                workingAssistantLabeled.append(false)
+            }
+        }
+        return workingMessages
+    }
+
+    /// Builds the Tea Party partner's request: full cleaned conversation history
+    /// (including cards and screenshots), with the partner's own prior replies clearly
+    /// labeled and the primary persona's latest reply appended.
+    private static func buildTeaPartyPartnerMessages(
+        workingMessages: [AIChatInputMessage],
+        primaryPersonaName: String,
+        primaryReplyText: String,
+        partnerName: String
+    ) -> [AIChatInputMessage] {
+        var result = workingMessages
+        if let last = result.last {
+            if last.role == .user {
+                let existing = last.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let merged = "\(existing)\n\n（「\(primaryPersonaName)」刚刚回复：\(String(primaryReplyText.prefix(600)))）\n\n现在请你以「\(partnerName)」的身份接话或补充不同视角（2-4 句）。"
+                result[result.count - 1] = AIChatInputMessage(
+                    role: last.role,
+                    text: merged,
+                    imageAttachment: last.imageAttachment,
+                    extraImageAttachments: last.extraImageAttachments
+                )
+            } else {
+                result.append(AIChatInputMessage(role: .user, text: "（「\(primaryPersonaName)」刚刚回复：\(String(primaryReplyText.prefix(600)))）\n\n现在请你以「\(partnerName)」的身份接话或补充不同视角（2-4 句）。"))
+            }
+        } else {
+            result.append(AIChatInputMessage(role: .user, text: "（「\(primaryPersonaName)」刚刚回复：\(String(primaryReplyText.prefix(600)))）\n\n现在请你以「\(partnerName)」的身份接话或补充不同视角（2-4 句）。"))
+        }
+        return result
+    }
+
+    private func executeSingleTool(
+        _ call: AIToolCall,
+        allowLibrary: Bool,
+        allowProgress: Bool,
+        scope: String
+    ) async -> AIToolExecutionOutput {
+        guard !Task.isCancelled, let toolExecutor else {
+            return AIToolExecutionOutput(toolCallID: call.id, toolName: call.name, content: "{}")
+        }
+        return await toolExecutor.execute(
+            call,
+            allowLibrary: allowLibrary,
+            allowProgress: allowProgress,
+            scope: scope
+        )
+    }
+
+    private func executeToolCallsConcurrently(
+        _ calls: [AIToolCall],
+        allowLibrary: Bool,
+        allowProgress: Bool,
+        scope: String
+    ) async -> [AIToolExecutionOutput] {
+        await withTaskGroup(of: (Int, AIToolExecutionOutput).self) { group in
+            for (index, call) in calls.enumerated() {
+                group.addTask {
+                    let output = await self.executeSingleTool(
+                        call,
+                        allowLibrary: allowLibrary,
+                        allowProgress: allowProgress,
+                        scope: scope
+                    )
+                    return (index, output)
+                }
+            }
+            var ordered = Array<AIToolExecutionOutput?>(repeating: nil, count: calls.count)
+            for await (index, output) in group {
+                ordered[index] = output
+            }
+            return ordered.compactMap { $0 }
+        }
+    }
+
+    private func hydratePendingMessageLoadIfNeeded(conversationID: String, scope: String) {
+        guard messageLoadTask != nil else { return }
+        messageLoadTask?.cancel()
+        messageLoadTask = nil
+        let payloads = userDBProvider().loadAIMessagePayloads(conversationID: conversationID, scope: scope)
+        messages = Self.decodeMessages(from: payloads)
+    }
+
+    private func loadMessagesForConversation(conversationID: String, scope: String) {
+        messageLoadTask?.cancel()
+        messageLoadTask = nil
+        let payloads = userDBProvider().loadAIMessagePayloads(conversationID: conversationID, scope: scope)
+        let totalBytes = payloads.reduce(0) { $0 + $1.count }
+        if totalBytes <= 200_000 {
+            // Small conversations load synchronously so callers/tests observe messages at once.
+            messages = Self.decodeMessages(from: payloads)
+            return
+        }
+        // Large histories (many base64 screenshots) decode off the main thread to keep UI smooth.
+        messages = []
+        messageLoadTask = Task { [weak self] in
+            let loaded = await Task.detached(priority: .userInitiated) {
+                Self.decodeMessages(from: payloads)
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            self.messageLoadTask = nil
+            guard self.activeConversationID == conversationID,
+                  self.currentScope() == scope,
+                  !self.isStreaming else { return }
+            self.messages = loaded
+        }
+    }
+
+    // MARK: - Private Helpers
+
+    /// Formats a compact, structured summary of cards rendered on a prior assistant turn
+    /// so follow-up references like "第二部" / "刚才那个" resolve accurately without UI bloat.
+    public static func assistantHistoryTextWithCards(for message: AIMessageRecord) -> String {
+        let base = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !message.richCards.isEmpty else { return message.content }
+        let items: [String] = message.richCards.prefix(8).enumerated().map { idx, card in
+            let n = idx + 1
+            switch card {
+            case .subject(let s):
+                var meta: [String] = ["id=\(s.id)"]
+                if let y = s.year { meta.append("\(y)") }
+                if let r = s.rating { meta.append(String(format: "评分%.1f", r)) }
+                return "\(n). 番剧《\(s.title)》(\(meta.joined(separator: ", ")))"
+            case .studio(let st):
+                var meta: [String] = []
+                if let cid = st.curatedStudioID, !cid.isEmpty { meta.append("curatedID=\(cid)") }
+                if let pid = st.bangumiPersonID, pid > 0 { meta.append("personID=\(pid)") }
+                return "\(n). 厂牌「\(st.name)」(\(meta.joined(separator: ", ")))"
+            case .credit(let c):
+                return "\(n). \(c.isCharacter ? "角色" : "人物")「\(c.name)」(bangumi_id=\(c.bangumiID))"
+            case .sourceCandidate(let sc):
+                return "\(n). 片源订阅「\(sc.suggestedName)」(\(sc.usableRuleCount)个可用规则)"
+            case .sourceDoctor(let sd):
+                return "\(n). 片源诊断《\(sd.subjectTitle)》(\(sd.headline))"
+            case .seriesRoadmap(let sr):
+                let titles = sr.steps.prefix(5).map(\.title).joined(separator: " → ")
+                return "\(n). 系列路线图《\(sr.seriesTitle)》(\(titles))"
+            case .castOverlap(let co):
+                return "\(n). 声优羁绊《\(co.subjectTitle)》(\(co.items.count)人重合)"
+            case .reviewDraft(let rd):
+                return "\(n). 短评草稿《\(rd.subjectTitle)》"
+            case .watchReport(let wr):
+                return "\(n). 宅力报告「\(wr.periodTitle)」(已看\(wr.completedCount)/在追\(wr.watchingCount))"
+            }
+        }
+        let anchor = "[已展示卡片: \(items.joined(separator: "; "))]"
+        return base.isEmpty ? anchor : "\(base)\n\(anchor)"
+    }
+
+    /// Deduplicates cards while preserving the exact tool-call order so numbered
+    /// references in the assistant reply ("第一部 / 第二部") stay aligned with the
+    /// visible card list. Overflow cards beyond `limit` are dropped from the tail.
+    private static func selectRelevantCards(
+        _ entries: [(round: Int, card: AIRichCard)],
+        replyText: String,
+        limit: Int
+    ) -> [AIRichCard] {
+        _ = replyText
+        var seen = Set<String>()
+        let unique = entries.map(\.card).filter { seen.insert($0.id).inserted }
+        return Array(unique.prefix(max(0, limit)))
+    }
+
+    private static func friendlyToolStatus(for toolName: String) -> String {
+        switch toolName {
+        case "search_anime_entities": return "正在搜索站内番剧、厂牌与角色…"
+        case "get_subject_detail": return "正在读取作品档案、演职员与口碑…"
+        case "get_studio_works": return "正在查阅动画厂牌代表作…"
+        case "browse_anime_catalog": return "正在按题材、年份与评分筛选站内片库…"
+        case "web_search": return "正在联网检索最新情报…"
+        case "get_broadcast_schedule": return "正在查询放送排期表…"
+        case "get_user_library": return "正在查看你的追番清单与评分…"
+        case "get_character_or_person": return "正在查阅 Bangumi 人物档案…"
+        case "discover_source_subscriptions": return "正在联网搜寻并实测校验片源订阅…"
+        case "verify_source_subscription_urls": return "正在本地实测校验候选订阅链接…"
+        case "diagnose_subject_sources": return "正在诊断片源健康与搜索匹配状态…"
+        case "get_series_roadmap": return "正在梳理系列入坑路线图与观看状态…"
+        case "get_cast_overlap": return "正在交叉比对声优与制作班底羁绊…"
+        case "get_taste_recommendations": return "正在按你的口味画像精选高分未看番…"
+        case "save_user_memory": return "正在记下这条专属羁绊记忆…"
+        case "draft_bangumi_review": return "正在生成可一键回填的 Bangumi 短评…"
+        case "get_watch_report": return "正在汇总你的看番统计与宅力报告…"
+        default: return "正在查询站内数据…"
+        }
+    }
+
+    func currentScope() -> String {
+        let raw = scopeProvider().trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? "device" : raw
+    }
+
+    private func hydrateProfiles() {
+        if let data = defaults.data(forKey: StorageKeys.profiles),
+           let decoded = try? JSONDecoder().decode([AIProviderProfile].self, from: data),
+           !decoded.isEmpty {
+            profiles = decoded
+        } else {
+            profiles = [AIProviderProfile(providerKind: .deepseek)]
+        }
+
+        if let savedID = defaults.string(forKey: StorageKeys.activeProfileID),
+           profiles.contains(where: { $0.id == savedID }) {
+            activeProfileID = savedID
+        } else {
+            activeProfileID = profiles[0].id
+        }
+    }
+
+    private func hydratePrivacyPreferences() {
+        if defaults.object(forKey: StorageKeys.allowLibraryContext) != nil {
+            allowLibraryContext = defaults.bool(forKey: StorageKeys.allowLibraryContext)
+        } else {
+            allowLibraryContext = true
+        }
+        if defaults.object(forKey: StorageKeys.allowProgressContext) != nil {
+            allowProgressContext = defaults.bool(forKey: StorageKeys.allowProgressContext)
+        } else {
+            allowProgressContext = true
+        }
+        if let data = defaults.data(forKey: StorageKeys.webSearchSettings),
+           let decoded = try? JSONDecoder().decode(AIWebSearchSettings.self, from: data) {
+            webSearchSettings = decoded
+        } else {
+            webSearchSettings = AIWebSearchSettings()
+        }
+        autoTranslateForeignMetadata = defaults.bool(forKey: StorageKeys.autoTranslateForeignMetadata)
+        if defaults.object(forKey: StorageKeys.confirmBeforeSendingScreenshot) != nil {
+            confirmBeforeSendingScreenshot = defaults.bool(forKey: StorageKeys.confirmBeforeSendingScreenshot)
+        } else {
+            confirmBeforeSendingScreenshot = true
+        }
+        watchAlongBubblesEnabled = defaults.bool(forKey: StorageKeys.watchAlongBubblesEnabled)
+    }
+
+    private func persistProfiles() {
+        if let data = try? JSONEncoder().encode(profiles) {
+            defaults.set(data, forKey: StorageKeys.profiles)
+        }
+        defaults.set(activeProfileID, forKey: StorageKeys.activeProfileID)
+    }
+
+    private func persistPersona(_ persona: AIPersona, scope: String) {
+        if let data = try? JSONEncoder().encode(persona) {
+            userDBProvider().upsertAIPersonaPayload(data, id: persona.id, scope: scope, updatedAt: persona.updatedAt)
+        }
+    }
+
+    private nonisolated static func decodeMessages(from payloads: [Data]) -> [AIMessageRecord] {
+        let decoder = JSONDecoder()
+        return payloads
+            .compactMap { try? decoder.decode(AIMessageRecord.self, from: $0) }
+            .map { msg in
+                var copy = msg
+                if copy.state == .streaming {
+                    copy.state = .cancelled
+                }
+                return copy
+            }
+    }
+
+    private func loadMessagesFromDB(conversationID: String, scope: String) -> [AIMessageRecord] {
+        Self.decodeMessages(from: userDBProvider().loadAIMessagePayloads(conversationID: conversationID, scope: scope))
+    }
+
+    private func persistConversation(_ record: AIConversationRecord, scope: String) {
+        if let data = try? JSONEncoder().encode(record) {
+            userDBProvider().upsertAIConversationPayload(data, id: record.id, scope: scope, updatedAt: record.updatedAt)
+        }
+    }
+
+    private func persistMessage(_ record: AIMessageRecord, scope: String) {
+        if let data = try? JSONEncoder().encode(record) {
+            userDBProvider().upsertAIMessagePayload(
+                data,
+                id: record.id,
+                conversationID: record.conversationID,
+                scope: scope,
+                createdAt: record.createdAt
+            )
+        }
+    }
+
+    private func touchConversation(id: String, scope: String, titleIfDefault: String?, personaID: String?) {
+        guard let idx = conversations.firstIndex(where: { $0.id == id }) else { return }
+        conversations[idx].updatedAt = .now
+        if let personaID {
+            conversations[idx].personaID = personaID
+        }
+        if let titleIfDefault, conversations[idx].title == "新对话" {
+            conversations[idx].title = Self.deriveConversationTitle(from: titleIfDefault)
+        }
+        let updated = conversations.remove(at: idx)
+        conversations.insert(updated, at: 0)
+        persistConversation(updated, scope: scope)
+    }
+
+    private static func deriveConversationTitle(from prompt: String) -> String {
+        let singleLine = prompt
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !singleLine.isEmpty else { return "新对话" }
+        return String(singleLine.prefix(24))
+    }
+}

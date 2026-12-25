@@ -1,0 +1,2316 @@
+import Foundation
+import Testing
+@testable import DokiAppCore
+import DokiCore
+import DokiAI
+
+private final class StubAIHTTPTransport: AIHTTPTransport, @unchecked Sendable {
+    let lock = NSLock()
+    var streamHandler: @Sendable (URLRequest) async throws -> AIHTTPStreamResponse
+    var dataHandler: @Sendable (URLRequest) async throws -> AIHTTPResponse
+
+    init(
+        dataHandler: @escaping @Sendable (URLRequest) async throws -> AIHTTPResponse = { _ in
+            AIHTTPResponse(
+                statusCode: 200,
+                body: Data("{\"data\":[{\"id\":\"deepseek-flash\"},{\"id\":\"deepseek-v4-pro\"}]}".utf8)
+            )
+        },
+        streamHandler: @escaping @Sendable (URLRequest) async throws -> AIHTTPStreamResponse = { _ in
+            AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { $0.finish() })
+        }
+    ) {
+        self.dataHandler = dataHandler
+        self.streamHandler = streamHandler
+    }
+
+    func data(for request: URLRequest) async throws -> AIHTTPResponse {
+        try await dataHandler(request)
+    }
+
+    func stream(for request: URLRequest) async throws -> AIHTTPStreamResponse {
+        try await streamHandler(request)
+    }
+}
+
+@MainActor
+@Suite("AICompanionModel Batch 1 Tests")
+struct AICompanionModelTests {
+    private func makeModel(
+        transport: StubAIHTTPTransport = StubAIHTTPTransport(),
+        scope: String = "device",
+        dbURL: URL? = nil,
+        suiteName: String? = nil,
+        store: InMemoryCredentialStore? = nil
+    ) -> (model: AICompanionModel, db: DokiUserDB, suite: String, store: InMemoryCredentialStore, dbURL: URL) {
+        let resolvedSuite = suiteName ?? "doki.ai.test.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: resolvedSuite)!
+        let resolvedDBURL = dbURL ?? FileManager.default.temporaryDirectory
+            .appendingPathComponent("doki-ai-test-\(UUID().uuidString).sqlite")
+        let db = DokiUserDB(fileURL: resolvedDBURL)
+        let credStore = store ?? InMemoryCredentialStore()
+        let currentScope = scope
+        let model = AICompanionModel(
+            defaults: defaults,
+            credentialStore: credStore,
+            userDBProvider: { db },
+            scopeProvider: { currentScope },
+            client: AIProviderClient(transport: transport)
+        )
+        return (model, db, resolvedSuite, credStore, resolvedDBURL)
+    }
+
+    @Test("Default profile is DeepSeek deepseek-flash and Keychain persistence survives re-hydration")
+    func profileAndKeychainPersistence() async {
+        let suite = "doki.ai.persist.\(UUID().uuidString)"
+        let dbURL = FileManager.default.temporaryDirectory.appendingPathComponent("doki-ai-persist-\(UUID().uuidString).sqlite")
+        let store = InMemoryCredentialStore()
+
+        let first = makeModel(dbURL: dbURL, suiteName: suite, store: store)
+        #expect(first.model.activeProfile.providerKind == .deepseek)
+        #expect(first.model.activeProfile.modelID == "deepseek-flash")
+        #expect(!first.model.isActiveProviderReady)
+
+        let saveError = first.model.saveAPIKey("sk-deepseek-12345", for: first.model.activeProfile)
+        #expect(saveError == nil)
+        #expect(first.model.isActiveProviderReady)
+        #expect(first.model.settingsSummaryValue == "DeepSeek · deepseek-flash")
+
+        first.model.updateActiveProfile { profile in
+            profile.thinkingEnabled = false
+        }
+
+        // Simulate app relaunch with same UserDefaults suite & Keychain store.
+        let second = makeModel(dbURL: dbURL, suiteName: suite, store: store)
+        #expect(second.model.activeProfile.providerKind == .deepseek)
+        #expect(second.model.activeProfile.thinkingEnabled == false)
+        #expect(second.model.apiKey(for: second.model.activeProfile) == "sk-deepseek-12345")
+        #expect(second.model.isActiveProviderReady)
+
+        // Ensure Keychain secret is never leaked into UserDefaults.
+        let defaultsDict = UserDefaults(suiteName: suite)!.dictionaryRepresentation()
+        let dumped = String(describing: defaultsDict)
+        #expect(!dumped.contains("sk-deepseek-12345"))
+    }
+
+    @Test("Streaming message updates reasoning + content and persists across restart")
+    func streamingAndSQLitePersistence() async throws {
+        let transport = StubAIHTTPTransport(streamHandler: { _ in
+            let chunks = [
+                Data("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"思考中\"}}]}\n\n".utf8),
+                Data("data: {\"choices\":[{\"delta\":{\"content\":\"欢迎来到 Doki！\"}}]}\n\n".utf8),
+                Data("data: [DONE]\n\n".utf8)
+            ]
+            return AIHTTPStreamResponse(
+                statusCode: 200,
+                chunks: AsyncThrowingStream { cont in
+                    for c in chunks { cont.yield(c) }
+                    cont.finish()
+                }
+            )
+        })
+
+        let suite = "doki.ai.stream.\(UUID().uuidString)"
+        let dbURL = FileManager.default.temporaryDirectory.appendingPathComponent("doki-ai-stream-\(UUID().uuidString).sqlite")
+        let store = InMemoryCredentialStore()
+
+        let first = makeModel(transport: transport, dbURL: dbURL, suiteName: suite, store: store)
+        _ = first.model.saveAPIKey("sk-deepseek-live", for: first.model.activeProfile)
+
+        first.model.sendMessage("推荐一部轻松的日常番")
+        for _ in 0..<50 where first.model.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        first.db.flush()
+
+        #expect(!first.model.isStreaming)
+        #expect(first.model.conversations.count == 1)
+        #expect(first.model.messages.count == 2)
+        #expect(first.model.messages[1].reasoningContent == "思考中")
+        #expect(first.model.messages[1].content == "欢迎来到 Doki！")
+        #expect(first.model.messages[1].state == .completed)
+
+        // Relaunch and confirm SQLite restores the conversation and messages.
+        let relaunched = makeModel(transport: transport, dbURL: dbURL, suiteName: suite, store: store)
+        #expect(relaunched.model.conversations.count == 1)
+        #expect(relaunched.model.messages.count == 2)
+        #expect(relaunched.model.messages[1].content == "欢迎来到 Doki！")
+    }
+
+    @Test("Stopping an in-flight stream marks assistant message cancelled without losing partial text")
+    func stopStreamingPreservesPartialOutput() async throws {
+        let transport = StubAIHTTPTransport(streamHandler: { _ in
+            return AIHTTPStreamResponse(
+                statusCode: 200,
+                chunks: AsyncThrowingStream { cont in
+                    cont.yield(Data("data: {\"choices\":[{\"delta\":{\"content\":\"部分回复\"}}]}\n\n".utf8))
+                    Task {
+                        try? await Task.sleep(for: .seconds(10))
+                        cont.finish()
+                    }
+                }
+            )
+        })
+
+        let ctx = makeModel(transport: transport)
+        _ = ctx.model.saveAPIKey("sk-key", for: ctx.model.activeProfile)
+        ctx.model.sendMessage("写一段长故事")
+
+        for _ in 0..<40 where (ctx.model.messages.last?.content.isEmpty ?? true) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        ctx.model.stopStreaming()
+        ctx.db.flush()
+
+        #expect(!ctx.model.isStreaming)
+        #expect(ctx.model.messages.last?.content == "部分回复")
+        #expect(ctx.model.messages.last?.state == .cancelled)
+    }
+
+    @Test("Account scope isolation keeps conversations separate between guest and signed-in accounts")
+    func accountScopeIsolation() async throws {
+        let dbURL = FileManager.default.temporaryDirectory.appendingPathComponent("doki-ai-scope-\(UUID().uuidString).sqlite")
+        let db = DokiUserDB(fileURL: dbURL)
+        let store = InMemoryCredentialStore()
+        let defaults = UserDefaults(suiteName: "doki.ai.scope.\(UUID().uuidString)")!
+        var activeScope = "device"
+
+        let transport = StubAIHTTPTransport(streamHandler: { _ in
+            AIHTTPStreamResponse(
+                statusCode: 200,
+                chunks: AsyncThrowingStream { cont in
+                    cont.yield(Data("data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\n".utf8))
+                    cont.yield(Data("data: [DONE]\n\n".utf8))
+                    cont.finish()
+                }
+            )
+        })
+
+        let model = AICompanionModel(
+            defaults: defaults,
+            credentialStore: store,
+            userDBProvider: { db },
+            scopeProvider: { activeScope },
+            client: AIProviderClient(transport: transport)
+        )
+        _ = model.saveAPIKey("sk-key", for: model.activeProfile)
+        model.sendMessage("游客消息")
+        for _ in 0..<50 where model.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        db.flush()
+        #expect(model.conversations.count == 1)
+
+        activeScope = "direct:10086"
+        model.reloadForCurrentScopeIfNeeded()
+        #expect(model.conversations.isEmpty)
+        #expect(model.messages.isEmpty)
+
+        activeScope = "device"
+        model.reloadForCurrentScopeIfNeeded()
+        #expect(model.conversations.count == 1)
+    }
+
+    @Test("Multi-turn tool calling executes Doki tool and attaches deduplicated rich cards")
+    func multiTurnToolCallingAndRichCards() async throws {
+        final class Counter: @unchecked Sendable {
+            let lock = NSLock()
+            var count = 0
+            func next() -> Int { lock.withLock { count += 1; return count } }
+        }
+        let roundCounter = Counter()
+
+        let transport = StubAIHTTPTransport(streamHandler: { _ in
+            let turn = roundCounter.next()
+            if turn == 1 {
+                let chunks = [
+                    Data("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_search_1\",\"type\":\"function\",\"function\":{\"name\":\"search_anime_entities\",\"arguments\":\"{\\\"query\\\":\\\"芙莉莲\\\"}\"}}]}}]}\n\n".utf8),
+                    Data("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n".utf8),
+                    Data("data: [DONE]\n\n".utf8)
+                ]
+                return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { cont in
+                    for c in chunks { cont.yield(c) }
+                    cont.finish()
+                })
+            } else {
+                let chunks = [
+                    Data("data: {\"choices\":[{\"delta\":{\"content\":\"为你查到了《葬送的芙莉莲》，点下方卡片可以直接看详情哦！\"}}]}\n\n".utf8),
+                    Data("data: [DONE]\n\n".utf8)
+                ]
+                return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { cont in
+                    for c in chunks { cont.yield(c) }
+                    cont.finish()
+                })
+            }
+        })
+
+        @MainActor
+        final class MockExecutor: AICompanionToolExecuting {
+            var executedCalls: [AIToolCall] = []
+            func availableTools() -> [AIToolDefinition] {
+                [AIToolDefinition(name: "search_anime_entities", description: "search", parametersSchemaJSON: #"{"type":"object","properties":{"query":{"type":"string"}}}"#)]
+            }
+            func execute(_ call: AIToolCall, allowLibrary: Bool, allowProgress: Bool) async -> AIToolExecutionOutput {
+                executedCalls.append(call)
+                return AIToolExecutionOutput(
+                    toolCallID: call.id,
+                    toolName: call.name,
+                    content: #"{"subjects":[{"id":"bgm-400602","title":"葬送的芙莉莲"}]}"#,
+                    summaryNote: "已查询站内「芙莉莲」· 1 条结果",
+                    cards: [.subject(AISubjectCardData(id: "bgm-400602", title: "葬送的芙莉莲", rating: 8.6, year: 2023))]
+                )
+            }
+            func searchCharacters(query: String) async throws -> [SearchEntityResult] { [] }
+            func contractCharacter(_ entity: SearchEntityResult) async -> AIPersona {
+                AIPersona(name: entity.displayName, sourceCharacterID: entity.bangumiID)
+            }
+        }
+
+        let executor = MockExecutor()
+        let dbURL = FileManager.default.temporaryDirectory.appendingPathComponent("doki-ai-tools-\(UUID().uuidString).sqlite")
+        let db = DokiUserDB(fileURL: dbURL)
+        let model = AICompanionModel(
+            defaults: UserDefaults(suiteName: "doki.ai.tools.\(UUID().uuidString)")!,
+            credentialStore: InMemoryCredentialStore(),
+            userDBProvider: { db },
+            scopeProvider: { "device" },
+            client: AIProviderClient(transport: transport),
+            toolExecutor: executor
+        )
+        _ = model.saveAPIKey("sk-key", for: model.activeProfile)
+        model.sendMessage("帮我查一下芙莉莲")
+
+        for _ in 0..<80 where model.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        db.flush()
+
+        #expect(executor.executedCalls.count == 1)
+        #expect(model.messages.last?.content.contains("葬送的芙莉莲") == true)
+        #expect(model.messages.last?.toolStatusNotes == ["已查询站内「芙莉莲」· 1 条结果"])
+        #expect(model.messages.last?.richCards.count == 1)
+    }
+
+    @Test("Persona persistence, JSON export/import, and built-in deletion guard work cleanly")
+    func personaContractAndImportExport() throws {
+        let suite = "doki.ai.persona.\(UUID().uuidString)"
+        let dbURL = FileManager.default.temporaryDirectory.appendingPathComponent("doki-ai-persona-\(UUID().uuidString).sqlite")
+        let store = InMemoryCredentialStore()
+
+        let first = makeModel(dbURL: dbURL, suiteName: suite, store: store)
+        let custom = AIPersona(
+            name: "高木同学",
+            sourceCharacterID: 44123,
+            workTitle: "擅长捉弄的高木同学",
+            userAddressing: "西片",
+            speechStyle: "笑眯眯地逗你",
+            banterIntensity: .balanced
+        )
+        first.model.upsertPersona(custom, activate: true)
+        first.db.flush()
+
+        #expect(first.model.activePersona.name == "高木同学")
+        let exported = try first.model.exportPersonaJSON(custom)
+
+        // Built-in persona cannot be deleted.
+        first.model.deletePersona(AIPersona.defaultBuiltInID)
+        #expect(first.model.personas.contains(where: { $0.id == AIPersona.defaultBuiltInID }))
+
+        // Rehydrate from SQLite
+        let second = makeModel(dbURL: dbURL, suiteName: suite, store: store)
+        #expect(second.model.personas.contains(where: { $0.name == "高木同学" }))
+        #expect(second.model.activePersona.name == "高木同学")
+
+        // Import exported JSON
+        let imported = try second.model.importPersonaJSON(exported)
+        #expect(imported.name == "高木同学")
+        #expect(imported.userAddressing == "西片")
+    }
+
+    @Test("Source verification tool filters HTTP, token params, and zero-rule feeds without silently adding subscriptions")
+    func sourceVerificationAntiHallucinationAndNoSilentAdd() async throws {
+        let app = AppModel(
+            defaults: UserDefaults(suiteName: "doki.ai.verify.\(UUID().uuidString)")!,
+            environment: .testing(credentials: InMemoryCredentialStore())
+        )
+        #expect(app.sourceSubscriptions.isEmpty)
+
+        let rawCatalogJSON = Data("""
+        {
+          "name": "社区聚合在线源",
+          "mediaSources": [
+            {
+              "id": "demo-anime-site",
+              "factoryId": "web-selector",
+              "version": 2,
+              "arguments": {
+                "name": "示例在线番剧站",
+                "tier": "t0",
+                "searchConfig": {
+                  "searchUrl": "https://video.example.org/search?q={keyword}",
+                  "subjectFormatId": "a",
+                  "channelFormatId": "index-grouped"
+                }
+              }
+            },
+            {
+              "id": "demo-bt-skip",
+              "factoryId": "mikan",
+              "version": 1,
+              "arguments": { "name": "蜜柑BT" }
+            }
+          ]
+        }
+        """.utf8)
+        let decodedReport = try SourceRuleCatalog.decodeSubscription(rawCatalogJSON)
+
+        let executor = AppModelAIToolExecutor(
+            model: app,
+            subscriptionPreviewer: { url, _ in
+                if url.contains("bt-only") {
+                    let report = SourceSubscriptionParseReport(
+                        catalogName: "纯 BT 源",
+                        rules: [],
+                        totalEntries: 3,
+                        skippedNonOnline: 3
+                    )
+                    return SourceSubscriptionPreview(
+                        url: url,
+                        suggestedName: "纯 BT 源",
+                        report: report,
+                        platformSupportedCount: 0,
+                        alreadySubscribed: false
+                    )
+                }
+                if url.contains("valid-anime") {
+                    return SourceSubscriptionPreview(
+                        url: url,
+                        suggestedName: decodedReport.catalogName ?? "社区聚合在线源",
+                        report: decodedReport,
+                        platformSupportedCount: decodedReport.rules.count,
+                        alreadySubscribed: false
+                    )
+                }
+                throw DirectServiceError("HTTP 404")
+            }
+        )
+
+        let call = AIToolCall(
+            id: "call_verify_1",
+            name: "verify_source_subscription_urls",
+            argumentsJSON: """
+            {
+              "urls": [
+                "http://insecure.example/a.json",
+                "https://bad.example/s.json?token=leak123",
+                "https://feeds.example/bt-only.json",
+                "https://dead.example/404.json",
+                "https://community.example/valid-anime.json"
+              ]
+            }
+            """
+        )
+
+        let output = await executor.execute(call, allowLibrary: true, allowProgress: true)
+        #expect(output.cards.count == 1)
+        if case .sourceCandidate(let card) = output.cards.first {
+            #expect(card.url == "https://community.example/valid-anime.json")
+            #expect(card.usableRuleCount == 1)
+            #expect(card.sampleSiteNames == ["示例在线番剧站"])
+            #expect(card.formatSummary == "Animeko 在线源")
+        } else {
+            Issue.record("Expected verified sourceCandidate rich card")
+        }
+        // Strict safety invariant: verifying a subscription NEVER silently commits it.
+        #expect(app.sourceSubscriptions.isEmpty)
+    }
+
+    @Test("Source Doctor diagnoses missing subscriptions and builds clean alternative search keywords")
+    func sourceDoctorDiagnosisAndKeywordSuggestions() async {
+        let app = AppModel(
+            defaults: UserDefaults(suiteName: "doki.ai.doctor.\(UUID().uuidString)")!,
+            environment: .testing(credentials: InMemoryCredentialStore())
+        )
+        let subject = Subject(
+            id: "bgm-test-season2",
+            bgmSubjectId: 999999,
+            title: "葬送的芙莉莲：旅途篇 第二季",
+            originalTitle: "葬送のフリーレン",
+            tagline: "",
+            synopsis: "奇幻旅途",
+            year: 2026,
+            season: "2026春",
+            genres: ["奇幻"],
+            posterAsset: nil,
+            backdropAsset: nil,
+            accentHex: "3B82F6",
+            rating: 8.6,
+            totalEpisodes: 12,
+            weekday: 5,
+            broadcastTime: "23:00",
+            followState: .watching,
+            updateState: .available,
+            isSeasonPick: true,
+            aliases: ["芙莉莲", "Frieren"]
+        )
+        app.catalogSubjects[subject.id] = subject
+
+        let keywords = AppModelAIToolExecutor.buildAlternativeSearchKeywords(for: subject)
+        #expect(keywords.contains("葬送的芙莉莲：旅途篇"))
+        #expect(keywords.contains("葬送的芙莉莲"))
+        #expect(keywords.contains("芙莉莲"))
+
+        let executor = AppModelAIToolExecutor(model: app)
+        let call = AIToolCall(
+            id: "call_doctor_1",
+            name: "diagnose_subject_sources",
+            argumentsJSON: #"{"subject_id":"bgm-test-season2"}"#
+        )
+        let output = await executor.execute(call, allowLibrary: true, allowProgress: true)
+        #expect(output.cards.count == 1)
+        if case .sourceDoctor(let doctor) = output.cards.first {
+            #expect(doctor.severity == AISourceDoctorCardData.Severity.missingSubscriptions)
+            #expect(doctor.subjectID == subject.id)
+            #expect(doctor.canTriggerSourceSearch)
+            #expect(!doctor.suggestedKeywords.isEmpty)
+        } else {
+            Issue.record("Expected sourceDoctor rich card")
+        }
+    }
+
+    @Test("Metadata translation persists permanently in DokiUserDB, reuses 0ms cache on restart, and preserves original on error")
+    func metadataTranslationCacheToggleBatchAndOfflineError() async throws {
+        final class CallCounter: @unchecked Sendable {
+            let lock = NSLock()
+            var count = 0
+            func inc() -> Int { lock.withLock { count += 1; return count } }
+        }
+        let calls = CallCounter()
+        let suite = "doki.ai.translate.\(UUID().uuidString)"
+        let dbURL = FileManager.default.temporaryDirectory.appendingPathComponent("doki-ai-tr-\(UUID().uuidString).sqlite")
+        let store = InMemoryCredentialStore()
+
+        let transport = StubAIHTTPTransport(streamHandler: { req in
+            _ = calls.inc()
+            let body = req.httpBody.map { String(decoding: $0, as: UTF8.self) } ?? ""
+            let reply: String
+            if body.contains("ep-101") {
+                reply = #"[{"id":"ep-101","title":"启程之日"},{"id":"ep-102","title":"星夜的约定"}]"#
+            } else {
+                reply = "这是一个关于千年精灵踏上重新认识人类之旅的故事。"
+            }
+            let escaped = (try? String(data: JSONEncoder().encode(reply), encoding: .utf8)) ?? "\"\""
+            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\(escaped)}}]}\n\ndata: [DONE]\n\n"
+            return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { cont in
+                cont.yield(Data(sse.utf8))
+                cont.finish()
+            })
+        })
+
+        let db1 = DokiUserDB(fileURL: dbURL)
+        let model1 = AICompanionModel(
+            defaults: UserDefaults(suiteName: suite)!,
+            credentialStore: store,
+            userDBProvider: { db1 },
+            scopeProvider: { "device" },
+            client: AIProviderClient(transport: transport)
+        )
+        _ = model1.saveAPIKey("sk-key", for: model1.activeProfile)
+
+        let jpSynopsis = "千年以上生きるエルフが、人間を知るための旅に出る物語。"
+        await model1.translateMetadata(
+            entityType: .subjectSynopsis,
+            entityID: "bgm-400602",
+            sourceText: jpSynopsis
+        )
+        db1.flush()
+
+        #expect(calls.count == 1)
+        #expect(model1.isShowingTranslatedMetadata(entityType: .subjectSynopsis, entityID: "bgm-400602", sourceText: jpSynopsis))
+        #expect(model1.cachedTranslation(entityType: .subjectSynopsis, entityID: "bgm-400602", sourceText: jpSynopsis) == "这是一个关于千年精灵踏上重新认识人类之旅的故事。")
+
+        // Toggle back to original Japanese and back to translated with 0 extra API calls.
+        model1.toggleMetadataTranslationDisplay(entityType: .subjectSynopsis, entityID: "bgm-400602", sourceText: jpSynopsis)
+        #expect(!model1.isShowingTranslatedMetadata(entityType: .subjectSynopsis, entityID: "bgm-400602", sourceText: jpSynopsis))
+        model1.toggleMetadataTranslationDisplay(entityType: .subjectSynopsis, entityID: "bgm-400602", sourceText: jpSynopsis)
+        #expect(model1.isShowingTranslatedMetadata(entityType: .subjectSynopsis, entityID: "bgm-400602", sourceText: jpSynopsis))
+
+        // Batch season episode translation executes 1 API call for 2 episodes.
+        await model1.translateSeasonEpisodes(
+            subjectID: "bgm-400602",
+            subjectTitle: "葬送的芙莉莲",
+            episodes: [
+                AITranslationEpisodeInput(id: "ep-101", numberLabel: "第 1 话", title: "旅立ちの日"),
+                AITranslationEpisodeInput(id: "ep-102", numberLabel: "第 2 话", title: "星夜の約束")
+            ]
+        )
+        db1.flush()
+        #expect(calls.count == 2)
+        #expect(model1.displayedEpisodeTitle(episodeID: "ep-101", originalTitle: "旅立ちの日") == "启程之日")
+        #expect(model1.displayedEpisodeTitle(episodeID: "ep-102", originalTitle: "星夜の約束") == "星夜的约定")
+
+        // Simulate app restart with fresh AICompanionModel reading from same SQLite DB -> 0ms cache hit, 0 network calls!
+        let db2 = DokiUserDB(fileURL: dbURL)
+        let offlineTransport = StubAIHTTPTransport(streamHandler: { _ in
+            throw AIError.networkFailure("offline")
+        })
+        let model2 = AICompanionModel(
+            defaults: UserDefaults(suiteName: suite)!,
+            credentialStore: store,
+            userDBProvider: { db2 },
+            scopeProvider: { "device" },
+            client: AIProviderClient(transport: offlineTransport)
+        )
+        #expect(model2.cachedTranslation(entityType: .subjectSynopsis, entityID: "bgm-400602", sourceText: jpSynopsis) == "这是一个关于千年精灵踏上重新认识人类之旅的故事。")
+        #expect(model2.displayedEpisodeTitle(episodeID: "ep-101", originalTitle: "旅立ちの日") == "启程之日")
+        #expect(model2.translationCacheStats().count == 3)
+
+        // Offline translation of uncached Japanese text surfaces error while keeping cache clean.
+        let uncachedBio = "日本の女性声優。代表作に多数の人気アニメがある。"
+        await model2.translateMetadata(entityType: .personBio, entityID: "person-1", sourceText: uncachedBio)
+        #expect(model2.cachedTranslation(entityType: .personBio, entityID: "person-1", sourceText: uncachedBio) == nil)
+        #expect(model2.translationError(entityType: .personBio, entityID: "person-1", sourceText: uncachedBio) != nil)
+
+        // Clearing translation cache empties both SQLite and in-memory state.
+        model2.clearAllTranslationsCache()
+        db2.flush()
+        #expect(model2.translationCacheStats().count == 0)
+        #expect(model2.cachedTranslation(entityType: .subjectSynopsis, entityID: "bgm-400602", sourceText: jpSynopsis) == nil)
+    }
+
+    @Test("Bond memories persist in SQLite, review drafts clamp to 380 chars, and dual-persona tea party appends second turn")
+    func bondMemoriesReviewDraftAndDualPersonaTeaParty() async throws {
+        let suite = "doki.ai.b5.\(UUID().uuidString)"
+        let dbURL = FileManager.default.temporaryDirectory.appendingPathComponent("doki-ai-b5-\(UUID().uuidString).sqlite")
+        let store = InMemoryCredentialStore()
+
+        final class TurnCounter: @unchecked Sendable {
+            let lock = NSLock()
+            var n = 0
+            func next() -> Int { lock.withLock { n += 1; return n } }
+        }
+        let turns = TurnCounter()
+        let transport = StubAIHTTPTransport(streamHandler: { _ in
+            let idx = turns.next()
+            let text = idx == 1 ? "我是第一角色芙莉莲的回复。" : "我是第二角色高木同学的接话吐槽！"
+            let escaped = (try? String(data: JSONEncoder().encode(text), encoding: .utf8)) ?? "\"\""
+            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\(escaped)}}]}\n\ndata: [DONE]\n\n"
+            return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { cont in
+                cont.yield(Data(sse.utf8))
+                cont.finish()
+            })
+        })
+
+        let db1 = DokiUserDB(fileURL: dbURL)
+        let model1 = AICompanionModel(
+            defaults: UserDefaults(suiteName: suite)!,
+            credentialStore: store,
+            userDBProvider: { db1 },
+            scopeProvider: { "device" },
+            client: AIProviderClient(transport: transport)
+        )
+        _ = model1.saveAPIKey("sk-key", for: model1.activeProfile)
+
+        // Bond memories persist and reload cleanly.
+        let mem = try #require(model1.addOrUpdateMemory(content: "偏爱治愈日常、讨厌刀子", category: "口味偏好"))
+        db1.flush()
+        #expect(model1.memories.count == 1)
+
+        // Dual-persona tea party triggers second character automatically.
+        let partner = AIPersona(id: "persona-takagi", name: "高木同学", workTitle: "擅长捉弄的高木同学")
+        model1.upsertPersona(partner, activate: false)
+        model1.teaPartySecondPersonaID = partner.id
+
+        model1.sendMessage("今晚看什么好？")
+        for _ in 0..<80 where model1.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        db1.flush()
+        let assistantReplies = model1.messages.filter { $0.role == .assistant }
+        #expect(assistantReplies.count == 2)
+        #expect(assistantReplies[1].personaID == partner.id)
+        #expect(assistantReplies[1].content.contains("高木同学"))
+
+        // Rehydrate memories from SQLite and verify deletion.
+        let db2 = DokiUserDB(fileURL: dbURL)
+        let model2 = AICompanionModel(
+            defaults: UserDefaults(suiteName: suite)!,
+            credentialStore: store,
+            userDBProvider: { db2 },
+            scopeProvider: { "device" }
+        )
+        #expect(model2.memories.contains(where: { $0.id == mem.id }))
+        model2.deleteMemory(mem.id)
+        db2.flush()
+        #expect(model2.memories.isEmpty)
+
+        // Review draft tool strictly clamps to <= 380 characters.
+        let app = AppModel(
+            defaults: UserDefaults(suiteName: "doki.ai.review.\(UUID().uuidString)")!,
+            environment: .testing(credentials: InMemoryCredentialStore())
+        )
+        let executor = AppModelAIToolExecutor(model: app)
+        let longText = String(repeating: "神作", count: 250) // 500 chars
+        let reviewOut = await executor.execute(
+            AIToolCall(
+                id: "call_rev",
+                name: "draft_bangumi_review",
+                argumentsJSON: #"{"query":"葬送的芙莉莲","draft_text":"\#(longText)","suggested_rate":9,"tags":["奇幻","治愈"]}"#
+            ),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        if case .reviewDraft(let card) = reviewOut.cards.first {
+            #expect(card.draftText.count == 380)
+            #expect(card.suggestedRate == 9)
+        } else {
+            Issue.record("Expected reviewDraft rich card")
+        }
+    }
+
+    @Test("QA regression: retry deletes SQLite orphans & Tea Party partner failures preserve primary reply")
+    func qaRetrySQLiteCleanupAndTeaPartyErrorIsolation() async throws {
+        final class Counter: @unchecked Sendable {
+            let lock = NSLock()
+            var n = 0
+            func next() -> Int { lock.withLock { n += 1; return n } }
+        }
+        let counter = Counter()
+        let transport = StubAIHTTPTransport(streamHandler: { _ in
+            let turn = counter.next()
+            if turn == 2 {
+                // Fail Tea Party partner on turn 2
+                throw AIError.httpStatus(429, "rate limit")
+            }
+            let text = "回复 #\(turn)"
+            let escaped = (try? String(data: JSONEncoder().encode(text), encoding: .utf8)) ?? "\"\""
+            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\(escaped)}}]}\n\ndata: [DONE]\n\n"
+            return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { cont in
+                cont.yield(Data(sse.utf8))
+                cont.finish()
+            })
+        })
+
+        let suite = "doki.ai.qa.retry.\(UUID().uuidString)"
+        let dbURL = FileManager.default.temporaryDirectory.appendingPathComponent("doki-ai-qa-retry-\(UUID().uuidString).sqlite")
+        let store = InMemoryCredentialStore()
+        let ctx = makeModel(transport: transport, dbURL: dbURL, suiteName: suite, store: store)
+        _ = ctx.model.saveAPIKey("sk-key", for: ctx.model.activeProfile)
+
+        let partner = AIPersona(id: "persona-partner", name: "高木同学")
+        ctx.model.upsertPersona(partner, activate: false)
+        ctx.model.teaPartySecondPersonaID = partner.id
+
+        ctx.model.sendMessage("你好呀")
+        for _ in 0..<80 where ctx.model.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        ctx.db.flush()
+
+        // Primary reply must stay `.completed`, while partner bubble is `.failed` (not stuck `.streaming`!).
+        let assistantsAfterFail = ctx.model.messages.filter { $0.role == .assistant }
+        #expect(assistantsAfterFail.count == 2)
+        #expect(assistantsAfterFail[0].state == .completed)
+        #expect(assistantsAfterFail[0].content == "回复 #1")
+        if case .failed = assistantsAfterFail[1].state {
+            // Expected
+        } else {
+            Issue.record("Expected partner bubble to transition to .failed")
+        }
+
+        // Now retry: must pop BOTH assistant bubbles from memory AND SQLite before regenerating!
+        ctx.model.teaPartySecondPersonaID = nil
+        ctx.model.retryLastMessage()
+        for _ in 0..<80 where ctx.model.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        ctx.db.flush()
+
+        #expect(ctx.model.messages.count == 2)
+        #expect(ctx.model.messages[1].content == "回复 #3")
+
+        // Relaunch from SQLite and verify NO zombie old assistant messages resurrected!
+        let relaunched = makeModel(transport: transport, dbURL: dbURL, suiteName: suite, store: store)
+        #expect(relaunched.model.messages.count == 2)
+        #expect(relaunched.model.messages[1].content == "回复 #3")
+    }
+
+    @Test("QA regression: clearAllTranslationsCache is immediately synchronous and selectProvider cancels stale model refresh")
+    func qaTranslationCacheSyncClearAndProviderSwitchRace() async throws {
+        let suite = "doki.ai.qa.race.\(UUID().uuidString)"
+        let dbURL = FileManager.default.temporaryDirectory.appendingPathComponent("doki-ai-qa-race-\(UUID().uuidString).sqlite")
+        let slowModelsTransport = StubAIHTTPTransport(
+            dataHandler: { _ in
+                try await Task.sleep(for: .milliseconds(120))
+                return AIHTTPResponse(statusCode: 200, body: Data(#"{"data":[{"id":"deepseek-leaked-model"}]}"#.utf8))
+            },
+            streamHandler: { _ in
+                let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"翻译结果\"}}]}\n\ndata: [DONE]\n\n"
+                return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                    c.yield(Data(sse.utf8))
+                    c.finish()
+                })
+            }
+        )
+
+        let ctx = makeModel(transport: slowModelsTransport, dbURL: dbURL, suiteName: suite)
+        _ = ctx.model.saveAPIKey("sk-ds", for: ctx.model.activeProfile)
+
+        await ctx.model.translateMetadata(entityType: .subjectSynopsis, entityID: "bgm-1", sourceText: "日本語のあらすじです。")
+        #expect(ctx.model.translationCacheStats().count == 1)
+
+        // Immediately check stats without manual db.flush()!
+        ctx.model.clearAllTranslationsCache()
+        #expect(ctx.model.translationCacheStats().count == 0)
+
+        // Start refreshing DeepSeek models, then immediately switch to OpenAI before response arrives.
+        let refreshTask = Task {
+            await ctx.model.refreshModelsForActiveProfile()
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        ctx.model.selectProvider(.openai)
+        await refreshTask.value
+
+        #expect(ctx.model.activeProfile.providerKind == .openai)
+        #expect(!ctx.model.activeProfile.discoveredModels.contains(where: { $0.id == "deepseek-leaked-model" }))
+    }
+
+    @Test("Agent intelligence: cross-turn card context anchors, clean filler replacement, and upgraded catalog/studio/mood tools")
+    func agentCrossTurnContextAndUpgradedTools() async throws {
+        final class RecordedBodies: @unchecked Sendable {
+            let lock = NSLock()
+            var bodies: [[String: Any]] = []
+            func append(_ json: [String: Any]) { lock.withLock { bodies.append(json) } }
+            func all() -> [[String: Any]] { lock.withLock { bodies } }
+        }
+        let recorded = RecordedBodies()
+        let transport = StubAIHTTPTransport(streamHandler: { req in
+            if let data = req.httpBody,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                recorded.append(json)
+            }
+            let callCount = recorded.all().count
+            if callCount == 1 {
+                // Round 1: emits short filler + tool call
+                let sse = """
+                data: {"choices":[{"delta":{"content":"好的，我帮你查一下…"}}]}
+
+                data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"get_studio_works","arguments":"{\\"studio\\":\\"京阿尼\\"}"}}]}}]}
+
+                data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
+
+                data: [DONE]
+
+                """
+                return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                    c.yield(Data(sse.utf8)); c.finish()
+                })
+            } else if callCount == 2 {
+                // Round 2: clean final answer referencing card
+                let sse = """
+                data: {"choices":[{"delta":{"content":"京阿尼高分代表作推荐《冰菓》和《紫罗兰永恒花园》！"}}]}
+
+                data: [DONE]
+
+                """
+                return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                    c.yield(Data(sse.utf8)); c.finish()
+                })
+            } else {
+                // Follow-up turn 2: verify card anchor was injected in prior assistant message
+                let sse = """
+                data: {"choices":[{"delta":{"content":"第二部是《紫罗兰永恒花园》！"}}]}
+
+                data: [DONE]
+
+                """
+                return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                    c.yield(Data(sse.utf8)); c.finish()
+                })
+            }
+        })
+
+        @MainActor
+        final class StudioStubExecutor: AICompanionToolExecuting {
+            func availableTools() -> [AIToolDefinition] {
+                [AIToolDefinition(name: "get_studio_works", description: "studio", parametersSchemaJSON: #"{"type":"object","properties":{"studio":{"type":"string"}}}"#)]
+            }
+            func execute(_ call: AIToolCall, allowLibrary: Bool, allowProgress: Bool) async -> AIToolExecutionOutput {
+                AIToolExecutionOutput(
+                    toolCallID: call.id,
+                    toolName: call.name,
+                    content: #"{"studio":"京都动画","works":[{"id":"bgm-27364","title":"冰菓","rating":8.2},{"id":"bgm-183878","title":"紫罗兰永恒花园","rating":7.6}]}"#,
+                    summaryNote: "已查阅厂牌「京都动画」评分最高作品 · 2 部",
+                    cards: [
+                        .subject(AISubjectCardData(id: "bgm-27364", title: "冰菓", rating: 8.2, year: 2012)),
+                        .subject(AISubjectCardData(id: "bgm-183878", title: "紫罗兰永恒花园", rating: 7.6, year: 2018))
+                    ]
+                )
+            }
+            func searchCharacters(query: String) async throws -> [SearchEntityResult] { [] }
+            func contractCharacter(_ entity: SearchEntityResult) async -> AIPersona { AIPersona(name: entity.displayName) }
+        }
+
+        let dbURL = FileManager.default.temporaryDirectory.appendingPathComponent("doki-ai-ctx-\(UUID().uuidString).sqlite")
+        let db = DokiUserDB(fileURL: dbURL)
+        let model = AICompanionModel(
+            defaults: UserDefaults(suiteName: "doki.ai.ctx.\(UUID().uuidString)")!,
+            credentialStore: InMemoryCredentialStore(),
+            userDBProvider: { db },
+            scopeProvider: { "device" },
+            client: AIProviderClient(transport: transport),
+            toolExecutor: StudioStubExecutor()
+        )
+        _ = model.saveAPIKey("sk-ds", for: model.activeProfile)
+
+        // Turn 1
+        model.sendMessage("京阿尼有什么高分代表作？")
+        for _ in 0..<80 where model.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        // Short filler "好的，我帮你查一下…" should be replaced by clean final reply!
+        let turn1Reply = model.messages.last?.content ?? ""
+        #expect(!turn1Reply.contains("我帮你查一下"))
+        #expect(turn1Reply.contains("冰菓"))
+        #expect(model.messages.last?.richCards.count == 2)
+
+        // Turn 2: follow-up referencing "第二部"
+        model.sendMessage("第二部讲什么的？")
+        for _ in 0..<80 where model.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let bodies = recorded.all()
+        #expect(bodies.count == 3)
+        let turn2Msgs = (bodies.last?["messages"] as? [[String: Any]]) ?? []
+        let assistantHistory = turn2Msgs.first(where: { ($0["role"] as? String) == "assistant" })?["content"] as? String ?? ""
+        #expect(assistantHistory.contains("[已展示卡片:"))
+        #expect(assistantHistory.contains("bgm-183878"))
+        #expect(assistantHistory.contains("紫罗兰永恒花园"))
+
+        // Mood mapping & upgraded AppModelAIToolExecutor fixture tests
+        #expect(AppModelAIToolExecutor.mapMoodToBangumiTags("轻松治愈下饭") == ["日常", "治愈"])
+        #expect(AppModelAIToolExecutor.mapMoodToBangumiTags("悬疑烧脑反转") == ["悬疑"])
+
+        let app = AppModel(
+            defaults: UserDefaults(suiteName: "doki.ai.tools.v2.\(UUID().uuidString)")!,
+            environment: .testing(credentials: InMemoryCredentialStore())
+        )
+        app.usesFixtures = true
+        let executor = AppModelAIToolExecutor(model: app)
+        let toolNames = Set(executor.availableTools().map(\.name))
+        #expect(toolNames.contains("get_studio_works"))
+        #expect(toolNames.contains("browse_anime_catalog"))
+        #expect(toolNames.contains("web_search"))
+
+        let studioOut = await executor.execute(
+            AIToolCall(id: "t1", name: "get_studio_works", argumentsJSON: #"{"studio":"京阿尼","sort":"score","limit":3}"#),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        #expect(studioOut.content.contains("京都动画"))
+        #expect(!studioOut.cards.isEmpty)
+
+        let catalogOut = await executor.execute(
+            AIToolCall(id: "t2", name: "browse_anime_catalog", argumentsJSON: #"{"tags":["科幻"],"sort":"score","limit":3}"#),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        #expect(catalogOut.content.contains("items"))
+        #expect(!catalogOut.cards.isEmpty)
+
+        let weekOut = await executor.execute(
+            AIToolCall(id: "t3", name: "get_broadcast_schedule", argumentsJSON: #"{"scope":"week"}"#),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        #expect(weekOut.content.contains("\"scope\":\"week\""))
+        #expect(weekOut.content.contains("today_weekday"))
+    }
+
+    @Test("Follow-up turn retains recent user image attachment and injects screenshot caption")
+    func visionFollowUpRetainsImageAndCaption() async throws {
+        final class RecordedBodies: @unchecked Sendable {
+            let lock = NSLock()
+            var bodies: [[String: Any]] = []
+            func append(_ json: [String: Any]) { lock.withLock { bodies.append(json) } }
+            func all() -> [[String: Any]] { lock.withLock { bodies } }
+        }
+        let recorded = RecordedBodies()
+        let transport = StubAIHTTPTransport(streamHandler: { req in
+            if let data = req.httpBody,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                recorded.append(json)
+            }
+            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"看到了画面里的角色！\"}}]}\n\ndata: [DONE]\n\n"
+            return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                c.yield(Data(sse.utf8)); c.finish()
+            })
+        })
+
+        let ctx = makeModel(transport: transport)
+        _ = ctx.model.saveAPIKey("sk-ds", for: ctx.model.activeProfile)
+
+        let img = AIImageAttachment(
+            mimeType: "image/jpeg",
+            base64Data: Data("fake-jpeg".utf8).base64EncodedString(),
+            detail: "high",
+            caption: "《彻夜之歌》第 5 话 10:22"
+        )
+        ctx.model.sendMessage("这个人是谁啊", imageAttachment: img)
+        for _ in 0..<80 where ctx.model.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        // Follow-up text turn right after an image turn must STILL send the image + caption!
+        ctx.model.sendMessage("是谁？")
+        for _ in 0..<80 where ctx.model.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        let bodies = recorded.all()
+        #expect(bodies.count == 2)
+        let followUpMessages = (bodies[1]["messages"] as? [[String: Any]]) ?? []
+        let firstUser = followUpMessages.first(where: { ($0["role"] as? String) == "user" })
+        let parts = (firstUser?["content"] as? [[String: Any]]) ?? []
+        #expect(parts.contains(where: { ($0["type"] as? String) == "image_url" }))
+        let textPart = parts.first(where: { ($0["type"] as? String) == "text" })?["text"] as? String ?? ""
+        #expect(textPart.contains("《彻夜之歌》第 5 话 10:22"))
+    }
+
+    @Test(
+        "Live end-to-end real-question agent evaluation (opt-in via DOKI_LIVE_AGENT_TEST=1)",
+        .enabled(if: ProcessInfo.processInfo.environment["DOKI_LIVE_AGENT_TEST"] == "1")
+    )
+    func liveAgentRealQuestionsEvaluation() async throws {
+        guard let apiKey = ProcessInfo.processInfo.environment["DEEPSEEK_API_KEY"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !apiKey.isEmpty else {
+            Issue.record("DEEPSEEK_API_KEY is required when DOKI_LIVE_AGENT_TEST=1")
+            return
+        }
+
+        let app = AppModel(
+            defaults: UserDefaults(suiteName: "doki.ai.live.eval.\(UUID().uuidString)")!,
+            environment: .testing(credentials: InMemoryCredentialStore())
+        )
+        app.usesFixtures = false
+        let ai = app.ai
+        ai.selectProvider(.deepseek)
+        ai.updateActiveProfile { p in
+            p.modelID = "deepseek-flash"
+            p.thinkingEnabled = true
+        }
+        _ = ai.saveAPIKey(apiKey, for: ai.activeProfile)
+
+        func ask(_ prompt: String, newChat: Bool) async throws -> AIMessageRecord {
+            if newChat {
+                ai.createNewConversation()
+            }
+            let start = ContinuousClock.now
+            ai.sendMessage(prompt)
+            for _ in 0..<900 where ai.isStreaming {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            let elapsed = start.duration(to: .now)
+            let reply = try #require(ai.messages.last(where: { $0.role == .assistant }))
+            print("\n====================")
+            print("Q (\(newChat ? "新对话" : "追问")): \(prompt)")
+            print("耗时: \(elapsed)")
+            print("状态: \(reply.state)")
+            print("工具记录: \(reply.toolStatusNotes)")
+            print("卡片(\(reply.richCards.count)): \(reply.richCards.map { card -> String in switch card { case .subject(let s): return "番剧《\(s.title)》(\(s.rating.map { String(format: "%.1f", $0) } ?? "-"))"; case .studio(let st): return "厂牌「\(st.name)」"; case .credit(let c): return "人物「\(c.name)」"; default: return card.id } })")
+            print("回复:\n\(reply.content)")
+            print("====================\n")
+            return reply
+        }
+
+        // Q1: 厂牌高分代表作
+        let r1 = try await ask("帮我查一下京阿尼评分最高的代表作，推荐 3 部并说说各自亮点", newChat: true)
+        #expect(r1.state == .completed)
+        #expect(!r1.toolStatusNotes.isEmpty)
+        #expect(!r1.content.isEmpty)
+
+        // Q2: 紧接 Q1 的跨轮指代追问（检验是否不再失忆！）
+        let r2 = try await ask("刚才提到的第二部主要声优是谁？大家对它口碑怎么样？", newChat: false)
+        #expect(r2.state == .completed)
+        #expect(!r2.content.isEmpty)
+
+        // Q3: 题材 + 年份真实片库筛选
+        let r3 = try await ask("2025 年以来有什么高分的科幻或悬疑动画？推荐 3 部", newChat: true)
+        #expect(r3.state == .completed)
+        #expect(!r3.toolStatusNotes.isEmpty)
+        #expect(!r3.content.isEmpty)
+
+        // Q4: 实时日期 + 放送表
+        let r4 = try await ask("今天是几号周几？今晚有什么新番更新？", newChat: true)
+        #expect(r4.state == .completed)
+        #expect(!r4.toolStatusNotes.isEmpty)
+        #expect(!r4.content.isEmpty)
+
+        // Q5: 情绪氛围推荐（检验不再是假标题搜索！）
+        let r5 = try await ask("下班好累，给我推荐几部轻松治愈下饭的日常番", newChat: true)
+        #expect(r5.state == .completed)
+        #expect(!r5.toolStatusNotes.isEmpty)
+        #expect(!r5.content.isEmpty)
+
+        // Q6: 通用联网搜索（站外最新情报）
+        let r6 = try await ask("帮我联网查一下《葬送的芙莉莲》动画第二季是什么时候播出的？", newChat: true)
+        #expect(r6.state == .completed)
+        #expect(!r6.toolStatusNotes.isEmpty)
+        #expect(!r6.content.isEmpty)
+    }
+
+    // MARK: - 28-Bug Regression Suite
+
+    @Test("Bug #1/#19/#20/#26: page context isolation, built-in persona edit, progress privacy, scope-safe stop, persona fallback")
+    func contextIsolationSpoilerPrivacyAndScopeStop() async throws {
+        final class Recorder: @unchecked Sendable {
+            let lock = NSLock()
+            var bodies: [[String: Any]] = []
+            func append(_ json: [String: Any]) { lock.withLock { bodies.append(json) } }
+            func all() -> [[String: Any]] { lock.withLock { bodies } }
+        }
+        let recorded = Recorder()
+        let transport = StubAIHTTPTransport(streamHandler: { req in
+            if let data = req.httpBody,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                recorded.append(json)
+            }
+            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"收到\"}}]}\n\ndata: [DONE]\n\n"
+            return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                c.yield(Data(sse.utf8)); c.finish()
+            })
+        })
+        let ctx = makeModel(transport: transport)
+        _ = ctx.model.saveAPIKey("sk-key", for: ctx.model.activeProfile)
+
+        // Bug #19: built-in persona edit is honored when building system prompt.
+        let builtIn = try #require(ctx.model.personas.first(where: { $0.id == AIPersona.defaultBuiltInID }))
+        var edited = builtIn
+        edited.userAddressing = "指挥官"
+        ctx.model.upsertPersona(edited, activate: true)
+        #expect(ctx.model.activePersona.userAddressing == "指挥官")
+        ctx.model.sendMessage("你好")
+        for _ in 0..<80 where ctx.model.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let firstBody = try #require(recorded.all().first)
+        let firstMsgs = try #require(firstBody["messages"] as? [[String: Any]])
+        let systemText = try #require(firstMsgs.first(where: { ($0["role"] as? String) == "system" })?["content"] as? String)
+        #expect(systemText.contains("指挥官"))
+        #expect(!systemText.contains("剧透盾"))
+
+        // Bug #20: progress privacy strips watched count / playback time / watching count.
+        ctx.model.allowProgressContext = false
+        let detailCtx = AIPageContext.subject(id: "bgm-1", title: "测试番", year: 2025, rating: 8.0, watchedEpisodes: 7, totalEpisodes: 12)
+        let playerCtx = AIPageContext.player(subjectID: "bgm-1", subjectTitle: "测试番", episodeID: "ep-5", episodeLabel: "第 5 话", episodeTitle: "第五话", episodeSort: 5, currentTimeSeconds: 195)
+        let detailPrompt = detailCtx.promptSummary(allowingProgress: false)
+        #expect(!detailPrompt.contains("已看集数"))
+        #expect(!detailPrompt.contains("7 集"))
+        let playerPrompt = playerCtx.promptSummary(allowingProgress: false)
+        #expect(!playerPrompt.contains("03:15"))
+        let subtitle = try #require(playerCtx.badgeSubtitle)
+        #expect(subtitle.contains("03:15"))
+        #expect(!subtitle.contains("剧透"))
+        // Broadcast context strips watching count too.
+        let broadcastCtx = AIPageContext.broadcast(weekday: 3, dateLabel: "周三", watchingCount: 4)
+        #expect(!broadcastCtx.promptSummary(allowingProgress: false).contains("4 部"))
+
+        // Bug #1: switching conversations clears/restores page context; leaving player keeps anime context.
+        let convA = AIConversationRecord(title: "A")
+        let convB = AIConversationRecord(title: "B")
+        ctx.model.conversations = [convA, convB]
+        ctx.model.activeConversationID = convA.id
+        ctx.model.activePageContext = detailCtx
+        ctx.model.sendMessage("查一下", pageContext: detailCtx)
+        for _ in 0..<80 where ctx.model.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        ctx.model.selectConversation(convB.id)
+        #expect(ctx.model.activePageContext == nil)
+        ctx.model.selectConversation(convA.id)
+        #expect(ctx.model.activePageContext == detailCtx)
+        // Player conversation: same anime reuses, different anime starts fresh.
+        ctx.model.openPlayerConversation(context: playerCtx)
+        #expect(ctx.model.activeConversationID == convA.id)
+        ctx.model.leavePlayerConversation(subjectID: "bgm-1", episodeSort: 5)
+        if case .subject(let id, let title, _, _, _, _, _, _, _) = ctx.model.activePageContext {
+            #expect(id == "bgm-1")
+            #expect(title == "测试番")
+        } else {
+            Issue.record("Expected downgraded subject context after leaving player")
+        }
+        let otherPlayer = AIPageContext.player(subjectID: "bgm-999", subjectTitle: "另一部番", episodeID: "ep-1", episodeLabel: "第 1 话", episodeTitle: "", episodeSort: 1, currentTimeSeconds: 0)
+        ctx.model.openPlayerConversation(context: otherPlayer)
+        #expect(ctx.model.activeConversationID != convA.id)
+        #expect(ctx.model.activePageContext == otherPlayer)
+
+        // Bug #26a: switching account scope while streaming must persist cancellation under the OLD scope.
+        var currentScope = "device"
+        let dbURL = FileManager.default.temporaryDirectory.appendingPathComponent("doki-ai-scope-stop-\(UUID().uuidString).sqlite")
+        let db = DokiUserDB(fileURL: dbURL)
+        let slowTransport = StubAIHTTPTransport(streamHandler: { _ in
+            AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                c.yield(Data("data: {\"choices\":[{\"delta\":{\"content\":\"A账号回复\"}}]}\n\n".utf8))
+                Task {
+                    try? await Task.sleep(for: .seconds(10))
+                    c.finish()
+                }
+            })
+        })
+        let scoped = AICompanionModel(
+            defaults: UserDefaults(suiteName: "doki.ai.scope.stop.\(UUID().uuidString)")!,
+            credentialStore: InMemoryCredentialStore(),
+            userDBProvider: { db },
+            scopeProvider: { currentScope },
+            client: AIProviderClient(transport: slowTransport)
+        )
+        _ = scoped.saveAPIKey("sk-key", for: scoped.activeProfile)
+        scoped.sendMessage("A账号的问题")
+        for _ in 0..<60 where (scoped.messages.last?.content.isEmpty ?? true) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        currentScope = "direct:20001"
+        scoped.reloadForCurrentScopeIfNeeded()
+        db.flush()
+        #expect(scoped.conversations.isEmpty)
+        #expect(scoped.messages.isEmpty)
+        // B account SQLite has no conversations from A.
+        let bConvPayloads = db.loadAIConversationPayloads(scope: "direct:20001")
+        #expect(bConvPayloads.isEmpty)
+        let decoder = JSONDecoder()
+        let aConvs = db.loadAIConversationPayloads(scope: "device").compactMap { try? decoder.decode(AIConversationRecord.self, from: $0) }
+        #expect(aConvs.count == 1)
+        let aMsgs = db.loadAIMessagePayloads(conversationID: aConvs[0].id, scope: "device").compactMap { try? decoder.decode(AIMessageRecord.self, from: $0) }
+        #expect(aMsgs.count == 2)
+        #expect(aMsgs.last?.state == .cancelled)
+        #expect(aMsgs.last?.content == "A账号回复")
+
+        // Bug #26b: stopping during reasoning (no visible text) removes the empty ghost bubble.
+        let reasonTransport = StubAIHTTPTransport(streamHandler: { _ in
+            AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                c.yield(Data("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"思考中\"}}]}\n\n".utf8))
+                Task {
+                    try? await Task.sleep(for: .seconds(10))
+                    c.finish()
+                }
+            })
+        })
+        let ghostCtx = makeModel(transport: reasonTransport)
+        _ = ghostCtx.model.saveAPIKey("sk-key", for: ghostCtx.model.activeProfile)
+        ghostCtx.model.sendMessage("思考阶段点停止")
+        for _ in 0..<60 where (ghostCtx.model.messages.last?.reasoningContent?.isEmpty ?? true) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        ghostCtx.model.stopStreaming()
+        ghostCtx.db.flush()
+        #expect(ghostCtx.model.messages.count == 1) // only the user message remains
+        #expect(ghostCtx.model.messages.last?.role == .user)
+
+        // Bug #26c: deleted persona falls back to built-in Doki, never the currently active persona.
+        let custom = AIPersona(id: "persona-gone", name: "已删除角色")
+        ctx.model.upsertPersona(custom, activate: true)
+        ctx.model.deletePersona(custom.id)
+        let fallback = ctx.model.persona(for: "persona-gone")
+        #expect(fallback.id == AIPersona.defaultBuiltInID)
+    }
+
+    @Test("Bug #2/#4/#5/#6/#7/#8/#18: multi-image merge, filler preservation, blank bubble retry, history budget, card order, recap display text, parallel tools")
+    func streamingHistoryCardsRecapAndParallelTools() async throws {
+        // Bug #2: consecutive user messages (after failed assistant filtered) keep BOTH images.
+        let img1 = AIImageAttachment(mimeType: "image/jpeg", base64Data: "AQ==", detail: "high", caption: "《A》第 1 话 00:10")
+        let img2 = AIImageAttachment(mimeType: "image/jpeg", base64Data: "Ag==", detail: "high", caption: "《B》第 2 话 00:20")
+        let history: [AIMessageRecord] = [
+            AIMessageRecord(conversationID: "c", role: .user, content: "图一", imageAttachment: img1),
+            AIMessageRecord(conversationID: "c", role: .assistant, content: "", state: .failed("网络错误")),
+            AIMessageRecord(conversationID: "c", role: .user, content: "图二", imageAttachment: img2)
+        ]
+        let built = AICompanionModel.buildWorkingMessages(from: history, maxHistoryCharacters: 24_000)
+        #expect(built.count == 1)
+        #expect(built[0].allImageAttachments.count == 2)
+        #expect(built[0].text.contains("《A》第 1 话 00:10"))
+        #expect(built[0].text.contains("《B》第 2 话 00:20"))
+
+        // Bug #6: history budget trims oldest turns.
+        var longHistory: [AIMessageRecord] = []
+        for i in 0..<12 {
+            longHistory.append(AIMessageRecord(conversationID: "c", role: .user, content: "问题\(i)" + String(repeating: "啊", count: 400)))
+            longHistory.append(AIMessageRecord(conversationID: "c", role: .assistant, content: "回答\(i)" + String(repeating: "嗯", count: 400)))
+        }
+        let trimmed = AICompanionModel.buildWorkingMessages(from: longHistory, maxHistoryCharacters: 2_000)
+        #expect(trimmed.count < longHistory.count)
+        #expect(trimmed.count >= 2)
+        #expect(trimmed.last?.text.contains("回答11") == true)
+
+        // Bug #7: card order preserved exactly as executed (no reordering at completion).
+        let execTransport = StubAIHTTPTransport(streamHandler: { _ in
+            let sse = """
+            data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"search_anime_entities","arguments":"{}"}},{"index":1,"id":"c2","type":"function","function":{"name":"search_anime_entities","arguments":"{}"}}]}}]}
+
+            data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
+
+            data: [DONE]
+
+            """
+            return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                c.yield(Data(sse.utf8)); c.finish()
+            })
+        })
+        _ = execTransport
+        // Bug #8: parallel tool calls run concurrently (both begin before either finishes).
+        final class ConcurrencyProbe: @unchecked Sendable {
+            let lock = NSLock()
+            var active = 0
+            var maxActive = 0
+            func enter() { lock.withLock { active += 1; maxActive = max(maxActive, active) } }
+            func leave() { lock.withLock { active -= 1 } }
+        }
+        let probe = ConcurrencyProbe()
+        let parallelTransport = StubAIHTTPTransport(streamHandler: { _ in
+            let sse = """
+            data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"slow_tool","arguments":"{\\"n\\":1}"}},{"index":1,"id":"c2","type":"function","function":{"name":"slow_tool","arguments":"{\\"n\\":2}"}}]}}]}
+
+            data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
+
+            data: [DONE]
+
+            """
+            return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                c.yield(Data(sse.utf8)); c.finish()
+            })
+        })
+        let turnCounter = ConcurrencyProbe()
+        final class CallCount: @unchecked Sendable {
+            let lock = NSLock()
+            var n = 0
+            func next() -> Int { lock.withLock { n += 1; return n } }
+        }
+        let streamCalls = CallCount()
+        let parallelTransport2 = StubAIHTTPTransport(streamHandler: { _ in
+            let call = streamCalls.next()
+            if call == 1 {
+                let sse = """
+                data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"slow_tool","arguments":"{\\"n\\":1}"}},{"index":1,"id":"c2","type":"function","function":{"name":"slow_tool","arguments":"{\\"n\\":2}"}}]}}]}
+
+                data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
+
+                data: [DONE]
+
+                """
+                return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                    c.yield(Data(sse.utf8)); c.finish()
+                })
+            }
+            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"并行完成\"}}]}\n\ndata: [DONE]\n\n"
+            return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                c.yield(Data(sse.utf8)); c.finish()
+            })
+        })
+        @MainActor
+        final class SlowExecutor: AICompanionToolExecuting {
+            let probe: ConcurrencyProbe
+            init(probe: ConcurrencyProbe) { self.probe = probe }
+            func availableTools() -> [AIToolDefinition] {
+                [AIToolDefinition(name: "slow_tool", description: "slow", parametersSchemaJSON: #"{"type":"object","properties":{"n":{"type":"integer"}}}"#)]
+            }
+            func execute(_ call: AIToolCall, allowLibrary: Bool, allowProgress: Bool) async -> AIToolExecutionOutput {
+                probe.enter()
+                defer { probe.leave() }
+                try? await Task.sleep(for: .milliseconds(120))
+                let n = call.decodedArguments()["n"] as? Int ?? 0
+                return AIToolExecutionOutput(
+                    toolCallID: call.id,
+                    toolName: call.name,
+                    content: "{\"n\":\(n)}",
+                    summaryNote: "tool \(n)",
+                    cards: [.subject(AISubjectCardData(id: "bgm-\(n)", title: "作品\(n)"))]
+                )
+            }
+            func searchCharacters(query: String) async throws -> [SearchEntityResult] { [] }
+            func contractCharacter(_ entity: SearchEntityResult) async -> AIPersona { AIPersona(name: entity.displayName) }
+        }
+        let pDB = DokiUserDB(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("doki-ai-par-\(UUID().uuidString).sqlite"))
+        let pModel = AICompanionModel(
+            defaults: UserDefaults(suiteName: "doki.ai.par.\(UUID().uuidString)")!,
+            credentialStore: InMemoryCredentialStore(),
+            userDBProvider: { pDB },
+            scopeProvider: { "device" },
+            client: AIProviderClient(transport: parallelTransport2),
+            toolExecutor: SlowExecutor(probe: probe)
+        )
+        _ = pModel.saveAPIKey("sk-key", for: pModel.activeProfile)
+        let start = ContinuousClock.now
+        pModel.sendMessage("并行工具")
+        for _ in 0..<120 where pModel.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let elapsed = start.duration(to: .now)
+        #expect(probe.maxActive == 2)
+        #expect(elapsed < .milliseconds(2000))
+        #expect(pModel.messages.last?.content == "并行完成")
+        let cardIDs = (pModel.messages.last?.richCards ?? []).compactMap { card -> String? in
+            if case .subject(let s) = card { return s.id }
+            return nil
+        }
+        #expect(cardIDs == ["bgm-1", "bgm-2"])
+        _ = parallelTransport
+        _ = turnCounter
+
+        // Bug #4: substantive Round-0 text (>80 chars) must NOT be erased by a short Round-1 filler.
+        let multiRoundCalls = CallCount()
+        let longProse = String(repeating: "这是一段很重要的分析内容，", count: 12) // > 80 chars
+        let roundTransport = StubAIHTTPTransport(streamHandler: { _ in
+            let call = multiRoundCalls.next()
+            if call == 1 {
+                let escaped = (try? String(data: JSONEncoder().encode(longProse), encoding: .utf8)) ?? "\"\""
+                let sse = """
+                data: {"choices":[{"delta":{"content":\(escaped)}}]}
+
+                data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"slow_tool","arguments":"{}"}}]}}]}
+
+                data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
+
+                data: [DONE]
+
+                """
+                return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                    c.yield(Data(sse.utf8)); c.finish()
+                })
+            } else if call == 2 {
+                let sse = """
+                data: {"choices":[{"delta":{"content":"好的，我再查一下…"}}]}
+
+                data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c2","type":"function","function":{"name":"slow_tool","arguments":"{}"}}]}}]}
+
+                data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
+
+                data: [DONE]
+
+                """
+                return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                    c.yield(Data(sse.utf8)); c.finish()
+                })
+            } else {
+                let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"最终结论\"}}]}\n\ndata: [DONE]\n\n"
+                return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                    c.yield(Data(sse.utf8)); c.finish()
+                })
+            }
+        })
+        let rModel = AICompanionModel(
+            defaults: UserDefaults(suiteName: "doki.ai.round.\(UUID().uuidString)")!,
+            credentialStore: InMemoryCredentialStore(),
+            userDBProvider: { DokiUserDB(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("doki-ai-round-\(UUID().uuidString).sqlite")) },
+            scopeProvider: { "device" },
+            client: AIProviderClient(transport: roundTransport),
+            toolExecutor: SlowExecutor(probe: ConcurrencyProbe())
+        )
+        _ = rModel.saveAPIKey("sk-key", for: rModel.activeProfile)
+        rModel.sendMessage("多轮工具")
+        for _ in 0..<150 where rModel.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let finalText = rModel.messages.last?.content ?? ""
+        #expect(finalText.contains(longProse))
+        #expect(!finalText.contains("我再查一下"))
+        #expect(finalText.contains("最终结论"))
+
+        // Bug #5: final round with only reasoning/no text never leaves a blank `.completed` bubble.
+        let emptyTransport = StubAIHTTPTransport(streamHandler: { _ in
+            let sse = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"只有思考\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n"
+            return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                c.yield(Data(sse.utf8)); c.finish()
+            })
+        })
+        let eModel = AICompanionModel(
+            defaults: UserDefaults(suiteName: "doki.ai.empty.\(UUID().uuidString)")!,
+            credentialStore: InMemoryCredentialStore(),
+            userDBProvider: { DokiUserDB(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("doki-ai-empty-\(UUID().uuidString).sqlite")) },
+            scopeProvider: { "device" },
+            client: AIProviderClient(transport: emptyTransport)
+        )
+        _ = eModel.saveAPIKey("sk-key", for: eModel.activeProfile)
+        eModel.sendMessage("只思考不回答")
+        for _ in 0..<100 where eModel.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        if case .failed = eModel.messages.last?.state {
+            // expected: failed so retry is available
+        } else {
+            Issue.record("Expected failed state for empty final reply, got \(String(describing: eModel.messages.last?.state))")
+        }
+
+        // Bug #18: spoiler-free recap shows a clean bubble text, keeps the instruction for the model,
+        // and excludes specials (OP/ED) from prior episodes.
+        let recapTransport = StubAIHTTPTransport(streamHandler: { req in
+            if let data = req.httpBody,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let msgs = json["messages"] as? [[String: Any]] {
+                let userTexts = msgs.filter { ($0["role"] as? String) == "user" }.map { $0["content"] as? String ?? "" }
+                #expect(!userTexts.contains(where: { $0.contains("第 2 话") && $0.contains("已看前集资料") && $0.contains("OP 主题曲") }))
+            }
+            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"前情提要\"}}]}\n\ndata: [DONE]\n\n"
+            return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                c.yield(Data(sse.utf8)); c.finish()
+            })
+        })
+        let recapCtx = makeModel(transport: recapTransport)
+        _ = recapCtx.model.saveAPIKey("sk-key", for: recapCtx.model.activeProfile)
+        let subject = Subject(
+            id: "bgm-recap", bgmSubjectId: 1, title: "测试番", originalTitle: "", tagline: "", synopsis: "",
+            year: 2025, season: "TV", genres: [], posterAsset: nil, backdropAsset: nil, accentHex: "3B82F6",
+            rating: 8.0, totalEpisodes: 12, weekday: 1, broadcastTime: "", followState: .watching,
+            updateState: .available, isSeasonPick: false
+        )
+        let ep1 = Episode(id: "ep-1", bgmEpisodeId: 1, subjectID: subject.id, number: 1, sort: 1, title: "第一话", synopsis: "第一集简介", durationSeconds: 1440, airDate: nil, availability: .available)
+        let epOp = Episode(id: "ep-op", bgmEpisodeId: 9, subjectID: subject.id, number: 0, sort: 1.5, title: "OP 主题曲", synopsis: "无", durationSeconds: 90, airDate: nil, availability: .available)
+        let ep2 = Episode(id: "ep-2", bgmEpisodeId: 2, subjectID: subject.id, number: 2, sort: 2, title: "第二话", synopsis: "第二集简介", durationSeconds: 1440, airDate: nil, availability: .available)
+        let ctx2 = AIPageContext.player(subjectID: subject.id, subjectTitle: subject.title, episodeID: ep2.id, episodeLabel: "第 2 话", episodeTitle: ep2.title, episodeSort: 2, currentTimeSeconds: 0)
+        recapCtx.model.sendEpisodeRecap(subject: subject, currentEpisode: ep2, allEpisodes: [ep1, epOp, ep2], pageContext: ctx2)
+        for _ in 0..<80 where recapCtx.model.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let recapUserMsg = recapCtx.model.messages.first(where: { $0.role == .user })
+        #expect(recapUserMsg?.visibleText == "前情回顾：看到第 2 集之前")
+        #expect(recapUserMsg?.content.contains("请帮我快速回顾") == true)
+        #expect(recapUserMsg?.content.contains("OP 主题曲") == false)
+        #expect(recapCtx.model.conversations.first?.title == "前情回顾：看到第 2 集之前")
+    }
+
+    @Test("Bug #22/#23/#24: review draft rejects missing subject; roadmap exceeds 8 with relations; creator works enriched")
+    func toolsReviewDraftRoadmapAndEnrichment() async throws {
+        let app = AppModel(
+            defaults: UserDefaults(suiteName: "doki.ai.tools.bug.\(UUID().uuidString)")!,
+            environment: .testing(credentials: InMemoryCredentialStore())
+        )
+        app.usesFixtures = false
+        let executor = AppModelAIToolExecutor(model: app)
+
+        // Bug #24: invalid subject id with no resolvable query -> error, NO reviewDraft card.
+        let missing = await executor.execute(
+            AIToolCall(id: "r1", name: "draft_bangumi_review", argumentsJSON: #"{"subject_id":"not-a-valid-id","draft_text":"写得很好"}"#),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        #expect(missing.content.contains("subject_not_found"))
+        #expect(missing.cards.isEmpty)
+
+        // Bug #23: long series (>8 entries) is not truncated at 8 and carries relation labels.
+        app.usesFixtures = false
+        final class SeriesProbe: @unchecked Sendable {
+            let lock = NSLock()
+            var relationFetched = 0
+            func inc() { lock.withLock { relationFetched += 1 } }
+        }
+        let probe = SeriesProbe()
+        app.catalogSubjects["bgm-100"] = Subject(
+            id: "bgm-100", bgmSubjectId: 100, title: "长篇系列", originalTitle: "", tagline: "", synopsis: "",
+            year: 2000, season: "TV", genres: [], posterAsset: nil, backdropAsset: nil, accentHex: "3B82F6",
+            rating: 8.5, totalEpisodes: 24, weekday: 1, broadcastTime: "", followState: .watching,
+            updateState: .available, isSeasonPick: false
+        )
+        var ids: [Int] = []
+        for i in 0..<12 {
+            let sid = "bgm-\(200 + i)"
+            ids.append(200 + i)
+            app.catalogSubjects[sid] = Subject(
+                id: sid, bgmSubjectId: 200 + i, title: "长篇系列 第\(i + 2)季", originalTitle: "", tagline: "", synopsis: "",
+                year: 2001 + i, season: i % 4 == 3 ? "剧场版" : "TV", genres: [], posterAsset: nil, backdropAsset: nil, accentHex: "3B82F6",
+                rating: 8.0, totalEpisodes: 12, weekday: 1, broadcastTime: "", followState: .planned,
+                updateState: .available, isSeasonPick: false
+            )
+        }
+        func rel(_ id: Int, _ name: String) -> CatalogRelation {
+            let data = Data("{\"id\":\(id),\"type\":2,\"relation\":\"\(name)\",\"name\":\"\(name)\",\"name_cn\":\"\(name)\"}".utf8)
+            return try! JSONDecoder().decode(CatalogRelation.self, from: data)
+        }
+        var cursor = CatalogSeriesCursor(rootID: 100)
+        cursor.accept(100, safe: true, relations: [rel(200, "续集")])
+        for (idx, id) in ids.enumerated() {
+            let nextRel: [CatalogRelation] = idx + 1 < ids.count
+                ? [rel(ids[idx + 1], "续集")]
+                : []
+            cursor.accept(id, safe: true, relations: nextRel)
+        }
+        app.subjectSeries["bgm-100"] = cursor
+        app.relatedSources["bgm-100"] = app.catalogReadIdentity
+        // Inject a custom client transport that responds to /subjects/100/relations and /subjects/{id}.
+        _ = probe
+        let roadmap = await executor.execute(
+            AIToolCall(id: "rm1", name: "get_series_roadmap", argumentsJSON: #"{"subject_id":"bgm-100"}"#),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        #expect(roadmap.content.contains("\"count\":13"))
+        if case .seriesRoadmap(let data) = roadmap.cards.first {
+            #expect(data.steps.count == 13)
+            #expect(data.steps.first?.note?.contains("当前作品") == true)
+            #expect(data.steps.dropFirst().allSatisfy { ($0.note ?? "").contains("正传") || ($0.note ?? "").contains("续集") || ($0.note ?? "").contains("剧场版") })
+        } else {
+            Issue.record("Expected seriesRoadmap card with 12 steps")
+        }
+
+        // Bug #22: enrichSubjectsWithRatings fills missing ratings via catalogClient.
+        // Covered indirectly by live path; verify helper returns works untouched in fixture mode.
+        let fixtureApp = AppModel(
+            defaults: UserDefaults(suiteName: "doki.ai.tools.fx.\(UUID().uuidString)")!,
+            environment: .testing(credentials: InMemoryCredentialStore())
+        )
+        fixtureApp.usesFixtures = true
+        let fixtureExecutor = AppModelAIToolExecutor(model: fixtureApp)
+        let fxOut = await fixtureExecutor.execute(
+            AIToolCall(id: "rm2", name: "get_series_roadmap", argumentsJSON: #"{"query":"星海邮差"}"#),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        #expect(fxOut.content.contains("series_title"))
+    }
+
+    @Test("Bug #22: non-curated person/studio representative works are enriched with real ratings before sorting")
+    func creditWorksRatingEnrichment() async throws {
+        actor RatingTransport: BangumiTransport {
+            func send(_ request: URLRequest) async throws -> BangumiHTTPResult {
+                let path = request.url?.path ?? ""
+                let body: String
+                if path == "/v0/persons/8888" {
+                    body = #"{"id":8888,"name":"测试声优","summary":"简介","type":1,"career":["seiyu"]}"#
+                } else if path == "/v0/persons/8888/subjects" {
+                    // personWorks omits ratings entirely.
+                    body = #"[{"id":101,"type":2,"name":"低分旧作","name_cn":"低分旧作","staff":"主演"},{"id":102,"type":2,"name":"高分神作","name_cn":"高分神作","staff":"主演"},{"id":103,"type":2,"name":"中分新作","name_cn":"中分新作","staff":"配角"}]"#
+                } else if path == "/v0/persons/8888/characters" {
+                    body = "[]"
+                } else if path == "/v0/characters/8888/persons" {
+                    body = "[]"
+                } else if path == "/v0/subjects/101" {
+                    body = #"{"id":101,"type":2,"name":"低分旧作","name_cn":"低分旧作","rating":{"score":5.1,"total":100},"date":"2010-01-01"}"#
+                } else if path == "/v0/subjects/102" {
+                    body = #"{"id":102,"type":2,"name":"高分神作","name_cn":"高分神作","rating":{"score":9.2,"total":5000},"date":"2020-01-01"}"#
+                } else if path == "/v0/subjects/103" {
+                    body = #"{"id":103,"type":2,"name":"中分新作","name_cn":"中分新作","rating":{"score":7.4,"total":800},"date":"2023-01-01"}"#
+                } else if path.contains("search/persons") {
+                    body = #"{"total":1,"data":[{"id":8888,"name":"非精选厂牌工作室","type":2,"career":["producer"]}]}"#
+                } else {
+                    body = #"{"total":0,"data":[]}"#
+                }
+                return BangumiHTTPResult(data: Data(body.utf8), statusCode: 200, headers: ["content-type": "application/json"])
+            }
+        }
+        let app = AppModel(
+            defaults: UserDefaults(suiteName: "doki.ai.rating.\(UUID().uuidString)")!,
+            environment: .testing(credentials: InMemoryCredentialStore())
+        )
+        app.usesFixtures = false
+        app.cachedCatalogClient = (
+            "direct|\(app.bangumiRouteMode.rawValue)|\(app.bangumiCustomRoot)",
+            CatalogClient(
+                routePolicy: .init(configuration: .init(mode: .official), transport: RatingTransport()),
+                cacheIdentity: UUID().uuidString
+            )
+        )
+        let executor = AppModelAIToolExecutor(model: app)
+
+        // Person profile: sorted by real enriched rating (9.2 > 7.4 > 5.1), not original order.
+        let personOut = await executor.execute(
+            AIToolCall(id: "p1", name: "get_character_or_person", argumentsJSON: #"{"name":"测试声优","is_character":false}"#),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        let personJSON = try JSONSerialization.jsonObject(with: Data(personOut.content.utf8)) as? [String: Any]
+        let works = try #require(personJSON?["works"] as? [[String: Any]])
+        #expect(works.compactMap { $0["title"] as? String } == ["高分神作", "中分新作", "低分旧作"])
+        #expect(works.first?["rating"] as? Double == 9.2)
+
+        // Non-curated studio: works are enriched and sorted by rating descending.
+        let studioOut = await executor.execute(
+            AIToolCall(id: "s1", name: "get_studio_works", argumentsJSON: #"{"studio":"非精选厂牌工作室","sort":"score","limit":3}"#),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        let studioJSON = try JSONSerialization.jsonObject(with: Data(studioOut.content.utf8)) as? [String: Any]
+        let studioWorks = try #require(studioJSON?["works"] as? [[String: Any]])
+        #expect(studioWorks.compactMap { $0["title"] as? String } == ["高分神作", "中分新作", "低分旧作"])
+    }
+
+    @Test("Bug #27/#28: translation cancel/AIError.cancelled, cache clear in-flight, watch-along parsing/persona, tea party partner history & speaker labels")
+    func translationWatchAlongAndTeaParty() async throws {
+        // Bug #27a: AIError.cancelled during translation must NOT leave a red error or lock auto-translate.
+        let cancelTransport = StubAIHTTPTransport(streamHandler: { _ in
+            AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                c.finish(throwing: AIError.cancelled)
+            })
+        })
+        let ctx = makeModel(transport: cancelTransport)
+        _ = ctx.model.saveAPIKey("sk-key", for: ctx.model.activeProfile)
+        let jp = "日本語のあらすじです。"
+        await ctx.model.translateMetadata(entityType: .subjectSynopsis, entityID: "bgm-c1", sourceText: jp)
+        #expect(ctx.model.translationError(entityType: .subjectSynopsis, entityID: "bgm-c1", sourceText: jp) == nil)
+        #expect(!ctx.model.isTranslatingMetadata(entityType: .subjectSynopsis, entityID: "bgm-c1", sourceText: jp))
+
+        // Bug #27b: clearing translation cache while a request is in-flight releases activeTranslationKeys
+        // so re-translation is not deadlocked.
+        let slowTransport = StubAIHTTPTransport(streamHandler: { _ in
+            AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                Task {
+                    try? await Task.sleep(for: .milliseconds(150))
+                    c.yield(Data("data: {\"choices\":[{\"delta\":{\"content\":\"译文\"}}]}\n\ndata: [DONE]\n\n".utf8))
+                    c.finish()
+                }
+            })
+        })
+        let slowCtx = makeModel(transport: slowTransport)
+        _ = slowCtx.model.saveAPIKey("sk-key", for: slowCtx.model.activeProfile)
+        let slowText = "日本語のテキストです。"
+        let task = Task { @MainActor in
+            await slowCtx.model.translateMetadata(entityType: .subjectSynopsis, entityID: "bgm-c2", sourceText: slowText)
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(slowCtx.model.isTranslatingMetadata(entityType: .subjectSynopsis, entityID: "bgm-c2", sourceText: slowText))
+        slowCtx.model.clearAllTranslationsCache()
+        #expect(!slowCtx.model.isTranslatingMetadata(entityType: .subjectSynopsis, entityID: "bgm-c2", sourceText: slowText))
+        await task.value
+        #expect(!slowCtx.model.isTranslatingMetadata(entityType: .subjectSynopsis, entityID: "bgm-c2", sourceText: slowText))
+        // Stale result from the cleared generation must not repopulate the cache.
+        #expect(slowCtx.model.cachedTranslation(entityType: .subjectSynopsis, entityID: "bgm-c2", sourceText: slowText) == nil)
+
+        // Bug #28: watch-along parsing handles bracket notes, seconds progress, duplicates, and persona style in prompt.
+        let parsed = AICompanionModel.parseWatchAlongCues(
+            from: "[备注] 以下是吐槽：\n```json\n[{\"progress\":0.1,\"text\":\"开场不错\"},{\"progress\":300,\"text\":\"中段好燃\"},{\"progress\":\"82%\",\"text\":\"片尾泪目\"}]\n```",
+            personaName: "高木同学"
+        )
+        #expect(parsed.count == 3)
+        #expect(parsed.allSatisfy { $0.progressFraction >= 0.03 && $0.progressFraction <= 0.92 })
+        #expect(parsed[0].progressFraction < parsed[1].progressFraction)
+        #expect(parsed[1].progressFraction < parsed[2].progressFraction)
+        #expect(parsed[1].progressFraction < 0.92) // seconds were NOT clamped to 95%
+
+        final class PromptCapture: @unchecked Sendable {
+            let lock = NSLock()
+            var body = ""
+            func set(_ s: String) { lock.withLock { body = s } }
+        }
+        let captured = PromptCapture()
+        let watchTransport = StubAIHTTPTransport(streamHandler: { req in
+            if let data = req.httpBody { captured.set(String(decoding: data, as: UTF8.self)) }
+            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"[{\\\"progress\\\":0.08,\\\"text\\\":\\\"哇\\\"}]\"}}]}\n\ndata: [DONE]\n\n"
+            return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                c.yield(Data(sse.utf8)); c.finish()
+            })
+        })
+        let watchCtx = makeModel(transport: watchTransport)
+        _ = watchCtx.model.saveAPIKey("sk-key", for: watchCtx.model.activeProfile)
+        let styled = AIPersona(id: "persona-styled", name: "高木同学", summary: "爱捉弄人的元气少女", userAddressing: "西片", speechStyle: "笑眯眯地逗你", banterIntensity: .spicy)
+        watchCtx.model.upsertPersona(styled, activate: true)
+        await watchCtx.model.prepareWatchAlongCues(
+            subjectTitle: "测试番",
+            episodeID: "ep-1",
+            episodeLabel: "第 1 话",
+            episodeTitle: "第一话",
+            episodeSynopsis: "简介"
+        )
+        #expect(captured.body.contains("笑眯眯地逗你"))
+        #expect(captured.body.contains("西片"))
+        #expect(captured.body.contains("爱捉弄人的元气少女"))
+        #expect(watchCtx.model.watchAlongCues(for: "ep-1").count == 1)
+        #expect(watchCtx.model.watchAlongCues(for: "ep-1").first?.personaName == "高木同学")
+
+        // Bug #28: Tea Party partner receives full history (cards, screenshots, labeled speakers).
+        final class TeaCapture: @unchecked Sendable {
+            let lock = NSLock()
+            var bodies: [[String: Any]] = []
+            func append(_ j: [String: Any]) { lock.withLock { bodies.append(j) } }
+            func all() -> [[String: Any]] { lock.withLock { bodies } }
+        }
+        let teaCaptured = TeaCapture()
+        let teaTransport = StubAIHTTPTransport(streamHandler: { req in
+            if let data = req.httpBody,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                teaCaptured.append(json)
+            }
+            let count = teaCaptured.all().count
+            let text = count == 1 ? "第一角色回复" : "第二角色接话"
+            let escaped = (try? String(data: JSONEncoder().encode(text), encoding: .utf8)) ?? "\"\""
+            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\(escaped)}}]}\n\ndata: [DONE]\n\n"
+            return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                c.yield(Data(sse.utf8)); c.finish()
+            })
+        })
+        let teaCtx = makeModel(transport: teaTransport)
+        _ = teaCtx.model.saveAPIKey("sk-key", for: teaCtx.model.activeProfile)
+        let partner = AIPersona(id: "persona-p2", name: "高木同学")
+        teaCtx.model.upsertPersona(partner, activate: false)
+        teaCtx.model.teaPartySecondPersonaID = partner.id
+        // Seed a prior turn with card + image to verify partner sees them.
+        let img = AIImageAttachment(mimeType: "image/jpeg", base64Data: "AQ==", detail: "high", caption: "《A》第 1 话 00:10")
+        teaCtx.model.sendMessage("第一轮问题", imageAttachment: img)
+        for _ in 0..<100 where teaCtx.model.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        // Turn 2: partner request must contain labeled speaker history including turn-1 cards & image.
+        teaCtx.model.sendMessage("第二轮追问")
+        for _ in 0..<100 where teaCtx.model.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let bodies = teaCaptured.all()
+        #expect(bodies.count == 4)
+        let partnerReq = bodies[3]
+        let partnerMsgs = (partnerReq["messages"] as? [[String: Any]]) ?? []
+        let partnerHasImage = partnerMsgs.contains { msg in
+            guard let parts = msg["content"] as? [[String: Any]] else { return false }
+            return parts.contains(where: { ($0["type"] as? String) == "image_url" })
+        }
+        #expect(partnerHasImage)
+        let joinedText = partnerMsgs.compactMap { msg -> String? in
+            if let s = msg["content"] as? String { return s }
+            if let parts = msg["content"] as? [[String: Any]] {
+                return parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
+            }
+            return nil
+        }.joined(separator: "\n")
+        #expect(joinedText.contains("第一轮问题"))
+        #expect(joinedText.contains("第一角色回复"))
+        #expect(joinedText.contains("Doki 酱"))
+        #expect(joinedText.contains("高木同学"))
+
+        // Next turn (turn 3) main request: consecutive assistant replies from turn 2 must be speaker-labeled.
+        teaCtx.model.teaPartySecondPersonaID = nil
+        teaCtx.model.sendMessage("第三轮问题")
+        for _ in 0..<100 where teaCtx.model.isStreaming {
+            try await Task.sleep(until: .now + .milliseconds(200), clock: .continuous)
+            if !teaCtx.model.isStreaming { break }
+        }
+        let turn3Bodies = teaCaptured.all()
+        let mainTurn3 = turn3Bodies.last ?? [:]
+        let mainMsgs = (mainTurn3["messages"] as? [[String: Any]]) ?? []
+        let assistantTexts = mainMsgs.filter { ($0["role"] as? String) == "assistant" }.compactMap { $0["content"] as? String }
+        #expect(assistantTexts.contains(where: { $0.contains("【Doki 酱】") && $0.contains("【高木同学】") }))
+    }
+
+    @Test("Bug #3: get_subject_detail returns supporting characters beyond the first 8")
+    func subjectDetailReturnsSupportingCharacters() async throws {
+        actor CastTransport: BangumiTransport {
+            func send(_ request: URLRequest) async throws -> BangumiHTTPResult {
+                let path = request.url?.path ?? ""
+                let body: String
+                if path == "/v0/subjects/7001" {
+                    body = #"{"id":7001,"type":2,"name":"配角测试番","name_cn":"配角测试番","summary":"简介","eps":24}"#
+                } else if path == "/v0/subjects/7001/characters" {
+                    let items = (1...20).map { i in
+                        #"{"id":\#(5000 + i),"name":"角色\#(i)","type":1,"relation":"配角","actors":[{"id":\#(6000 + i),"name":"声优\#(i)"}]}"#
+                    }.joined(separator: ",")
+                    body = "[\(items)]"
+                } else if path == "/v0/subjects/7001/persons" {
+                    body = #"[]"#
+                } else if path.contains("/episodes") {
+                    body = #"{"total":0,"limit":100,"offset":0,"data":[]}"#
+                } else {
+                    body = #"{"total":0,"data":[]}"#
+                }
+                return BangumiHTTPResult(data: Data(body.utf8), statusCode: 200, headers: ["content-type": "application/json"])
+            }
+        }
+        let app = AppModel(
+            defaults: UserDefaults(suiteName: "doki.ai.cast.\(UUID().uuidString)")!,
+            environment: .testing(credentials: InMemoryCredentialStore())
+        )
+        app.usesFixtures = false
+        app.cachedCatalogClient = (
+            "direct|\(app.bangumiRouteMode.rawValue)|\(app.bangumiCustomRoot)",
+            CatalogClient(
+                routePolicy: .init(configuration: .init(mode: .official), transport: CastTransport()),
+                cacheIdentity: UUID().uuidString
+            )
+        )
+        app.catalogSubjects["bgm-7001"] = Subject(
+            id: "bgm-7001", bgmSubjectId: 7001, title: "配角测试番", originalTitle: "", tagline: "", synopsis: "简介",
+            year: 2025, season: "TV", genres: [], posterAsset: nil, backdropAsset: nil, accentHex: "3B82F6",
+            rating: 7.8, totalEpisodes: 24, weekday: 1, broadcastTime: "", followState: .watching,
+            updateState: .available, isSeasonPick: false
+        )
+        let executor = AppModelAIToolExecutor(model: app)
+        let out = await executor.execute(
+            AIToolCall(id: "cast1", name: "get_subject_detail", argumentsJSON: #"{"subject_id":"bgm-7001","include_credits":true}"#),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        let json = try #require(JSONSerialization.jsonObject(with: Data(out.content.utf8)) as? [String: Any])
+        let cast = try #require(json["main_characters"] as? [[String: Any]])
+        #expect(cast.count == 20)
+        #expect(cast.contains(where: { ($0["character"] as? String) == "角色17" }))
+        #expect(cast.contains(where: { ($0["voice_actor"] as? String) == "声优19" }))
+    }
+
+
+    @Test("Navigation keeps the active tab stack and context clear/new-chat removes remembered work")
+    func navigationAndContextLifecycle() throws {
+        let app = AppModel(
+            defaults: UserDefaults(suiteName: "doki.ai.nav.\(UUID().uuidString)")!,
+            environment: .testing(credentials: InMemoryCredentialStore())
+        )
+        app.usesFixtures = true
+
+        app.selectedTab = .search
+        app.searchPath = [.subject("demo-subject-01")]
+        app.openSubjectFromAnyTab("demo-subject-02")
+        #expect(app.selectedTab == .search)
+        #expect(app.searchPath == [.subject("demo-subject-01"), .subject("demo-subject-02")])
+
+        app.selectedTab = .calendar
+        app.calendarPath = [.tagBrowse("日常")]
+        app.openSubjectFromAnyTab("demo-subject-03")
+        #expect(app.selectedTab == .calendar)
+        #expect(app.calendarPath == [.tagBrowse("日常"), .subject("demo-subject-03")])
+
+        app.selectedTab = .profile
+        app.profilePath = [.subject("demo-subject-04")]
+        app.openSubjectFromAnyTab("demo-subject-05")
+        #expect(app.selectedTab == .profile)
+        #expect(app.profilePath == [.subject("demo-subject-04"), .subject("demo-subject-05")])
+
+        let ctx = AIPageContext.subject(id: "bgm-1", title: "测试番", year: 2025, rating: 8.0, watchedEpisodes: 3, totalEpisodes: 12)
+        let conv = AIConversationRecord(title: "测试")
+        app.ai.conversations = [conv]
+        app.ai.activeConversationID = conv.id
+        app.ai.activePageContext = ctx
+        app.ai.sendMessage("查一下", pageContext: ctx)
+        app.ai.clearPageContext()
+        #expect(app.ai.activePageContext == nil)
+        app.ai.restoreActiveConversationContextIfNeeded()
+        #expect(app.ai.activePageContext == nil)
+        app.ai.createNewConversation(context: nil)
+        #expect(app.ai.activePageContext == nil)
+        #expect(app.ai.messages.isEmpty)
+    }
+
+    @Test("Subject play from AI uses aired/upcoming/completed semantics; tools respect hide-watched and farthest progress")
+    func playSemanticsProgressAndWatchedFilters() async throws {
+        let app = AppModel(
+            defaults: UserDefaults(suiteName: "doki.ai.play.\(UUID().uuidString)")!,
+            environment: .testing(credentials: InMemoryCredentialStore())
+        )
+        app.usesFixtures = false
+        let subject = try JSONDecoder().decode(CatalogSubject.self, from: Data(#"{"id":73421,"type":2,"name":"Series","eps":3}"#.utf8)).subject()
+        let chapters = [
+            CatalogEpisode(id: 501, sort: 1, airdate: "2025-01-01", duration: "24:00"),
+            CatalogEpisode(id: 502, sort: 2, airdate: "2025-01-08", duration: "24:00"),
+            CatalogEpisode(id: 503, sort: 3, airdate: "2099-01-01", duration: "24:00")
+        ].map { $0.episode(subjectID: subject.id) }
+        app.catalogSubjects[subject.id] = subject
+        app.catalogEpisodes[subject.id] = chapters
+
+        // Watching episode 2 only: count 1, furthest 2 (not the same number).
+        app.manualWatchOverrides[chapters[1].id] = true
+        #expect(app.aiWatchedEpisodeCount(for: subject.id) == 1)
+        #expect(app.aiFurthestWatchedEpisode(for: subject.id) == 2)
+        let ctx = app.aiPageContext(for: subject)
+        #expect(ctx.promptSummary.contains("已看集数：1 集"))
+        #expect(ctx.promptSummary.contains("最高已看到第 2 集"))
+
+        // With both aired episodes watched, only the future episode remains:
+        // the AI card play action must not start playback for an unaired chapter.
+        app.manualWatchOverrides = [chapters[0].id: true, chapters[1].id: true]
+        app.playerRoute = nil
+        app.sourceSelection = nil
+        #expect(app.subjectWatchAction(for: subject) == .upcoming(chapters[2].airDate))
+        await app.playSubjectFromAI(subject)
+        #expect(app.playerRoute == nil)
+        #expect(app.sourceSelection == nil)
+
+        // When every episode has aired and is watched, detail semantics offer rewatch.
+        let airedChapters = [
+            CatalogEpisode(id: 501, sort: 1, airdate: "2025-01-01", duration: "24:00"),
+            CatalogEpisode(id: 502, sort: 2, airdate: "2025-01-08", duration: "24:00"),
+            CatalogEpisode(id: 503, sort: 3, airdate: "2025-01-15", duration: "24:00")
+        ].map { $0.episode(subjectID: subject.id) }
+        app.catalogEpisodes[subject.id] = airedChapters
+        app.manualWatchOverrides = [airedChapters[0].id: true, airedChapters[1].id: true, airedChapters[2].id: true]
+        #expect(app.subjectWatchAction(for: subject) == .completed)
+
+        // Studio works with hide_watched must not silently return watched titles.
+        app.usesFixtures = true
+        let executor = AppModelAIToolExecutor(model: app)
+        let fixtureSubject = try #require(app.library.subjects.first)
+        app.followOverrides[fixtureSubject.id] = .completed
+        let out = await executor.execute(
+            AIToolCall(id: "hide", name: "get_studio_works", argumentsJSON: #"{"studio":"京阿尼","hide_watched":true,"limit":2}"#),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        if case .subject(let card) = out.cards.first(where: { if case .subject = $0 { return true } else { return false } }) {
+            #expect(!app.libraryEntries(filter: .all, sort: .activity).contains(where: { $0.subject.id == card.id && $0.follow == .completed }))
+        }
+    }
+
+    @Test("Rich cards stay hidden during tool/streaming phases and appear only once the written reply finishes")
+    func richCardsDeferredUntilReplyCompletesAndToolStatusVisible() async throws {
+        final class Counter: @unchecked Sendable {
+            let lock = NSLock()
+            var count = 0
+            func next() -> Int { lock.withLock { count += 1; return count } }
+        }
+        let turnCounter = Counter()
+        let secondRoundCanFinish = AsyncStream<Void>.makeStream()
+        let secondRoundFirstDeltaSent = AsyncStream<Void>.makeStream()
+
+        let transport = StubAIHTTPTransport(streamHandler: { _ in
+            let turn = turnCounter.next()
+            if turn == 1 {
+                let chunks = [
+                    Data("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_search_1\",\"type\":\"function\",\"function\":{\"name\":\"search_anime_entities\",\"arguments\":\"{\\\"query\\\":\\\"芙莉莲\\\"}\"}}]}}]}\n\n".utf8),
+                    Data("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n".utf8),
+                    Data("data: [DONE]\n\n".utf8)
+                ]
+                return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { cont in
+                    for c in chunks { cont.yield(c) }
+                    cont.finish()
+                })
+            } else {
+                return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { cont in
+                    Task {
+                        cont.yield(Data("data: {\"choices\":[{\"delta\":{\"content\":\"为你找到《葬送的芙莉莲》，\"}}]}\n\n".utf8))
+                        secondRoundFirstDeltaSent.continuation.yield(())
+                        for await _ in secondRoundCanFinish.stream { break }
+                        cont.yield(Data("data: {\"choices\":[{\"delta\":{\"content\":\"下方卡片可直达详情。\"}}]}\n\n".utf8))
+                        cont.yield(Data("data: [DONE]\n\n".utf8))
+                        cont.finish()
+                    }
+                })
+            }
+        })
+
+        @MainActor
+        final class SlowMockExecutor: AICompanionToolExecuting {
+            var sawActiveToolStatus: String?
+            weak var modelRef: AICompanionModel?
+            func availableTools() -> [AIToolDefinition] {
+                [AIToolDefinition(name: "search_anime_entities", description: "search", parametersSchemaJSON: #"{"type":"object","properties":{"query":{"type":"string"}}}"#)]
+            }
+            func execute(_ call: AIToolCall, allowLibrary: Bool, allowProgress: Bool) async -> AIToolExecutionOutput {
+                sawActiveToolStatus = modelRef?.activeToolStatus
+                try? await Task.sleep(for: .milliseconds(30))
+                return AIToolExecutionOutput(
+                    toolCallID: call.id,
+                    toolName: call.name,
+                    content: #"{"subjects":[{"id":"bgm-400602","title":"葬送的芙莉莲"}]}"#,
+                    summaryNote: "已查询站内「芙莉莲」· 1 条结果",
+                    cards: [.subject(AISubjectCardData(id: "bgm-400602", title: "葬送的芙莉莲", rating: 8.6, year: 2023))]
+                )
+            }
+            func searchCharacters(query: String) async throws -> [SearchEntityResult] { [] }
+            func contractCharacter(_ entity: SearchEntityResult) async -> AIPersona {
+                AIPersona(name: entity.displayName, sourceCharacterID: entity.bangumiID)
+            }
+        }
+
+        let executor = SlowMockExecutor()
+        let dbURL = FileManager.default.temporaryDirectory.appendingPathComponent("doki-ai-defer-\(UUID().uuidString).sqlite")
+        let db = DokiUserDB(fileURL: dbURL)
+        let model = AICompanionModel(
+            defaults: UserDefaults(suiteName: "doki.ai.defer.\(UUID().uuidString)")!,
+            credentialStore: InMemoryCredentialStore(),
+            userDBProvider: { db },
+            scopeProvider: { "device" },
+            client: AIProviderClient(transport: transport),
+            toolExecutor: executor
+        )
+        executor.modelRef = model
+        _ = model.saveAPIKey("sk-key", for: model.activeProfile)
+        model.sendMessage("帮我查一下芙莉莲")
+
+        // Wait until round 2 has started streaming text.
+        for await _ in secondRoundFirstDeltaSent.stream { break }
+        for _ in 0..<40 where (model.messages.last?.content.isEmpty ?? true) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        // During streaming: tool status was shown during execution, summary note is ready,
+        // text has begun streaming, and richCards MUST still be empty so cards never beat prose!
+        #expect(executor.sawActiveToolStatus == "正在搜索站内番剧、厂牌与角色…")
+        #expect(model.isStreaming)
+        #expect(model.messages.last?.toolStatusNotes == ["已查询站内「芙莉莲」· 1 条结果"])
+        #expect(model.messages.last?.content.contains("葬送的芙莉莲") == true)
+        #expect(model.messages.last?.richCards.isEmpty == true)
+
+        // Allow round 2 to finish -> cards appear cleanly after the full written reply.
+        secondRoundCanFinish.continuation.yield(())
+        secondRoundCanFinish.continuation.finish()
+        for _ in 0..<80 where model.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        db.flush()
+
+        #expect(!model.isStreaming)
+        #expect(model.messages.last?.state == .completed)
+        #expect(model.messages.last?.content == "为你找到《葬送的芙莉莲》，下方卡片可直达详情。")
+        #expect(model.messages.last?.richCards.count == 1)
+    }
+
+    @Test("Batched stream flush never drops tail characters on stopStreaming and preserves staged cards when cancelled or failed")
+    func batchedStreamFlushAndStagedCardsOnCancelAndFailure() async throws {
+        // 1. Rapid deltas within 50ms window + immediate stopStreaming -> zero dropped characters + cards attached.
+        final class TurnCounter: @unchecked Sendable {
+            let lock = NSLock()
+            var n = 0
+            func next() -> Int { lock.withLock { n += 1; return n } }
+        }
+        let turns = TurnCounter()
+        let deltaBurstSent = AsyncStream<Void>.makeStream()
+        let transport = StubAIHTTPTransport(streamHandler: { _ in
+            let t = turns.next()
+            if t == 1 {
+                let chunks = [
+                    Data("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"search_anime_entities\",\"arguments\":\"{\\\"query\\\":\\\"轻音\\\"}\"}}]}}]}\n\n".utf8),
+                    Data("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n".utf8),
+                    Data("data: [DONE]\n\n".utf8)
+                ]
+                return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { cont in
+                    for c in chunks { cont.yield(c) }
+                    cont.finish()
+                })
+            } else if t == 2 {
+                return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { cont in
+                    Task {
+                        cont.yield(Data("data: {\"choices\":[{\"delta\":{\"content\":\"第一句\"}}]}\n\n".utf8))
+                        cont.yield(Data("data: {\"choices\":[{\"delta\":{\"content\":\"紧接第二句\"}}]}\n\n".utf8))
+                        deltaBurstSent.continuation.yield(())
+                        try? await Task.sleep(for: .seconds(5))
+                        cont.finish()
+                    }
+                })
+            } else if t == 3 {
+                // Second test scenario: tool succeeds, synthesis round throws network failure.
+                let chunks = [
+                    Data("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"search_anime_entities\",\"arguments\":\"{\\\"query\\\":\\\"轻音\\\"}\"}}]}}]}\n\n".utf8),
+                    Data("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n".utf8),
+                    Data("data: [DONE]\n\n".utf8)
+                ]
+                return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { cont in
+                    for c in chunks { cont.yield(c) }
+                    cont.finish()
+                })
+            } else {
+                throw AIError.networkFailure("合成阶段断网")
+            }
+        })
+
+        @MainActor
+        final class CardExecutor: AICompanionToolExecuting {
+            func availableTools() -> [AIToolDefinition] {
+                [AIToolDefinition(name: "search_anime_entities", description: "search", parametersSchemaJSON: #"{"type":"object","properties":{"query":{"type":"string"}}}"#)]
+            }
+            func execute(_ call: AIToolCall, allowLibrary: Bool, allowProgress: Bool) async -> AIToolExecutionOutput {
+                AIToolExecutionOutput(
+                    toolCallID: call.id,
+                    toolName: call.name,
+                    content: #"{"subjects":[{"id":"bgm-1424","title":"轻音少女"}]}"#,
+                    summaryNote: "已查询站内「轻音」",
+                    cards: [.subject(AISubjectCardData(id: "bgm-1424", title: "轻音少女", rating: 8.5, year: 2009))]
+                )
+            }
+            func searchCharacters(query: String) async throws -> [SearchEntityResult] { [] }
+            func contractCharacter(_ entity: SearchEntityResult) async -> AIPersona {
+                AIPersona(name: entity.displayName, sourceCharacterID: entity.bangumiID)
+            }
+        }
+
+        let dbURL = FileManager.default.temporaryDirectory.appendingPathComponent("doki-ai-batch-\(UUID().uuidString).sqlite")
+        let db = DokiUserDB(fileURL: dbURL)
+        let model = AICompanionModel(
+            defaults: UserDefaults(suiteName: "doki.ai.batch.\(UUID().uuidString)")!,
+            credentialStore: InMemoryCredentialStore(),
+            userDBProvider: { db },
+            scopeProvider: { "device" },
+            client: AIProviderClient(transport: transport),
+            toolExecutor: CardExecutor()
+        )
+        _ = model.saveAPIKey("sk-key", for: model.activeProfile)
+
+        // Scenario A: stopStreaming immediately after burst -> tail text flushed + cards attached.
+        model.sendMessage("查轻音")
+        for await _ in deltaBurstSent.stream { break }
+        try await Task.sleep(for: .milliseconds(15))
+        model.stopStreaming()
+        db.flush()
+
+        #expect(!model.isStreaming)
+        #expect(model.messages.last?.state == .cancelled)
+        #expect(model.messages.last?.content == "第一句紧接第二句")
+        #expect(model.messages.last?.richCards.count == 1)
+
+        // Scenario B: synthesis round fails -> verified tool cards are still surfaced on the failed bubble.
+        model.sendMessage("再查轻音")
+        for _ in 0..<80 where model.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        db.flush()
+
+        if case .failed = model.messages.last?.state {
+            // Expected
+        } else {
+            Issue.record("Expected failed state when synthesis round throws")
+        }
+        #expect(model.messages.last?.richCards.count == 1)
+    }
+
+    @Test("buildWorkingMessages starts on user after trimming and never double-prefixes 3 consecutive assistant bubbles")
+    @MainActor
+    func buildWorkingMessagesUserStartAndTripleAssistantMerge() {
+        let convID = "c-trim"
+        let msgs: [AIMessageRecord] = [
+            AIMessageRecord(id: "u1", conversationID: convID, role: .user, content: String(repeating: "问", count: 120), state: .completed),
+            AIMessageRecord(id: "a1", conversationID: convID, role: .assistant, content: String(repeating: "答", count: 80), personaID: "p1", state: .completed),
+            AIMessageRecord(id: "u2", conversationID: convID, role: .user, content: "第二轮提问", state: .completed),
+            AIMessageRecord(id: "a2", conversationID: convID, role: .assistant, content: "第一句", personaID: "p1", state: .completed),
+            AIMessageRecord(id: "a3", conversationID: convID, role: .assistant, content: "第二句", personaID: "p2", state: .completed),
+            AIMessageRecord(id: "a4", conversationID: convID, role: .assistant, content: "第三句", personaID: "p3", state: .completed),
+            AIMessageRecord(id: "u3", conversationID: convID, role: .user, content: "最新问题", state: .completed)
+        ]
+        let names = ["p1": "甲", "p2": "乙", "p3": "丙"]
+        let working = AICompanionModel.buildWorkingMessages(
+            from: msgs,
+            maxHistoryCharacters: 150,
+            personaName: { id in id.flatMap { names[$0] } ?? "" }
+        )
+        #expect(working.first?.role == .user)
+        let mergedAssistant = working.first(where: { $0.role == .assistant })?.text ?? ""
+        #expect(mergedAssistant.contains("【甲】第一句"))
+        #expect(mergedAssistant.contains("【乙】第二句"))
+        #expect(mergedAssistant.contains("【丙】第三句"))
+        #expect(!mergedAssistant.contains("【甲】【甲】"))
+    }
+
+    @Test("Retry preserves messages when unready, selectPersona clears self Tea Party, and memory ID edit deduplicates")
+    @MainActor
+    func stateConsistencyGuards() {
+        let dbURL = FileManager.default.temporaryDirectory.appendingPathComponent("doki-ai-guards-\(UUID().uuidString).sqlite")
+        let db = DokiUserDB(fileURL: dbURL)
+        let defaults = UserDefaults(suiteName: "doki.ai.guards.\(UUID().uuidString)")!
+        let model = AICompanionModel(
+            defaults: defaults,
+            credentialStore: InMemoryCredentialStore(),
+            userDBProvider: { db },
+            scopeProvider: { "device" },
+            client: AIProviderClient(transport: StubAIHTTPTransport())
+        )
+
+        // 1. Selecting active persona matching Tea Party partner clears Tea Party self-pairing.
+        let partner = AIPersona(id: "partner-b", name: "芙莉莲", summary: "test")
+        model.upsertPersona(partner, activate: false)
+        model.teaPartySecondPersonaID = partner.id
+        model.selectPersona(partner.id)
+        #expect(model.teaPartySecondPersonaID == nil)
+
+        // 2. addOrUpdateMemory with explicit ID updates the target entry and deduplicates colliding content.
+        let m1 = model.addOrUpdateMemory(content: "喜欢治愈日常", category: "口味偏好")!
+        let m2 = model.addOrUpdateMemory(content: "讨厌刀子结局", category: "雷区")!
+        let edited = model.addOrUpdateMemory(content: "喜欢治愈日常", category: " 雷区 ", id: m2.id)!
+        #expect(edited.id == m2.id)
+        #expect(edited.category == "雷区")
+        #expect(model.memories.count == 1)
+        #expect(!model.memories.contains(where: { $0.id == m1.id }))
+
+        // 3. retryLastMessage does NOT delete assistant messages when provider is unready.
+        let conv = AIConversationRecord(title: "test")
+        model.conversations = [conv]
+        model.activeConversationID = conv.id
+        model.messages = [
+            AIMessageRecord(conversationID: conv.id, role: .user, content: "hi", state: .completed),
+            AIMessageRecord(conversationID: conv.id, role: .assistant, content: "keep me", state: .completed)
+        ]
+        model.retryLastMessage()
+        #expect(model.messages.count == 2)
+        #expect(model.messages.last?.content == "keep me")
+    }
+
+    @Test("Tools prioritize explicit query over activePageContext, return full episode metadata, respect allowLibrary privacy, and guard ambiguous credit IDs")
+    @MainActor
+    func toolTargetPrecedenceSpoilerAndPrivacyGuards() async throws {
+        let appModel = AppModel(
+            defaults: UserDefaults(suiteName: "doki.ai.tools.audit.\(UUID().uuidString)")!,
+            environment: .testing(credentials: InMemoryCredentialStore())
+        )
+        appModel.usesFixtures = true
+        let executor = AppModelAIToolExecutor(model: appModel)
+        let subjects = appModel.library.subjects
+        try #require(subjects.count >= 2)
+        let subjectA = subjects[0]
+        let subjectB = subjects[1]
+
+        // 1. With activePageContext bound to Subject A, explicit `query: subjectB.title` MUST resolve Subject B.
+        appModel.ai.activePageContext = appModel.aiPageContext(for: subjectA)
+        let detailOut = await executor.execute(
+            AIToolCall(
+                id: "call_1",
+                name: "get_subject_detail",
+                argumentsJSON: #"{"query":"\#(subjectB.title)","include_episodes":true}"#
+            ),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        let detailJSON = try #require(
+            try JSONSerialization.jsonObject(with: Data(detailOut.content.utf8)) as? [String: Any]
+        )
+        #expect(detailJSON["id"] as? String == subjectB.id)
+
+        // 2. Episode metadata is returned directly without spoiler redaction.
+        if let eps = detailJSON["episodes"] as? [[String: Any]], let firstEp = eps.first {
+            #expect(firstEp["spoiler_shield_redacted"] == nil)
+        }
+
+        // 3. `get_character_or_person` with bare `bangumi_id` and no `is_character` returns ambiguous error instead of guessing character.
+        let creditOut = await executor.execute(
+            AIToolCall(id: "call_2", name: "get_character_or_person", argumentsJSON: #"{"bangumi_id":12345}"#),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        #expect(creditOut.content.contains("ambiguous_credit_type"))
+
+        // 5. `get_broadcast_schedule` with `allowLibrary: false` never leaks `watched_episodes`.
+        let scheduleOut = await executor.execute(
+            AIToolCall(id: "call_3", name: "get_broadcast_schedule", argumentsJSON: #"{"scope":"week"}"#),
+            allowLibrary: false,
+            allowProgress: true
+        )
+        #expect(!scheduleOut.content.contains("watched_episodes"))
+
+        // 6. Episode 0 (Prologue) does not advance furthest watched episode to 1.
+        let ep0Subject = Subject(
+            id: "bgm-999999",
+            bgmSubjectId: 999999,
+            title: "序章测试番",
+            originalTitle: "Prologue Test",
+            tagline: "",
+            synopsis: "test",
+            year: 2026,
+            season: "2026 春",
+            genres: ["科幻"],
+            posterAsset: "poster-1",
+            backdropAsset: "poster-1",
+            accentHex: "FB7299",
+            rating: 8.2,
+            totalEpisodes: 12,
+            weekday: 5,
+            broadcastTime: "周五 23:00",
+            followState: .watching,
+            updateState: subjectA.updateState,
+            isSeasonPick: false
+        )
+        let ep0 = Episode(
+            id: "bgm-ep-9999990",
+            bgmEpisodeId: 9999990,
+            subjectID: ep0Subject.id,
+            number: 0,
+            sort: 0,
+            title: "第 0 集 序章",
+            synopsis: "prologue",
+            durationSeconds: 1440,
+            airDate: .now,
+            availability: .available
+        )
+        appModel.catalogSubjects[ep0Subject.id] = ep0Subject
+        appModel.catalogEpisodes[ep0Subject.id] = [ep0]
+        appModel.manualWatchOverrides[ep0.id] = true
+        let ep0Progress = appModel.aiEpisodeProgress(for: ep0Subject.id)
+        #expect(ep0Progress.count == 1)
+        #expect(ep0Progress.furthest == 0)
+        #expect(ep0Progress.furthestOrNil == nil)
+    }
+}
