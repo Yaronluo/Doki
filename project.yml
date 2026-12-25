@@ -26,6 +26,9 @@ configFiles:
 
 settings:
   base:
+    # Unified release version & build number inherited by all app/extension targets.
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
     ARCHS: arm64
     "EXCLUDED_ARCHS[sdk=*simulator*]": x86_64
     DOKI_LIVE_UI: "0"
@@ -100,8 +103,6 @@ targets:
         "CODE_SIGN_ENTITLEMENTS[sdk=appletvsimulator*]": App/tvOS/Simulator.entitlements
         "CODE_SIGN_IDENTITY[sdk=appletvsimulator*]": "-"
         PRODUCT_NAME: Doki
-        MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "1"
         TARGETED_DEVICE_FAMILY: "3"
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: "App Icon & Top Shelf Image"
@@ -161,8 +162,6 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
-        MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "1"
         TARGETED_DEVICE_FAMILY: "3"
         DEVELOPMENT_TEAM: "$(DOKI_DEVELOPMENT_TEAM)"
         CODE_SIGN_STYLE: Automatic
@@ -255,8 +254,6 @@ targets:
         "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": App/iOS/Simulator.entitlements
         "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
         PRODUCT_NAME: Doki
-        MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "1"
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -322,8 +319,6 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
-        MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "1"
         TARGETED_DEVICE_FAMILY: "1"
         DEVELOPMENT_TEAM: "$(DOKI_DEVELOPMENT_TEAM)"
         CODE_SIGN_STYLE: Automatic
@@ -426,8 +421,6 @@ targets:
         "CODE_SIGN_STYLE[config=Release]": Automatic
         "DEVELOPMENT_TEAM[config=Release]": "$(DOKI_DEVELOPMENT_TEAM)"
         PRODUCT_NAME: Doki
-        MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
