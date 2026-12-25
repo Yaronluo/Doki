@@ -383,6 +383,8 @@ struct RouteDestination: View {
             DiagnosticsView(model: model)
         case .notificationSettings:
             ContentUnavailableView("开播提醒仅支持 iPhone 端", systemImage: "bell.slash")
+        case .aiSettings:
+            ContentUnavailableView("AI 看板娘仅支持 iPhone 端", systemImage: "sparkles")
         case .licenses:
             TVLicensesView()
         }

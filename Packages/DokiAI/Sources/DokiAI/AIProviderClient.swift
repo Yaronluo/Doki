@@ -1,5 +1,5 @@
 import Foundation
-#if canImport(FoundationModels)
+#if canImport(FoundationModels) && !os(tvOS)
 import FoundationModels
 #endif
 
@@ -1595,7 +1595,7 @@ public final class AIProviderClient: Sendable {
     private func streamAppleFoundationModels(_ request: AICompletionRequest) -> AsyncThrowingStream<AIStreamEvent, any Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
-                #if canImport(FoundationModels)
+                #if canImport(FoundationModels) && !os(tvOS)
                 let availability = Self.appleFoundationAvailabilityDescription()
                 guard availability.available else {
                     continuation.finish(throwing: AIError.providerUnavailable(availability.message))
@@ -1646,7 +1646,7 @@ public final class AIProviderClient: Sendable {
     }
 
     public static func appleFoundationAvailabilityDescription() -> (available: Bool, message: String) {
-        #if canImport(FoundationModels)
+        #if canImport(FoundationModels) && !os(tvOS)
         switch SystemLanguageModel.default.availability {
         case .available:
             return (true, "Apple 端侧系统语言模型就绪（免 API Key）")
