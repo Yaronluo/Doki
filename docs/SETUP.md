@@ -210,6 +210,6 @@ scripts/local-cleanup.sh --check          # 超限时加 --apply；清 DerivedDa
 
 ---
 
-## 6. 历史 Server 维护
+## 6. 历史 Hub 代码说明
 
-`Server/` 目录仅为保留的历史 Hub 参考代码，日常客户端完全不依赖。若需单独维护，遵循 [Server/README.md](../Server/README.md) 与其 `package.json` 脚本，不得恢复客户端对 Hub 的运行依赖。
+早期研究用的 `Server/`（Node/TypeScript Hub 原型）已在开源发布前从主仓库移除，三端客户端完全独立运行，不依赖任何 Hub 服务端；可选的跨端同步服务位于 [SyncServer/README.md](../SyncServer/README.md)。

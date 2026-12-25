@@ -4,7 +4,7 @@
 
 ## 2026-12-25 · PRIVACY-SANITIZE-001 · 开源发布前全仓 P0/P1 隐私脱敏与 check-docs 门禁加固
 
-- 核心改动：脱敏 [`SyncServer/pull-backup.sh`](../../SyncServer/pull-backup.sh)（改环境变量）、[`SyncServer/doki-sync.service`](../../SyncServer/doki-sync.service)（`User=doki-sync`）、[`SyncServer/README.md`](../../SyncServer/README.md) 与 [`Server/README.md`](../../Server/README.md)；清理代码与测试中的个人 Bangumi UID/昵称、本机路径、内网 IP 与个人域名（[`MacDebugTour.swift`](../../App/macOS/MacDebugTour.swift)、Mac/TV/Core/AppCore 测试与脚本）；全量脱敏活跃与归档日志（`DECISIONS.md`、`MULTIPLATFORM_PLAN.md`、`WORK_LOG.md`、`WORK_LOG-archive.md`、`DECISIONS-001-229.md`、`HISTORY.md`）中的个人域名、设备 UDID/名、端口与 VPS 运维细节；加固 [`scripts/check-docs.py`](../../scripts/check-docs.py) 对全部文档与源码/脚本拦截个人绝对路径、硬编码 SSH IP、UDID 与密钥前缀。
+- 核心改动：脱敏 [`SyncServer/pull-backup.sh`](../../SyncServer/pull-backup.sh)（改环境变量）、[`SyncServer/doki-sync.service`](../../SyncServer/doki-sync.service)（`User=doki-sync`）、[`SyncServer/README.md`](../../SyncServer/README.md) 与 `Server/README.md`；清理代码与测试中的个人 Bangumi UID/昵称、本机路径、内网 IP 与个人域名（[`MacDebugTour.swift`](../../App/macOS/MacDebugTour.swift)、Mac/TV/Core/AppCore 测试与脚本）；全量脱敏活跃与归档日志（`DECISIONS.md`、`MULTIPLATFORM_PLAN.md`、`WORK_LOG.md`、`WORK_LOG-archive.md`、`DECISIONS-001-229.md`、`HISTORY.md`）中的个人域名、设备 UDID/名、端口与 VPS 运维细节；加固 [`scripts/check-docs.py`](../../scripts/check-docs.py) 对全部文档与源码/脚本拦截个人绝对路径、硬编码 SSH IP、UDID 与密钥前缀。
 - 首次失败与修复：首轮跑 `DokiCore` 主机单测时 `ProgressSyncTests.clientFallsBackToSecondaryURLWhenPrimaryIsUnreachable` 暴露 `StubTransport` 仍匹配旧 `192.168.1.99`，同步更新至 `192.0.2.99` 后复跑全绿。
 - 验证：`SyncServer` 13/13、`scripts/tests` 102/102（`runs/host-c4b5f3aaa9cb.json`）、`DokiCore` 556/556（`runs/host-db22522ce9d2.json`）、`DokiAppCore` 264/264（`runs/host-b622dc13c306.json`）、`DokiMacTests/BrowseModelTests` 13/13（`runs/xctest-8c3d42a00328.json`）、全仓 P0/P1 零残留复扫、`check-docs.py`（24 篇 Markdown + 全仓源码/脚本隐私门禁）与 `acceptance.py check PRIVACY-SANITIZE-001` 全绿。
 
@@ -970,7 +970,7 @@
 
 ## 2026-12-16 · PROJECT-OPT-001 · M2 Air 编译限核减负、文档瘦身归档、测试与验收脚本重构及磁盘清理
 
-- 触发原因：用户在无风扇 Apple M2 MacBook Air（4P+4E，24GB）上编译 `DokiMac` 时 CPU 极易飙到 100% 居高不下并导致整机卡顿，同时文档膨胀矛盾、测试脆性/清单漂移、脚本重复及 `.local` 冗余严重。
+- 触发原因：在无风扇 Apple Silicon 笔记本上编译 `DokiMac` 时 CPU 极易飙到 100% 居高不下并导致整机卡顿，同时文档膨胀矛盾、测试脆性/清单漂移、脚本重复及 `.local` 冗余严重。
 - 实施内容（[ADR-270](../architecture/DECISIONS.md#adr-270--2026-12-16--m2-air-编译限核减负文档冷热分层与测试验收体系重构project-opt-001)）：
   1. **构建与 M2 Air CPU/温控优化**：设置本机 `IDEBuildOperationMaxNumberOfConcurrentCompileTasks = 4` 与 `ShowBuildOperationDuration = YES`；更新 [`project.yml`](../../project.yml) 并以 XcodeGen 重建工程——`Debug` 关闭仓库未用的 `ENABLE_PREVIEWS` / `ENABLE_DEBUG_DYLIB` / `SWIFT_EMIT_LOC_STRINGS` 并显式设 `ONLY_ACTIVE_ARCH: YES`，`Personal` 改 `SWIFT_COMPILATION_MODE: singlefile` + `DEBUG_INFORMATION_FORMAT: dwarf`（保留 `Release` 的 `wholemodule` + `dwarf-with-dsym`），`Build ECH transport` 启用精确 `inputFiles`/`outputFiles` 依赖分析，`Embed built-in relay configuration` 移至 `postCompileScripts`，新增仅编 App 的 `DokiMacApp` scheme；对齐 `Packages/DokiVideoEnhance/Package.swift` 为 `.macOS(.v26)`。
   2. **文档瘦身、归档、去矛盾与脱敏**：重建 [`CURRENT_STATE.md`](CURRENT_STATE.md) 为约 40 行短摘要（从 730 KB / 813 行压缩 99%+）；归档旧日志至 [`WORK_LOG-archive.md`](../archive/WORK_LOG-archive.md)、ADR-001~229 至 [`DECISIONS-001-229.md`](../archive/DECISIONS-001-229.md)、7 份已实装 tvOS 重设计提案至 `docs/archive/design/`；修正 `README.md`、`AGENTS.md`、`docs/README.md`、`docs/SETUP.md`、`docs/PROJECT_SPEC.md`、`docs/design/MULTIPLATFORM_PLAN.md` 的过期口径与自相矛盾，并将个人域名/UID/SSH 别名/真机设备名与 UDID 替换为占位符；升级 [`check-docs.py`](../../scripts/check-docs.py) 增加 `CURRENT_STATE` 体积/行数/单行长度/引用块门禁与活跃文档隐私校验。

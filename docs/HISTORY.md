@@ -4097,7 +4097,7 @@ HUB-001 先落地错误、鉴权上下文、幂等和配置 schema；PLAY-001 �
 `bootstrap.capabilities.bangumi` 保持原有账号能力语义，不能用它否定匿名读取；TMDB 静态配置状态也不等于成功取图，应读取 artwork 的单次状态。账号写回、同步/outbox 与生产级身份管理仍未实现；不能把浏览器登录、配对和只读接口看成已完成 AUTH/SYNC 全部任务。
 
 
-DISC-001：元数据公开只读路径（含 discover）每 IP 每分钟上限 300 次，以覆盖有界的动画关联/完结补全；不改变账号、视频源或媒体出站权限。Zod 生成的 [OpenAPI](../Server/openapi.json) 为实际接口契约；选片规则和列表池边界见 [发现内容规范](HISTORY.md#history-discovery-content-bb964b89)。
+DISC-001：元数据公开只读路径（含 discover）每 IP 每分钟上限 300 次，以覆盖有界的动画关联/完结补全；不改变账号、视频源或媒体出站权限。Zod 生成的 `Server/openapi.json` 为实际接口契约；选片规则和列表池边界见 [发现内容规范](HISTORY.md#history-discovery-content-bb964b89)。
 
 
 <a id="history-api-contracts-0be506d5--detail-001--分集剧照增强"></a>

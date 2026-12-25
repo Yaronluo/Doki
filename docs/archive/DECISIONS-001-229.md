@@ -1648,7 +1648,7 @@ Debug内容fixtures继续支持旧UI验收；正式Release不读取演示账号�
 ## ADR-154 · 2026-11-19 · 三端生态协同范围（Apple TV / 基础版 iPhone 17 / 2022 MacBook Air M2）与共享核心策略（MULTI-000）
 
 - **状态**：M0 规范切换与底层验证通过（2026-11-19）；iOS/Mac target 留待 M1–M2 分阶段建立。
-- **背景**：此前工程约束所有客户端代码停留在 `App/tvOS` 且禁止新增 iPhone/Mac target；用户现明确确认以手头三台设备（**Apple TV 4K** + **基础版 iPhone 17 `iPhone18,3`** + **2022 MacBook Air M2 `Mac14,2`**）构建三端生态协同客户端，但要求保持 Apple TV 独立使用能力与已有回归基线零退化，同时让手机和电脑实现 tvOS 物理受限或体验不足的功能（离线番剧+弹幕、无头 `WKWebView` 嗅探与替电视破盾投播、实时发弹幕与合成截图、Mac 悬浮小窗/MenuBar/本地视频挂弹幕/Spotlight、iPhone Widget/灵动岛/开播提醒，以及局域网 `Doki Connect` 与 `SyncServer` 偏好同步）。
+- **背景**：此前工程约束所有客户端代码停留在 `App/tvOS` 且禁止新增 iPhone/Mac target；用户现明确确认以三端设备（**Apple TV** + **iPhone** + **Apple Silicon Mac**）构建三端生态协同客户端，但要求保持 Apple TV 独立使用能力与已有回归基线零退化，同时让手机和电脑实现 tvOS 物理受限或体验不足的功能（离线番剧+弹幕、无头 `WKWebView` 嗅探与替电视破盾投播、实时发弹幕与合成截图、Mac 悬浮小窗/MenuBar/本地视频挂弹幕/Spotlight、iPhone Widget/灵动岛/开播提醒，以及局域网 `Doki Connect` 与 `SyncServer` 偏好同步）。
 - **决策**：
   1. **严格锁定两台新设备硬件与零泛化范围**：仅适配基础版 iPhone 17（`402×874pt @3x`、灵动岛 `62pt`）与 2022 MacBook Air M2（`2560×1664 @2x`、16:10.4 刘海屏、60Hz、无风扇），最低系统对齐 `iOS 26.0 / macOS 26.0 / tvOS 26.0`；iPad、SE/mini/Pro Max、Intel Mac 与 1x 屏不做。
   2. **共享核架构与保护 tvOS 零回归**：M1 新建 `Packages/DokiAppCore` 抽入独立业务模型（含 `App/tvOS/Screens/Player/PlayerViewModel.swift`）后，再将 `AppModel` 及其全部 23 个 `extension AppModel`（含 `LibraryModel` 数据逻辑、`AppModelProfile` 与 `PosterPreviewWall` 预热）一次性原子迁入，通过 `PlatformEnvironment`（增补 `ArtworkCacheControlling` 与 `ResourceBundleProvider`）解耦 `DokiUI`/`Security`/`Bundle.main`；保留 `App/tvOSTests` 现有 18 个测试文件不动以确保 tvOS 回归基线 100% 不缩水，改任何共享包必跑主机测试与 `tv-lane.sh` 回归。

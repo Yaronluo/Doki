@@ -250,7 +250,7 @@
 - 根因：崩溃报告 `lastExceptionBacktrace` 显示 `NSHostingView.windowDidLayout()` → `NSHostingView.updateAnimatedWindowSize(_:)` → `NSWindow._setFrameCommon:display:fromServer:`；SwiftUI 宿主在退出全屏的布局阶段把窗口改成了全屏宽度。此前同步 `setFrame` 的窗口恢复代码还会在 `windowDidResize` 内重入 `NSHostingView` 并触发 `NSException`，该路径已移除。
 - 修复 [`MacPlayerWindowController.swift`](../../App/macOS/Player/MacPlayerWindowController.swift)：播放器 `contentView` 改为普通 `NSView` 容器，`NSHostingView` 作为 autoresizing 子视图（`sizingOptions = []`），不再直接作为窗口内容视图；`windowWillEnterFullScreen` 记录基准 frame，`windowDidExitFullScreen` 后延迟校验，只在窗口仍为屏幕宽时恢复基准 frame，并在关闭/销毁时取消任务。
 - 二次修复（用户指出四角被裁切后）：窗口 frame 虽已恢复 `1148×645`，但 `NSHostingView` 内部仍按全屏 `1470` 宽排版（AVPlayerView 宿主 `(-161,32,1470,613)`），控制栏四角被窗口裁掉。退出全屏收尾时把 `NSHostingView` 从容器移除再加回，强制 SwiftUI 按 windowed 容器重新布局；实测 AVPlayerView 宿主恢复 `(0,32,1148,613)`。
-- 验证（2026-12-12 18:15 最终构建，Mac14,2 / macOS 27.2.1，`~/Applications/Doki.app` codesign 通过）：进入前 `1148×645`、全屏 `1470×923`、退出后 0.5s 起稳定 `1148×645 @ (161,172)`；控制栏左上标题/集数、右上 AirPlay/选集/更多、左下 `11:32 / 23:40`、右下 `HDR·60fps` 四角完整，截图 `screenshots/mac/window-fix-final-controls.png`。最终 `DokiMacTests/PlayModelTests` 11/11（`runs/xctest-557e54ded8d4.json`）、`DokiiOSTests/PlayModelTests` 6/6（`runs/xctest-d43bc9761045.json`）通过。
+- 验证（2026-12-12 18:15 最终构建，Apple Silicon Mac / macOS 27.2.1，`~/Applications/Doki.app` codesign 通过）：进入前 `1148×645`、全屏 `1470×923`、退出后 0.5s 起稳定 `1148×645 @ (161,172)`；控制栏左上标题/集数、右上 AirPlay/选集/更多、左下 `11:32 / 23:40`、右下 `HDR·60fps` 四角完整，截图 `screenshots/mac/window-fix-final-controls.png`。最终 `DokiMacTests/PlayModelTests` 11/11（`runs/xctest-557e54ded8d4.json`）、`DokiiOSTests/PlayModelTests` 6/6（`runs/xctest-d43bc9761045.json`）通过。
 - 未验：实体 Apple TV/iPhone 17 端本批未涉及；外接显示器/多屏、用户手动拖拽/缩放与全屏交叉未逐一走查。
 
 ## 2026-12-12 · PLAY-ENHANCE-001 画质链路接手复核 · 补上隐藏父层根因与真实 Mac 上屏验证
@@ -267,7 +267,7 @@
 - 根因 1：`syncCurrentItem()` 每次 `evaluateDecision()`（每个 display-link tick 两次）都重发同一 `AVPlayerItemVideoOutput` 给 worker，`setOutput` 会重置流状态并 `flush(removingDisplayedImage:)`，HDR/补帧图层每秒被清空约 120 次。修复：仅新建 output 时下发。
 - 根因 2（修复 1 后暴露）：sample-buffer 路径按超分输出尺寸渲染，1080p 源开“极致”被 2× 放大到 3840×2160，单帧 ~49ms，输出跌到 15fps 且播放卡顿。修复：[`VideoEnhancementPolicy`](../../Packages/DokiVideoEnhance/Sources/DokiVideoEnhance/VideoEnhancementPolicy.swift) 在 HDR/补帧生效且源短边 ≥1000 时跳过超分。
 - 证据更正：此前“`doki-demo-24min.mp4` 实帧插帧”的样片实为 2fps 占位视频（帧间隔 0.5s），不能证明补帧；本次改用真实 HLS《葬送的芙莉莲》第 1 集（360资源 / `vod1.maowushi.com`，1920×1080，23.98fps）。
-- 实测（2026-12-12 11:39，Mac14,2 / macOS 27.2.1，内置屏 EDR potential 2.0）：HDR-only 输出 23.95fps，已显示缓冲 `x420` 10-bit 1920×1080、BT.2020 + HLG；补帧-only 23.98→59.99fps，8s 窗口内合成帧 298 / 真实帧 380；全开 57.2fps，HLG 10-bit + 补帧（合成 294 / 真实 382），GPU ~10ms/帧；三项播放均正常推进 8.0s/8s。首次复跑中两项因 CDN 未在 3s 内出流（0 缓冲、位置停在起点）失败，测试改为等待实际起播后再测量后复跑通过。`DokiVideoEnhance` 其余 10 项单测通过。共享会话代码同时作用于 tvOS/iOS，两端实机未复验。
+- 实测（2026-12-12 11:39，Apple Silicon Mac / macOS 27.2.1，内置屏 EDR potential 2.0）：HDR-only 输出 23.95fps，已显示缓冲 `x420` 10-bit 1920×1080、BT.2020 + HLG；补帧-only 23.98→59.99fps，8s 窗口内合成帧 298 / 真实帧 380；全开 57.2fps，HLG 10-bit + 补帧（合成 294 / 真实 382），GPU ~10ms/帧；三项播放均正常推进 8.0s/8s。首次复跑中两项因 CDN 未在 3s 内出流（0 缓冲、位置停在起点）失败，测试改为等待实际起播后再测量后复跑通过。`DokiVideoEnhance` 其余 10 项单测通过。共享会话代码同时作用于 tvOS/iOS，两端实机未复验。
 - 已知限制：Air M2 内置屏为 SDR 面板（当前 EDR 余量约 1.2，上限 2.0），HLG 提亮观感有限；补帧（24→60fps 动态更顺）才是这块屏上最明显的变化。
 
 ## 2026-12-12 · PLAY-ENHANCE-001 · 三端 HDR(SDR→HLG)、智能补帧与全套观影体验功能落地与真实数据测试
@@ -331,7 +331,7 @@
   1. **角色 cast 模型与分组（[`CharacterCast.swift`](../../Packages/DokiCore/Sources/DokiCore/CharacterCast.swift) / [`CatalogPeople.swift`](../../Packages/DokiCore/Sources/DokiCore/CatalogPeople.swift)）**：新增 `CatalogCharacterCast` 解码 `subject_id/subject_name/subject_name_cn/subject_type/staff`；`CharacterCastGrouping` 按人物去重、按唯一 subject 计数，动画(2)/游戏(4)/真人版(6)/其他分开，声优按动画覆盖数→游戏数→名称排序。缺 subject 元数据（旧 Hub 代理）返回空 breakdown，由模型回退旧平铺列表。
   2. **角色页只收配音（[`CreditDetailModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/CreditDetailModel.swift) / [`IOSDiscoveryDestinations.swift`](../../App/iOS/Screens/IOSDiscoveryDestinations.swift) / [`MacSecondaryPages.swift`](../../App/macOS/Screens/MacSecondaryPages.swift) / [`CreditDetailView.swift`](../../App/tvOS/Screens/Subject/CreditDetailView.swift)）**：`voiceActors` 只含动画/游戏/其他配音，真人版演员不进入「声优」。卡片显示「动画 7 部 · 游戏 2 部」/「动画 2 部」；多位声优时显示「同一角色的幼年、成年或不同配音版本可能由不同声优饰演」。iOS 保持单行头像轨，Mac 保持横向卡片，tvOS 显示「声优 N」与副标题；tvOS 增加 `seededData` 渲染入口和 DEBUG `--demo-credit <id>` 直达路由，便于无导航依赖的验收。
   3. **作品详情角色卡（[`IOSSubjectDetailView.swift`](../../App/iOS/Screens/IOSSubjectDetailView.swift) / [`MacSubjectDetailView.swift`](../../App/macOS/Screens/MacSubjectDetailView.swift)）**：角色卡副标题从 `actors.first` 改为最多 2 位声优加「等」，避免 Bangumi 按人物 ID 排序时把幼少期/中配声优当成唯一主 CV。
-  4. **Hub 契约（[`catalog.ts`](../../Server/src/contracts/catalog.ts) / [`openapi.json`](../../Server/openapi.json)）**：`creditSchema` 增加可选 `type/staff/subject_*` 字段并重生成 OpenAPI；旧 `/v1/subjects/{id}/characters` 行继续兼容，Server 测试验证字段不被 Zod 剥离。
+  4. **Hub 契约（`Server/src/contracts/catalog.ts` / `Server/openapi.json`）**：`creditSchema` 增加可选 `type/staff/subject_*` 字段并重生成 OpenAPI；旧 `/v1/subjects/{id}/characters` 行继续兼容，Server 测试验证字段不被 Zod 剥离。
 - 验证：主机 `DokiCore` 471/471、`DokiAppCore` 129/129、`DokiPlayback` 53/53（`runs/host-b2f10e7ba28d.json`、`host-8afd1bd943b5.json`、`host-ef9fd629e7e5.json`）；iOS 渲染 `DokiiOSTests/BrowseModelTests/testDetailCreditsRatingChartAndVoiceActorsHorizontalStrip` 1/1（`runs/xctest-f91fa45f08f4.json`）、实网 `DokiiOSUITests/BrowseSmokeUITests/testLiveShiroganeCastSeparatesLiveActionActor` 1/1（浅/深色，`runs/xctest-025d91a9166c.json`，实看 `screens/ios-live/`）；Mac `DokiMacTests/BrowseModelTests` 34/34（`runs/xctest-d9822b8d209d.json`）、实网 `DokiMacUITests/BrowseSmokeUITests/testLiveShiroganeCastExcludesLiveActionActor` 1/1（`runs/xctest-d06d0cf974ad.json`，实看 `screens/mac-live/`）；tvOS 渲染 `DokiTVTests/OptimizationAppTests/testCreditDetailCastSeparatesMediaAndRendersNote` 1/1 + 焦点 `DokiTVUITests/DetailUITests/testCreditsHaveVisibleWholeCardFocus` 1/1（`runs/xctest-2c3ffeb52a36.json`，实看 `screens/tv/`）、实网 `DokiTVUITests/DetailUITests/testLiveShiroganeCastSeparatesLiveActionActor` 1/1（`runs/xctest-26a700b09b5b.json`，实看 `screens/tv-live/`）；Server 79 passed / 19 skipped。实网结果：白銀御行显示「声优 2」，古川慎（动画 7 · 游戏 2）在前、大地葉（动画 2）在后，平野紫耀不在声优栏；S2 详情角色卡显示「大地葉 / 古川慎」。
 - 首次失败与处理：Mac lane 首次被 `MAC-SHEET-POLISH-001` 占用，使用 `--wait` 等锁；Mac 全类首次 `testMacCalendarViewRendersLightDarkCompactAndList` 以 runner exit 0 中断（`runs/xctest-5daf12b80e1f.json`），单独复跑该用例通过（`runs/xctest-9ebbb1b85061.json`），全类复跑 34/34 通过（`runs/xctest-d9822b8d209d.json`）。tvOS 实网最初经搜索/详情进入角色页时，搜索预览与焦点转移不稳，未把失败用例留在产品套件；改用 DEBUG `--demo-credit` 直达角色页后稳定通过，并保留搜索/详情路径的既有 live 用例不变。
 - 状态与边界：`implemented_unverified`。实体 iPhone 17 / Apple TV 4K / MacBook Air M2 未安装复验；Hub 代理未部署实测，旧代理缺字段时按平铺回退；Bangumi 公共 API 不提供「CV/中配/幼少期」角色标签，本次只用媒介分组、作品计数和通用说明，不推断语言/年龄。仓库既有旧设计文档缺失 `.local/artifacts` 历史链接仍使 `check-docs.py` 非零。证据见 `.local/artifacts/CREDIT-CAST-MEDIA-001/`。
@@ -2154,7 +2154,7 @@
 ## 2026-11-19 · MULTI-000 · 三端生态协同 M0 规范切换与底层技术 Spike（verified；已按 GITHUB-PUBLISH-045 纳入发布）
 
 - **改动概要（未改 `project.yml`、未新增 Xcode target）**：
-  - **方案与规范更新**：新增 [MULTIPLATFORM_PLAN](../design/MULTIPLATFORM_PLAN.md) 并在 [docs/README.md](../README.md) 登记；更新 [AGENTS.md](../../AGENTS.md)（2026-11-19 范围更新为 Apple TV 4K ↔ 基础版 iPhone 17 `iPhone18,3` ↔ 2022 MacBook Air M2 `Mac14,2`，补充共享包必跑 `tv-lane.sh` 回归及 `App/tvOSTests` 基线不缩水规则）、[PROJECT_SPEC.md](../PROJECT_SPEC.md)（§1、§2 M1/M2 规划行、§4.1 平台范围隔离及新增 §4.8 iOS / §4.9 macOS 原生 UI 与播放契约、§8 多端验收层级、§9 M0–M8 任务组）与 [SETUP.md](../SETUP.md)（本机设备/模拟器 UDID 与 ECH 切片命令）。
+  - **方案与规范更新**：新增 [MULTIPLATFORM_PLAN](../design/MULTIPLATFORM_PLAN.md) 并在 [docs/README.md](../README.md) 登记；更新 [AGENTS.md](../../AGENTS.md)（2026-11-19 范围更新为 Apple TV ↔ iPhone ↔ Apple Silicon Mac，补充共享包必跑 `tv-lane.sh` 回归及 `App/tvOSTests` 基线不缩水规则）、[PROJECT_SPEC.md](../PROJECT_SPEC.md)（§1、§2 M1/M2 规划行、§4.1 平台范围隔离及新增 §4.8 iOS / §4.9 macOS 原生 UI 与播放契约、§8 多端验收层级、§9 M0–M8 任务组）与 [SETUP.md](../SETUP.md)（设备/模拟器与 ECH 切片命令）。
   - **架构决策**：在 [DECISIONS.md](../architecture/DECISIONS.md) 追加 **ADR-154**（三端生态协同与共享核心策略）与 **ADR-155**（iPhone 17 播放器锁定 B 方案 + `UIButton.menu` 复用及 iOS 27 `AVPlaybackUserInterfaceControllable` SDK 排除依据）。
   - **构建脚本扩容（S4）**：更新 build-ech-library.sh 增加 `iphonesimulator`（`arm64-apple-ios26.0-simulator`）、`iphoneos`（`arm64-apple-ios26.0`），并将 `macosx` 对齐 `arm64-apple-macos26.0`。
 - **S1–S5 实测结果与首次失败记录**：
@@ -2416,7 +2416,7 @@
 
 - 状态：`verified`（主机 `SyncServer` 2 项 + `DokiCoreTests` 330 项 + 指定模拟器 `A3FD875C` / tvOS 27.0 1080p 55 项 + 模拟器直连 `http://192.0.2.10:8790/health` 实看截图）；未提交推送；实体 Apple TV 与实网 Bangumi 账号两设备跨端实播待用户实测。
 - 实施：
-  1. 服务端（`SyncServer/server.py`、`SyncServer/test_server.py`、`SyncServer/doki-sync.service`、`SyncServer/README.md`）：检查 `192.0.2.10` 确认 `yaron-ubuntu`（Python 3.12.3 / `sqlite3 3.45.1` / `ufw inactive`、`8787` 已占用而 `8790` 空闲）后，实现零第三方依赖的单文件 HTTP + SQLite WAL 同步服务并部署到 `/opt/doki-sync/`，通过 `systemd` 开机自启监听 `0.0.0.0:8790`；按 `user_key = "bgm:<bangumiUserID>"` 隔离，支持 `GET /health`、`GET /v1/sync/progress`、`POST /v1/sync/progress`、增量 `server_seq`、LWW `updatedAtMs`（支持回看低秒数覆盖）、`deletedAtMs` 删除墓碑、`clearBeforeMs` 清空水位及可选 Bearer 口令。
+  1. 服务端（`SyncServer/server.py`、`SyncServer/test_server.py`、`SyncServer/doki-sync.service`、`SyncServer/README.md`）：检查 `192.0.2.10` 确认 `sync-host`（Python 3.12.3 / `sqlite3 3.45.1` / `ufw inactive`、`8787` 已占用而 `8790` 空闲）后，实现零第三方依赖的单文件 HTTP + SQLite WAL 同步服务并部署到 `/opt/doki-sync/`，通过 `systemd` 开机自启监听 `0.0.0.0:8790`；按 `user_key = "bgm:<bangumiUserID>"` 隔离，支持 `GET /health`、`GET /v1/sync/progress`、`POST /v1/sync/progress`、增量 `server_seq`、LWW `updatedAtMs`（支持回看低秒数覆盖）、`deletedAtMs` 删除墓碑、`clearBeforeMs` 清空水位及可选 Bearer 口令。
   2. 核心包（`Packages/DokiCore/Sources/DokiCore/ProgressSync.swift`、`Progress.swift`、`Packages/DokiCore/Tests/DokiCoreTests/ProgressSyncTests.swift`）：新增 `ProgressSyncConfiguration`、`ProgressSyncState`、`ProgressSyncMerger` 与 `ProgressSyncClient`（支持主/备地址容错、`http://` 与 `https://`、并发播放时间戳保护与 30 天墓碑清理）。
   3. tvOS 客户端（`App/tvOS/ProgressSyncModel.swift`、`AppModel.swift`、`AppModelPlayback.swift`、`AccountModel.swift`、`RefreshModel.swift`、`PlaybackHistoryModel.swift`、`RootTabView.swift`、`Screens/Profile/IntegrationSettingsView.swift`、`Doki.xcodeproj`）：在「设置 → 服务与连接」新增「多端同步 → 进度与历史同步」（`ProgressSyncSettingsView`，含「一键启用 `192.0.2.10:8790`」、主/备地址、Keychain 可选口令、测试连接、立即同步）；接通激活前台、账号激活、播放周期/事件、删除/清空历史与历史页「立即同步」；`continueWatching` 对远端拉回未缓存 Bangumi 详情的条目构造快照回退对象并后台补全。
   4. 测试与文档：`App/tvOSTests/ProgressSyncAppModelTests.swift`、`App/tvOSUITests/SettingsRedesignUITests.swift`（`testProgressSyncSettingsScreenNavigationAndPresetLayout`、`testProgressSyncSettingsLightAppearance`）、`docs/PROJECT_SPEC.md`、`docs/architecture/DECISIONS.md`（ADR-141）。
@@ -3157,7 +3157,7 @@ xcrun simctl launch <UDID> com.doki.tv --bangumi-route auto --demo-route diagnos
 |---|---|---|---|
 | 删除 | `REWORK-007` 7 支录屏草稿 | 404 MB | 文档只引用目录、不引用具体 mp4；保留 `verified-motion.mp4` 与 `delivery-motion.mp4` |
 | 删除 | `.local/DerivedData` | 1517 MB | 纯构建缓存，自动重建；不影响模拟器上已安装的 app |
-| 删除 | `iOS DeviceSupport/iPhone18,3 27.0.1 (24A446)` | 6.6 GB | tvOS 项目不使用；旧系统符号在连接对应设备时自动重下；保留 27.2 (24B119) |
+| 删除 | `iOS DeviceSupport/<iPhone-model> 27.0.1` | 6.6 GB | tvOS 项目不使用；旧系统符号在连接对应设备时自动重下；保留 27.2 |
 | 保留 | iPhone 17 模拟器 | — | 清理时正在 `Booted`，有其它用途，删除会中断别的工作 |
 | 保留 | `.local/backups` | — | 仅 168 MB，是重构前回滚保险 |
 | 保留 | `.local/postgres-hub`、`.local/logs` | — | Hub 本地开发依赖 |
@@ -3207,7 +3207,7 @@ xcrun simctl launch <UDID> com.doki.tv --bangumi-route auto --demo-route diagnos
 
 未清理（不属于本项目产物，删除后会自动重新生成或影响其它工作）：iOS DeviceSupport 27.2（6.8 GB）、iPhone 17 模拟器（5.4 GB，清理时被其它工作使用）、CoreSimulator 运行库与系统缓存。这些属于 Xcode 工作缓存，不是可回收垃圾。
 
-范围更正（用户指出）：清理只应针对本项目，此前把 Xcode 全局资源当作候选是越界。实际越界删除只有一项——`iOS DeviceSupport/iPhone18,3 27.0.1 (24A446)`（6.6 GB，ENV-002 中执行）。它是 Xcode 为 iOS 设备调试下载的全局符号包，不属于本仓库产物；删除后无法直接恢复，只有再次连接 iOS 27.0.1 设备时 Xcode 会重新下载。iPhone 17 模拟器、`DeviceSupport 27.2`、`CoreSimulator` 运行库均未删除（iPhone 17 数据 5.4 GB 完整，清理期间仅状态为 Shutdown）。
+范围更正（用户指出）：清理只应针对本项目，此前把 Xcode 全局资源当作候选是越界。实际越界删除只有一项——`iOS DeviceSupport/<iPhone-model> 27.0.1`（6.6 GB，ENV-002 中执行）。它是 Xcode 为 iOS 设备调试下载的全局符号包，不属于本仓库产物；删除后无法直接恢复，只有再次连接 iOS 27.0.1 设备时 Xcode 会重新下载。iOS 模拟器、`DeviceSupport 27.2`、`CoreSimulator` 运行库均未删除（模拟器数据 5.4 GB 完整，清理期间仅状态为 Shutdown）。
 
 已在 `AGENTS.md` 增加"清理范围只限仓库内"的约束，后续清理只作用于 `.local/`、git 忽略的构建产物和本项目写出的临时文件。
 

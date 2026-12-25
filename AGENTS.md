@@ -11,7 +11,7 @@
 
 ## 产品与平台边界
 
-- **三端独立架构与设备/系统边界**：面向开源发布，覆盖所有支持 **tvOS 26.0+ 的 Apple TV**（1080p/4K）、所有支持 **iOS 26.0+ 的 iPhone**（自适应各机型尺寸与横竖屏）与所有支持 **macOS 26.0+ 的 Apple Silicon Mac（`arm64`）**，并以最新正式版 **Xcode 27.3 / OS 27.3** SDK 构建验证（保留 OS 26.0 为最低版本以原生使用 Liquid Glass 与低延迟超分 API）。三端共用 `Packages/` 纯 Swift 核心，日常运行不依赖 Hub、NAS 或常驻电脑；`Server/` 仅为保留的历史研究代码，不作为客户端运行前提。**暂不适配 iPad 专属布局（保持 `TARGETED_DEVICE_FAMILY: "1"`）、Intel Mac 与 1x 非 Retina 屏。**
+- **三端独立架构与设备/系统边界**：面向开源发布，覆盖所有支持 **tvOS 26.0+ 的 Apple TV**（1080p/4K）、所有支持 **iOS 26.0+ 的 iPhone**（自适应各机型尺寸与横竖屏）与所有支持 **macOS 26.0+ 的 Apple Silicon Mac（`arm64`）**，并以最新正式版 **Xcode 27.3 / OS 27.3** SDK 构建验证（保留 OS 26.0 为最低版本以原生使用 Liquid Glass 与低延迟超分 API）。三端共用 `Packages/` 纯 Swift 核心，日常运行不依赖 Hub、NAS 或常驻电脑。**暂不适配 iPad 专属布局（保持 `TARGETED_DEVICE_FAMILY: "1"`）、Intel Mac 与 1x 非 Retina 屏。**
 - **数据与服务分工**：条目/分集身份、社区数据与追番台账以 **Bangumi** 为基准；视觉封面/剧照/厂牌 Logo 与中文元信息采用 **TMDB-First**（支持自建 Cloudflare Relay 代签与边缘 SWR）；弹幕使用 **弹弹play 开放网络**（三端支持观看、匹配修正、显示/速度/区域/来源/屏蔽词/时间偏移，**全端不提供发送弹幕功能**）；跨端进度与观影偏好通过可选自建 **`SyncServer` v4（`/v2/sync`）** 同步；**全端已移除 Doki Connect**（投屏使用系统隔空播放 `AVRoutePickerView`）。
 - **片源边界**：主仓库与开源安装包**零内置真实片源站点规则**（订阅格式规范与外部聚合打包脚本见 [Sources/OnlineRules/README.md](Sources/OnlineRules/README.md) 与 `scripts/build-source-catalog.py`）；客户端通过多聚合 HTTPS 订阅链接（兼容 Doki 目录、Animeko 在线源 `mediaSources` 与 MacCMS，自动跳过 BT/RSS）、`doki://subscribe` 预览确认链接、SyncServer 订阅同步或构建期 `.local/build-config.json` 可选默认聚合链接加载片源。未实际起播验证的规则不得宣称可播。不做 BT/PT、磁力、做种、视频转码或 ASS 烧录。
 

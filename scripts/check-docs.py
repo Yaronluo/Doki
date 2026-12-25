@@ -18,7 +18,6 @@ TOP_LEVEL_DOCS = [
     ROOT / "NOTICE.md",
     ROOT / "Sources/OnlineRules/README.md",
     ROOT / "SyncServer/README.md",
-    ROOT / "Server/README.md",
 ]
 DOCUMENTS = [p for p in TOP_LEVEL_DOCS if p.is_file()] + sorted(
     (ROOT / "docs").rglob("*.md")

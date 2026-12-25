@@ -122,7 +122,7 @@
   1. **保留 subject 元数据（[`CharacterCast.swift`](../../Packages/DokiCore/Sources/DokiCore/CharacterCast.swift) / [`CatalogPeople.swift`](../../Packages/DokiCore/Sources/DokiCore/CatalogPeople.swift)）**：新增 `CatalogCharacterCast` 解码 `subject_id/subject_name/subject_name_cn/subject_type/staff`；`CharacterCastGrouping` 按人物去重、按唯一作品计数，`subject_type=2` 计动画、`4` 计游戏、`6` 计真人版，其余计其他。旧 Hub 代理缺少这些字段时返回空 breakdown，由模型回退旧平铺列表。
   2. **声优只收配音（[`CreditDetailModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/CreditDetailModel.swift)）**：角色页 `voiceActors` 只包含动画/游戏/其他配音，按动画覆盖数、游戏数、名称排序；真人版演员保留在 `liveActionActors` 但不进入「声优」栏。每张卡显示「动画 7 部 · 游戏 2 部」或「动画 2 部」；存在多位声优时显示「同一角色的幼年、成年或不同配音版本可能由不同声优饰演」。三端角色页统一使用该数据；tvOS 增加 `seededData` 入口供渲染验收，并增加 `--demo-credit <id>` DEBUG 直达路由。
   3. **作品详情角色卡不再取首位（[`IOSSubjectDetailView.swift`](../../App/iOS/Screens/IOSSubjectDetailView.swift) / [`MacSubjectDetailView.swift`](../../App/macOS/Screens/MacSubjectDetailView.swift)）**：角色卡副标题改为列出最多 2 位声优，多于 2 位加「等」，避免 Bangumi 按人物 ID 排序时把幼少期或中配声优当成唯一主 CV。
-  4. **Hub 契约保留字段（[`catalog.ts`](../../Server/src/contracts/catalog.ts)）**：`creditSchema` 增加可选 `type/staff/subject_*` 字段并重生成 `Server/openapi.json`，旧 `/v1/subjects/{id}/characters` 行仍兼容；Server 测试验证字段不被 Zod 剥离。
+  4. **Hub 契约保留字段（`Server/src/contracts/catalog.ts`）**：`creditSchema` 增加可选 `type/staff/subject_*` 字段并重生成 `Server/openapi.json`，旧 `/v1/subjects/{id}/characters` 行仍兼容；Server 测试验证字段不被 Zod 剥离。
 - **代价与边界**：Bangumi 公共 API 不提供「CV / 中配 / 幼少期」角色标签，本次不做语言/年龄推断，只用媒介分组与作品计数加通用说明；真人版演员从角色页声优栏隐藏，若未来要展示需同时补齐人物页的真人作品，避免点进去是空页。多平台缓存中的旧 Hub 响应在 24h 内可能仍走平铺回退，不影响直连主路径。
 - **验证**：`DokiCore` 5/5（`CharacterCastTests`：白銀御行 14 行、伊地知虹夏 11 行、缺元数据回退、重复作品去重）；`DokiAppCore` 2/2（`CreditDetailModelTests`：真实角色接线与旧代理回退）；iPhone 17 模拟器实网角色 66900 浅/深色 2 张 + S2 详情角色卡 2 张，tvOS 实网角色页 2 张（焦点 古川慎/大地葉），Mac 实网浅/深色 2 张；`DokiMacTests/BrowseModelTests` 34/34、`DokiiOSTests/BrowseModelTests` 1/1、`DokiTVTests/OptimizationAppTests` 渲染用例 1/1、tvOS 角色/制作焦点回归 1/1；`Server` 79 passed / 19 skipped。`acceptance.py check CREDIT-CAST-MEDIA-001` 见 CURRENT_STATE。
 
@@ -452,7 +452,7 @@
 
 ## ADR-270 · 2026-12-16 · M2 Air 编译限核减负、文档冷热分层与测试验收体系重构（PROJECT-OPT-001）
 
-- **背景**：无风扇 Apple M2 MacBook Air（4P+4E，24GB）在编译 `DokiMac` 时因无并发上限、`Personal` 启用 `wholemodule` + `dwarf-with-dsym`、`Debug` 开启未使用的 Previews/DebugDylib/LocStrings 及 CLI 重复建 IndexStore，导致 8 核打满热节流与整机卡顿；同时 `CURRENT_STATE.md` 膨胀至 730 KB 且与 `README`/`PROJECT_SPEC` 冲突，opt-in 清单大面积漏项，`acceptance.py` 存在指纹与解析器缺陷，`BrowseModelTests.swift` 膨胀至 3,542 行。
+- **背景**：无风扇 Apple Silicon 笔记本在编译 `DokiMac` 时因无并发上限、`Personal` 启用 `wholemodule` + `dwarf-with-dsym`、`Debug` 开启未使用的 Previews/DebugDylib/LocStrings 及 CLI 重复建 IndexStore，导致全核打满热节流与整机卡顿；同时 `CURRENT_STATE.md` 膨胀至 730 KB 且与 `README`/`PROJECT_SPEC` 冲突，opt-in 清单大面积漏项，`acceptance.py` 存在指纹与解析器缺陷，`BrowseModelTests.swift` 膨胀至 3,542 行。
 - **决策**：
   1. 本机 Xcode 并发编译数限制为 4（`IDEBuildOperationMaxNumberOfConcurrentCompileTasks = 4`），三端 lane 统一经 `scripts/lib/lane-common.sh` 透传 `-jobs ${DOKI_BUILD_JOBS:-4}`、`COMPILER_INDEX_STORE_ENABLE=NO` 与 `nice -n 10`；`project.yml` 关闭未用开关，`Personal` 改为 `singlefile` + `dwarf` 增量 `-O`（仅 `Release` 保留 WMO + dSYM），新增只编 App 的 `DokiMacApp` scheme，为 `Build ECH transport` 启用精确输入输出依赖分析并将 `Embed built-in relay configuration` 移至 `postCompileScripts`。
   2. 文档实行冷热分层：`CURRENT_STATE.md` 由 `check-docs.py` 强制门禁（≤ 250 行 / ≤ 25 KB / 禁止顶部堆叠长块），旧日志与 ADR-001~229 及已实装设计提案归档至 `docs/archive/`，活跃受跟踪文档禁止出现个人域名/UID/真机 UDID。
@@ -461,7 +461,7 @@
 
 ## ADR-271 · 2026-12-16 · 面向开源的系统版本基线、全机型适配边界与零硬编码签名/模拟器发现（OSS-COMPAT-001）
 
-- **背景**：Doki 计划后续开源。此前项目规范将目标设备锁死为作者手头的单一机型（基础版 iPhone 17 `iPhone18,3`、2022 MacBook Air M2 `Mac14,2`、Apple TV 4K），`project.yml` 硬编码了个人 Apple `DEVELOPMENT_TEAM`，`tv-lane.sh`/`ios-lane.sh`/`tv-record.sh`/`ios-record.sh` 硬编码了本机 27.0 模拟器 UDID，`BrowseSmokeUITests` 亦硬编码了 `402×874` 旋转帧断言，阻碍他人克隆编译与高版本模拟器升级。
+- **背景**：Doki 计划后续开源。此前项目规范将目标设备锁死为单一开发机型，`project.yml` 硬编码了个人 Apple `DEVELOPMENT_TEAM`，`tv-lane.sh`/`ios-lane.sh`/`tv-record.sh`/`ios-record.sh` 硬编码了本机 27.0 模拟器 UDID，`BrowseSmokeUITests` 亦硬编码了 `402×874` 旋转帧断言，阻碍他人克隆编译与高版本模拟器升级。
 - **决策**：
   1. **系统版本策略**：最低部署目标维持 **`iOS 26.0 / tvOS 26.0 / macOS 26.0`**（三端核心 UI 全面原生使用 Liquid Glass `.glassEffect` / `.tabBarMinimizeBehavior` / `.scrollEdgeEffectHidden` / `UIButton.Configuration.glass()` 及 Apple 低延迟超分 API，退回 OS 18 会引入大面积降级分支损害开源代码可维护性）；同时对齐最新正式版 **`Xcode 27.3 / iOS 27.3 / tvOS 27.3 / macOS 27.3`** SDK 构建与验证（`project.yml` `xcodeVersion: "27.3"`）。
   2. **设备适配策略**：解除单一机型限制——覆盖全部运行 iOS 26.0+ 的 iPhone、全部运行 macOS 26.0+ 的 Apple Silicon Mac（`arm64`）与全部运行 tvOS 26.0+ 的 Apple TV（1080p/4K）。作者本机硬件（iPhone 17 / 2022 MacBook Air M2 / Apple TV 4K）仅作为主测与快照基准记录，不再作为产品排斥条款。基于工程现状，暂保持 `TARGETED_DEVICE_FAMILY: "1"`（iPad 专属多栏布局尚未适配，避免盲目开启导致拉伸失真），并维持 `arm64`（不含已停更 Intel Mac）。
