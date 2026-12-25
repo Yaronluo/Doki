@@ -37,10 +37,16 @@ Opening **Doki** feels like stepping into a private anime theater built just for
 
 Every series paints the screen in its own ambient palette extracted from high-resolution artwork. From **Apple TV 4K** in your living room, to **iPhone** in your pocket, to **Apple Silicon Mac** on your desk, each app is crafted natively from the ground up with Apple's **Liquid Glass** aesthetic — never a cramped one-size-fits-all port.
 
-**No NAS, no home server, and no always-on backend required.** Jump straight in to browse seasonal anime, explore curated Studio Halls like Kyoto Animation, sync your watchlist with **Bangumi**, watch silky-smooth **DanDanPlay danmaku**, sharpen classic shows with **real-time Metal super-resolution**, and chat with a context-aware **AI Companion** who actually knows what you're watching.
+**No NAS, no home server, and no always-on backend required.** Jump straight in to browse seasonal anime, explore curated Studio Halls like Kyoto Animation, sync your watchlist with **Bangumi**, watch silky-smooth **DanDanPlay danmaku**, sharpen classic shows with **real-time Metal super-resolution**, and on iPhone chat with a context-aware **AI Companion** who actually knows what you're watching.
 
 > [!NOTE]
 > **Clean by Design · Zero Built-in Sources**: The main Doki repository ships with **zero built-in streaming site rules**. You can subscribe to the separately maintained [doki-sources](https://github.com/Yaronluo/doki-sources) feed or add any public HTTPS subscription URL (compatible with Doki, Kazumi, Animeko, and MacCMS). See the [Source Subscription Specification](Sources/OnlineRules/README.md).
+
+### Platform Status, Priority & Installation Notes
+
+- **Maintenance Priority: `iPhone > Mac >> Apple TV`** — **iPhone** and **Mac** are the primary focus with fewer bugs and a more polished day-to-day experience. **Apple TV (tvOS)** is not a primary focus right now and may have more bugs; fixes will still arrive gradually, and if you urgently rely on Apple TV, feel free to pull the source code and submit a PR.
+- **Installation** — **Only macOS can be installed and used directly.** Both **iPhone** and **Apple TV** are not on the App Store and require sideloading or building/signing yourself with Xcode.
+- **AI Companion Scope** — **The AI Companion (*Doki-chan*) is currently iPhone-only** and is not yet available on Mac or Apple TV.
 
 ---
 
@@ -204,7 +210,7 @@ Every series paints the screen in its own ambient palette extracted from high-re
 - **Search everything in one place**: A single search concurrently finds **Anime, Studios, Voice Actors, Staff, and Characters**. Tap any voice actor or director to explore their complete career chronology.
 - **Broadcast calendars you'll actually enjoy opening**: A 4K theater lobby on Apple TV, a one-handed **radial fan date dial & glowing timeline** on iPhone, and an interactive **24-hour hover timeline & weekly matrix** on Mac.
 
-### 3. An AI Companion Who Actually Watches Anime With You
+### 3. An AI Companion Who Actually Watches Anime With You (iPhone Only)
 
 - **Summon anywhere with frosted glass**: Tap the corner orb on Discover, Broadcast, Detail, or Studio pages — she already knows the show you're looking at, with no copy-pasting needed.
 - **Smart recommendations & watch-order guides**: Suggests shows tailored to your Bangumi watchlist, maps out *Main Series → Sequels → Movies* roadmaps, and returns tappable rich anime cards that jump straight to detail pages.
@@ -227,11 +233,11 @@ Every series paints the screen in its own ambient palette extracted from high-re
 
 ## Tailored for Every Screen
 
-| Device | Best For | Signature Experience |
-|---|---|---|
-| **Apple TV** (`tvOS 26.0+`) | 4K couch cinema | Translucent sidebar & effortless focus navigation; **4K Broadcast Cinema** with Play-button instant launch; native AVKit menus & swipe-down *Chapters / Episode / Episodes* panels; TopShelf continue-watching; HLG HDR |
-| **iPhone** (`iOS 26.0+`) | Commutes & cozy watching | 4+1 Liquid Glass tab bar with floating search orb; **one-hand fan date dial**; dark Liquid Glass landscape player with **danmaku hype curve** & touch gestures; **offline downloads with danmaku snapshots**; Home/Lock Widgets, Live Activities, airing reminders & danmaku screenshots |
-| **Apple Silicon Mac** (`macOS 26.0+`) | Desktop multitasking | Native sidebar & `Space` quick-look inspector; **24h Broadcast Desk** & weekly matrix; **always-on-top floating mini player with danmaku**; menu bar tonight-airing companion; **drag local videos to attach danmaku**; Spotlight search & full keyboard shortcuts |
+| Device | Status &amp; Installation | Best For | Signature Experience |
+|---|---|---|---|
+| **iPhone** (`iOS 26.0+`) | **Top Priority** · Fewer bugs<br/>Requires sideloading or Xcode signing | Commutes &amp; cozy watching | 4+1 Liquid Glass tab bar with floating search orb; **one-hand fan date dial**; dark Liquid Glass landscape player with **danmaku hype curve** &amp; touch gestures; **exclusive AI Companion**; **offline downloads with danmaku snapshots**; Home/Lock Widgets, Live Activities, airing reminders &amp; danmaku screenshots |
+| **Apple Silicon Mac** (`macOS 26.0+`) | **Primary Focus** · Fewer bugs<br/>**Direct install, ready to use** | Desktop multitasking | Native sidebar &amp; `Space` quick-look inspector; **24h Broadcast Desk** &amp; weekly matrix; **always-on-top floating mini player with danmaku**; menu bar tonight-airing companion; **drag local videos to attach danmaku**; Spotlight search &amp; full keyboard shortcuts |
+| **Apple TV** (`tvOS 26.0+`) | **Lower Priority** · May have more bugs (slow fixes, PRs welcome)<br/>Requires sideloading or Xcode signing | 4K couch cinema | Translucent sidebar &amp; effortless focus navigation; **4K Broadcast Cinema** with Play-button instant launch; native AVKit menus &amp; swipe-down *Chapters / Episode / Episodes* panels; TopShelf continue-watching; HLG HDR |
 
 ---
 
@@ -266,7 +272,7 @@ https://raw.githubusercontent.com/Yaronluo/doki-sources/main/doki-sources.json
 | **Online Playback Sources** | Add the [doki-sources](https://github.com/Yaronluo/doki-sources) URL above or any compatible HTTPS subscription feed | [Subscription Spec](Sources/OnlineRules/README.md) |
 | **Watchlist & Ratings** | Browse public catalogs with zero keys; sign in to Bangumi (email/OTP or personal token in system Keychain) to sync collections | [SETUP §3](docs/SETUP.md#3-服务凭据与账号) |
 | **HD Artwork & Danmaku** | Add your own TMDB / DanDanPlay credentials in *Settings → Custom Credential Overrides*, or host a personal Cloudflare Worker Relay | [Relay Config Template](docs/build-config.example.json) |
-| **AI Companion** | Add your own API key in *Settings → Companion* (DeepSeek / OpenAI / Claude / Gemini / local Ollama) | [Project Spec](docs/PROJECT_SPEC.md) |
+| **AI Companion (iPhone Only)** | Add your own API key in iPhone *Settings → Companion* (DeepSeek / OpenAI / Claude / Gemini / local Ollama) | [Project Spec](docs/PROJECT_SPEC.md) |
 | **Cross-Device Sync (Optional)** | Self-host the zero-dependency Python 3 + SQLite `SyncServer` (VPS + Cloudflare Tunnel recommended) | [SyncServer Guide](SyncServer/README.md) |
 
 <details>
@@ -277,7 +283,9 @@ https://raw.githubusercontent.com/Yaronluo/doki-sources/main/doki-sources.json
 - **Can I use Doki without Bangumi, TMDB, or DanDanPlay credentials?**
   Yes. Public Bangumi catalogs, search, and broadcast schedules work out of the box with zero keys. Adding free personal TMDB / DanDanPlay keys (or a self-hosted Cloudflare Relay) unlocks full textless HD stills, studio wordmarks, and live danmaku.
 - **How do I install Doki on Mac, iPhone, or Apple TV?**
-  You can build directly from source with Xcode (macOS compiles out of the box with no signing setup; physical iPhone / Apple TV requires your own Apple Team ID). Check GitHub Releases for future distribution updates.
+  **macOS can be installed (or built from source) and used directly.** **iPhone** and **Apple TV** are not on the App Store and require sideloading or signing/building with Xcode using your own Apple Team ID.
+- **Do all three platforms share the same stability and maintenance pace?**
+  No. Maintenance priority is **iPhone > Mac >> Apple TV**: iPhone and Mac are the primary focus with fewer bugs, while Apple TV is lower priority and may currently have more bugs (fixes are still planned gradually; PRs are very welcome if you need Apple TV fixes urgently). The AI Companion is also currently iPhone-only.
 - **Why does Doki require OS 26.0+ and skip iPad multi-column / Intel Macs?**
   Doki's interface and video pipeline rely heavily on OS 26 Liquid Glass APIs and Apple Silicon Metal acceleration; keeping a focused baseline ensures native speed and polish across Apple TV, iPhone, and Apple Silicon Mac.
 - **Does Doki support posting danmaku, BitTorrent/magnet links, or Emby/Jellyfin/NAS?**
