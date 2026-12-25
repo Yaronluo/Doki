@@ -11,7 +11,7 @@
 
 ## 产品与平台边界
 
-- **三端独立架构与设备/系统边界**：面向开源发布，覆盖所有支持 **tvOS 26.0+ 的 Apple TV**（1080p/4K）、所有支持 **iOS 26.0+ 的 iPhone**（自适应各机型尺寸与横竖屏）与所有支持 **macOS 26.0+ 的 Apple Silicon Mac（`arm64`）**，并以最新正式版 **Xcode 27.3 / OS 27.3** SDK 构建验证（保留 OS 26.0 为最低版本以原生使用 Liquid Glass 与低延迟超分 API；作者本机主测硬件为 Apple TV 4K、iPhone 17 标准版与无风扇 2022 MacBook Air M2）。三端共用 `Packages/` 纯 Swift 核心，日常运行不依赖 Hub、NAS 或常驻电脑；`Server/` 仅为保留的历史研究代码，不作为客户端运行前提。**暂不适配 iPad 专属布局（保持 `TARGETED_DEVICE_FAMILY: "1"`）、Intel Mac 与 1x 非 Retina 屏。**
+- **三端独立架构与设备/系统边界**：面向开源发布，覆盖所有支持 **tvOS 26.0+ 的 Apple TV**（1080p/4K）、所有支持 **iOS 26.0+ 的 iPhone**（自适应各机型尺寸与横竖屏）与所有支持 **macOS 26.0+ 的 Apple Silicon Mac（`arm64`）**，并以最新正式版 **Xcode 27.3 / OS 27.3** SDK 构建验证（保留 OS 26.0 为最低版本以原生使用 Liquid Glass 与低延迟超分 API）。三端共用 `Packages/` 纯 Swift 核心，日常运行不依赖 Hub、NAS 或常驻电脑；`Server/` 仅为保留的历史研究代码，不作为客户端运行前提。**暂不适配 iPad 专属布局（保持 `TARGETED_DEVICE_FAMILY: "1"`）、Intel Mac 与 1x 非 Retina 屏。**
 - **数据与服务分工**：条目/分集身份、社区数据与追番台账以 **Bangumi** 为基准；视觉封面/剧照/厂牌 Logo 与中文元信息采用 **TMDB-First**（支持自建 Cloudflare Relay 代签与边缘 SWR）；弹幕使用 **弹弹play 开放网络**（三端支持观看、匹配修正、显示/速度/区域/来源/屏蔽词/时间偏移，**全端不提供发送弹幕功能**）；跨端进度与观影偏好通过可选自建 **`SyncServer` v4（`/v2/sync`）** 同步；**全端已移除 Doki Connect**（投屏使用系统隔空播放 `AVRoutePickerView`）。
 - **片源边界**：主仓库与开源安装包**零内置真实片源站点规则**（订阅格式规范与外部聚合打包脚本见 [Sources/OnlineRules/README.md](Sources/OnlineRules/README.md) 与 `scripts/build-source-catalog.py`）；客户端通过多聚合 HTTPS 订阅链接（兼容 Doki 目录、Animeko 在线源 `mediaSources` 与 MacCMS，自动跳过 BT/RSS）、`doki://subscribe` 预览确认链接、SyncServer 订阅同步或构建期 `.local/build-config.json` 可选默认聚合链接加载片源。未实际起播验证的规则不得宣称可播。不做 BT/PT、磁力、做种、视频转码或 ASS 烧录。
 
@@ -24,11 +24,11 @@
 - 动手改 UI 前简短列出“场景 → 系统 API / 复用文件 → 必要自定义范围”，随后直接实施；不把系统按钮包进自绘大卡片冒充原生菜单，也不把所有普通卡片玻璃化。
 - 改完 UI 必须实际查看受影响入口的最终截图（动效看限时录屏抽帧），验证浅/深色、加载/空/失败/重试/取消、减少动态效果/透明度与焦点/键盘流；build 成功或单测存在不能替代视觉验收。
 
-## 工程与 M2 Air 构建纪律
+## 工程与温控构建纪律
 
 - **工程生成**：用 XcodeGen 管理工程；先改 `project.yml` 或源目录再执行 `xcodegen generate --spec project.yml`，严禁手改 `Doki.xcodeproj/project.pbxproj`。
-- **无风扇 M2 Air 限核与减负**：
-  - 本机 Xcode 并发编译上限设为 `4`（`IDEBuildOperationMaxNumberOfConcurrentCompileTasks = 4`）；所有 lane 脚本通过 `scripts/lib/lane-common.sh` 默认透传 `-jobs ${DOKI_BUILD_JOBS:-4}`、`COMPILER_INDEX_STORE_ENABLE=NO` 与 `nice -n 10`。
+- **默认限核与温控减负（对无风扇笔记本友好）**：
+  - 默认建议将 Xcode 并发编译上限设为 `4`（`IDEBuildOperationMaxNumberOfConcurrentCompileTasks = 4`）；所有 lane 脚本通过 `scripts/lib/lane-common.sh` 默认透传 `-jobs ${DOKI_BUILD_JOBS:-4}`、`COMPILER_INDEX_STORE_ENABLE=NO` 与 `nice -n 10`（多核桌面/高配机型可通过 `DOKI_BUILD_JOBS` 自行调高）。
   - 日常 Mac 开发优先使用只编 App 的 **`DokiMacApp`** scheme（`scripts/mac-lane.sh build-app`）；`Personal` 自用包使用 `SWIFT_COMPILATION_MODE: singlefile` + `dwarf` 增量 `-O`；仅 `Release` 保留 `wholemodule` + `dwarf-with-dsym`。
   - 未引入 `#Preview` 或 `.xcstrings` 前，保持 `ENABLE_PREVIEWS: NO`、`ENABLE_DEBUG_DYLIB: NO`、`SWIFT_EMIT_LOC_STRINGS: NO`。
 - **模块隔离与并发安全**：`Packages/` 下业务包（`DokiCore` / `DokiPlayback` / `DokiDanmaku` / `DokiAppCore`）严禁依赖 SwiftUI/UIKit/AppKit 页面；网络/解析/持久化不写进 View；全局启用 Swift 6 与 `SWIFT_STRICT_CONCURRENCY: complete`。
@@ -75,7 +75,7 @@
 先实际读取 AGENTS.md 与 docs/handoff/CURRENT_STATE.md，
 再按需读取 docs/PROJECT_SPEC.md 相关章节；构建、配置与测试命令见 docs/SETUP.md。
 目标平台为独立 tvOS（Apple TV，tvOS 26.0+）、iOS（全系 iPhone，iOS 26.0+）与 macOS（Apple Silicon Mac，macOS 26.0+），以最新正式版 Xcode 27.3 / OS 27.3 SDK 构建验证，共用 Packages/ 纯 Swift 内核（暂不适配 iPad 专属布局、Intel Mac；全端已移除 Doki Connect 与发送弹幕）。
-构建遵守默认 4 核并发上限（DOKI_BUILD_JOBS=4，避免无风扇 M2 Air 过热）与 DokiMacApp / *-lane.sh 规范；改共享包跑受影响包主机测试（含 DokiUITests）与对应端定向回归；Mac GUI 交互验收优先用 cua-driver 后台无抢鼠标驱动（避免默认触发抢鼠标的 DokiMacUITests）。
+构建遵守默认 4 核并发上限（DOKI_BUILD_JOBS=4，避免无风扇笔记本过热，高配机型可自行调高）与 DokiMacApp / *-lane.sh 规范；改共享包跑受影响包主机测试（含 DokiUITests）与对应端定向回归；Mac GUI 交互验收优先用 cua-driver 后台无抢鼠标驱动（避免默认触发抢鼠标的 DokiMacUITests）。
 改 UI 前先列系统 API/复用文件与自定义范围，改后实看终图/录屏。
 实现前建 acceptance 清单，结束跑 check-docs.py、sync-opt-in-tests.py --check 与 acceptance.py check；更新 CURRENT_STATE（短摘要）与 WORK_LOG，规范变更直接更新 PROJECT_SPEC 并记录 ADR。
 ```

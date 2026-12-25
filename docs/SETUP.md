@@ -20,7 +20,7 @@ chmod 600 .local/Signing.xcconfig
 # 编辑 .local/Signing.xcconfig，将 YOUR_APPLE_TEAM_ID 替换为你的 Apple Developer Team ID
 ```
 
-- **无风扇 Mac（如 M2 Air）限核配置（推荐）**：限制并发编译为 4 核避免热节流；高配多核 Mac 可按需提高 `DOKI_BUILD_JOBS`：
+- **无风扇 Mac 限核配置（推荐）**：默认限制并发编译为 4 核避免热节流；高配多核 Mac 可按需提高 `DOKI_BUILD_JOBS`：
 
 ```sh
 defaults write com.apple.dt.Xcode IDEBuildOperationMaxNumberOfConcurrentCompileTasks 4
@@ -36,7 +36,7 @@ xcrun devicectl list devices
 xcodebuild -list -project Doki.xcodeproj
 ```
 
-<a id="12-iphone-17--macbook-air-m2-通道m2-ios-mac-shell-001"></a>
+<a id="12-lane-scripts"></a>
 
 ### 1.2 三端通道脚本（自动选最新模拟器 + 统一限核）
 

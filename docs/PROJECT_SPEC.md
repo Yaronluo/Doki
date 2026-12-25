@@ -6,7 +6,7 @@
 
 ## 1. 产品与范围
 
-- **目标平台与系统版本（ADR-271）**：面向开源发布，支持三端 Apple 原生客户端——**Apple TV（tvOS 26.0+，1080p & 4K HDR）**、**全系 iPhone（iOS 26.0+，自适应横竖屏与各屏幕尺寸）** 与 **Apple Silicon Mac（macOS 26.0+，`arm64`，自适应 `≥ 960×620pt` 窗口至全屏及外接显示器）**；全部目标基于最新正式版 **Xcode 27.3 / iOS 27.3 / tvOS 27.3 / macOS 27.3** SDK 构建验证。最低系统保持 **26.0**（三端核心界面深度依赖 Liquid Glass 与低延迟超分等 OS 26+ 原生 API，不维护旧系统分支）。作者本机主测硬件为 Apple TV 4K、iPhone 17 标准版（`402×874pt` 作为离屏快照基准画布）与无风扇 2022 MacBook Air M2。**暂不适配 iPad 专属多栏布局（`TARGETED_DEVICE_FAMILY` 保持 `"1"`）、Intel Mac 与 1x 非 Retina 屏。**
+- **目标平台与系统版本（ADR-271）**：面向开源发布，支持三端 Apple 原生客户端——**Apple TV（tvOS 26.0+，1080p & 4K HDR）**、**全系 iPhone（iOS 26.0+，自适应横竖屏与各屏幕尺寸，`402×874pt` 作为离屏快照基准画布）** 与 **Apple Silicon Mac（macOS 26.0+，`arm64`，自适应 `≥ 960×620pt` 窗口至全屏及外接显示器）**；全部目标基于最新正式版 **Xcode 27.3 / iOS 27.3 / tvOS 27.3 / macOS 27.3** SDK 构建验证。最低系统保持 **26.0**（三端核心界面深度依赖 Liquid Glass 与低延迟超分等 OS 26+ 原生 API，不维护旧系统分支）。**暂不适配 iPad 专属多栏布局（`TARGETED_DEVICE_FAMILY` 保持 `"1"`）、Intel Mac 与 1x 非 Retina 屏。**
 - **独立运行定位**：三端均直接访问 Bangumi、TMDB（直连或自建 Cloudflare Relay）、弹弹play 开放网络与用户订阅的外部聚合片源，日常使用不依赖 Hub、NAS 或常驻后台。可选接入个人自建 `SyncServer` v4（`/v2/sync`）同步跨端播放进度、片源订阅链接与观影偏好。**全端已移除 Doki Connect（投屏走系统隔空播放 `AVRoutePickerView`）与发送弹幕功能。**
 - **数据权威分工**：条目/分集身份、系列关系、用户评分/收藏/吐槽与追番同步以 **Bangumi** 为基准；视觉封面、无字横竖海报、分集剧照、厂牌 Logo 与中文简介/标语采用 **TMDB-First（ADR-262）**，IMDb 不直接接入。
 - **平台特色能力**：
@@ -197,7 +197,7 @@ tvOS / iOS / macOS 原生页面与播放器宿主
 
 | 事项 | 当前状态与下一步 |
 |---|---|
-| **实体机同步覆盖安装** | 实体 Apple TV 4K 与实体 iPhone 17 待用户授权后重装最新厂牌/加载/跳过补丁 |
+| **实体机同步覆盖安装** | 实体 Apple TV 与实体 iPhone 待用户授权后按需重装最新补丁 |
 | **M8 实体机综合联调** | 实体三端实网破盾、长播功耗、主屏 Widget 与灵动岛验收待用户决定开启时机 |
 | **Mac UI 自动化签名** | 待 Apple Developer 协议生效后为 Debug 切换 Automatic 签名，消除 ad-hoc `SecurityAgent` 弹窗 |
 | **共享核心持续解耦** | 视后续需求将 `AppModel.swift` 进一步拆分为独立 `@Observable` 子模型并评估包化 `App/AppleShared` |

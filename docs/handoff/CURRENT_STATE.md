@@ -50,6 +50,6 @@
 
 ## 4. 下一步与明确缺口
 
-1. **实体机覆盖重装**：待用户授权后重装实体 Apple TV 4K 与实体 iPhone 17，并按需开启 M8 真机联调（实网破盾、长播、灵动岛/Widget）。
+1. **实体机覆盖重装**：待用户授权后按需重装实体 Apple TV 与实体 iPhone，并按需开启 M8 真机联调（实网破盾、长播、灵动岛/Widget）。
 2. **Mac UI 自动化签名**：若需高频跑 `DokiMacUITests`，待 Apple Developer 协议生效后为 Debug 切换 Automatic 签名以消除 `SecurityAgent` 弹窗。
 3. **共享层持续解耦**：后续可按需继续将 `AppModel.swift` 拆分为独立 `@Observable` 子模型并评估把 `App/AppleShared` 沉淀进 Swift Package。

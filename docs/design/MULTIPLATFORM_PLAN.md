@@ -12,10 +12,10 @@
 
 如果只是把 TV 页面缩小搬到 iPhone 和 Mac，价值太低。三端硬件权限与交互完全不同——很多 **tvOS 物理做不到** 的事情，正是 iPhone 17 和 MacBook Air M2 的强项；同时三端还能反过来**互相补位**：
 
-1. **硬件范围严格锁定你手头的设备，做深不做杂**：
-   - **客厅端**：现有 Apple TV 4K（保护现有功能与 `verified` 回归基线，不倒退）。
-   - **移动端**：基础版 **iPhone 17（`iPhone18,3`）**，6.3 寸 `1206×2622 @3x`（`402×874pt`，P3 色域，灵动岛；模拟器与真机 UDID 见 `simctl`/`devicectl`）。
-   - **桌面端**：**2022 MacBook Air M2（`Mac14,2`）**，13.6 寸 Liquid Retina `2560×1664 @2x`（默认 `1470×956pt` / `1280×832pt`，16:10.4 刘海屏，60Hz，无风扇，24 GB 内存）。
+1. **硬件范围聚焦典型三端形态，做深不做杂**：
+   - **客厅端**：Apple TV 4K（保护现有功能与 `verified` 回归基线，不倒退）。
+   - **移动端**：标准尺寸 **iPhone**（基准画布 `402×874pt @3x`，P3 色域，灵动岛）。
+   - **桌面端**：**Apple Silicon Mac**（如 13.6 寸 Liquid Retina `2560×1664 @2x`，默认 `1470×956pt` / `1280×832pt`，60Hz，无风扇机型友好）。
    - **不做**：iPad、SE/mini/Pro Max 尺寸、Intel Mac、1x 非 Retina 屏。
 2. **补齐 tvOS 物理做不到的 5 大 iPhone/Mac 独有能力**（详见 §3）：
    - **离线番剧 + 弹幕快照打包下载**（通勤/飞机无网照样看弹幕，联网后进度自动补回 Bangumi 与 `192.0.2.10:8790`）；
@@ -178,7 +178,7 @@ flowchart TD
   - **弹幕**：直接复用 [DanmakuOverlayView.swift](../../App/tvOS/Screens/Player/DanmakuOverlayView.swift)，基准字号随视口高度自适应：**竖屏内联 `14pt × fontScale`**（同屏上限 `0.6×`），**横屏全屏 `18pt × fontScale`**。
 - **原生表单与登录**：筛选/排序/收藏编辑/设置恢复使用原生 `Form`、`Picker`、`Toggle`。Bangumi 登录支持「邮箱验证码（直生 365 天令牌）」「个人令牌粘贴 + 一键打开 `next.bgm.tv/demo/access-token`」「可选 `ASWebAuthenticationSession` OAuth（配本地凭据时启用并实现 7 天 `refresh_token` 续期）」「Doki Connect 局域网一键接收另一端凭据」。
 
-### 6.2 2022 MacBook Air M2（`Mac14,2` · `2560×1664 @2x` · 刘海屏 · 60Hz · 无风扇）
+### 6.2 Apple Silicon Mac（`2560×1664 @2x` · 刘海屏 · 60Hz · 无风扇机型友好）
 - **窗口与栅格**：默认 `1200×780pt`（最小 `960×620pt`），`NavigationSplitView` 侧栏宽 `200pt`，海报网格按窗口分三档：**4 列（`960pt`）→ 5 列（`1200pt`）→ 6 列（`1470pt` 全屏）**；顶部工具栏搜索（`⌘F`）、`Settings` 场景（`⌘,`）、`onHover` 悬停播放提示、右键 `contextMenu`。
 - **播放器（`AVPlayerView` + 悬浮窗 + 全快捷键）**：
   - 默认 `.resizeAspect` 适配 16:10.4 屏幕，全屏时 16:9 画面自然避开顶部 `37pt` 刘海区域，静止 3 秒隐藏指针；
@@ -199,7 +199,7 @@ flowchart TD
 |---|---|---|---|
 | **M0** | `MULTI-000` | **规范切换 + 5 项底层验证**：更新 `AGENTS` / `PROJECT_SPEC` / `SETUP` / `DECISIONS`（ADR-154 & ADR-155）；不进正式 target 完成 S1（iPhone 17 `UIButton.menu` + `.keepsMenuPresented` + `AVAudioSession`）、S2（iOS 后台/PiP 下 `MediaProxyServer` 存活）、S3（Mac 沙盒 bind `127.0.0.1`）、S4（`build-ech-library.sh` 补 iOS 切片并对齐 `macos26.0`）、S5（Mac DataProtectionKeychain 与主机回退） | `check-docs.py` 通过；5 项 Spike 均有命令与结论写进 `WORK_LOG` |
 | **M1** | `SHARED-CORE-001` | **共享核心抽取（tvOS 零回归）**：建 `Packages/DokiAppCore` 与 `PlatformEnvironment`（含 `ArtworkCacheControlling` / `ResourceBundleProvider`）；第一波迁独立类型含 `PlayerViewModel`；第二波解耦后**原子迁入** `AppModel` + 23 个扩展 + `LibraryModel` + `AppModelProfile` + `PosterPreviewWall` 预热；`DokiUI` 多平台化；拆 `App/SharedResources/`；**保留 `App/tvOSTests` 18 文件不动**，建 `DokiAppCoreTests` | 4 个 Package `swift test` 全过；`tv-lane.sh verify` 通过数与迁移前基线 100% 一致；四页前后截图零差异；1 次实网短播 |
-| **M2** | `IOS-MAC-SHELL-001`（✅ 2026-11-19 verified） | **双端工程骨架与工具链**：`project.yml` 已建 `DokiiOS`/`DokiMac`（Tests/UITests）、`App/AppleShared`、`ios-lane`/`mac-lane`/`ios-record`/`mac-record`、`acceptance.py` 多端路由；双端登录/游客 → 发现页真实热播 | iPhone 17 模拟器 `5686F794` 与本机 Air M2 冷启出图；tvOS Interaction 回归通过；实体机未装 |
+| **M2** | `IOS-MAC-SHELL-001`（✅ 2026-11-19 verified） | **双端工程骨架与工具链**：`project.yml` 已建 `DokiiOS`/`DokiMac`（Tests/UITests）、`App/AppleShared`、`ios-lane`/`mac-lane`/`ios-record`/`mac-record`、`acceptance.py` 多端路由；双端登录/游客 → 发现页真实热播 | iOS 模拟器与本机 Mac 冷启出图；tvOS Interaction 回归通过；实体机未装 |
 | **M3** | `IOS-MAC-BROWSE-001`（✅ + `MULTI-REMEDIATION-001` 补齐） | **双端原生浏览 + 平台专属浏览增强**：`AppleShared` 已补全 Connect 直播横幅、6 条 Hero 轮播、16:9 继续观看、`discoveryHomepage` 货架与查看全部、`SharedSubjectDetailView` 评分吐槽 `SharedCollectionEditorSheet` / 离线菜单 / 分集操作、完整过滤字段与 [`SharedExtendedSettingsViews`](../../App/AppleShared/Screens/SharedExtendedSettingsViews.swift) 原生设置子页；iPhone `AiringReminderScheduler`；Mac `SpotlightIndexer` + 激活路由 | iPhone 17 模拟器与本机 Air M2 入口截图 + Browse 模型/Smoke（Mac UI 改用 [`MacDebugTour`](../../App/macOS/MacDebugTour.swift) 仅单窗 `cacheDisplay` 截图）；tvOS 零退化；真机通知/OAuth/Spotlight 可见性归 M8 |
 | **M4** | `IOS-MAC-PLAY-001`（✅ + `MULTI-REMEDIATION-001` 补齐） | **双端播放与桌面生产能力**：iPhone B 方案锁定 `sizeThatFits` 34pt 紧凑 `IOSGlassMenuButton` + 3 级 `PlayerSourceMenu` + `startSourceAudit`、竖屏详情、横屏灵动岛 62pt 避让与 ±10s/2.5×/滑屏手势；Mac 悬浮窗挂载 `MacDanmakuOverlayHost` + 悬停控制 + 四角磁吸、`MacSourceMenuButton`、`MacLocalVideoImporter.parseFilename` 自动配弹幕及 `PlaybackScreenshotComposer` 合帧截图 | iOS PlaySmoke/PlayModel + 10s `ios-offline-playback.mp4` 抽帧、Mac PlayModel + 6 页单窗截图（含 `mac-player-composed.png`/`mac-floating.png`）、tvOS 零退化；真机 PiP/外站实测归 M8 |
 | **M5** | `IOS-MAC-DAN-001`（✅ 2026-11-19 verified + 合成截图/悬浮窗补齐） | **双端弹幕渲染 + 发送 API/乐观上屏/UI**：iPhone 复用 `DanmakuOverlayView`+`PlayerDanmakuMenu`；Mac `CATextLayer` 池（主播放窗+悬浮窗共用）+`NSMenu`；`DirectDanmaku.sendComment` + mock 验收；`PlaybackScreenshotComposer` 像素级弹幕合成 | 密集录屏 `dense-pause-seek.mp4` + mock 发送单测/UI + `ios-player-portrait`/`mac-player-composed`/`mac-floating`；实网 POST 归真凭据验收 |
@@ -226,7 +226,7 @@ flowchart TD
 在仓库根目录实施 Apple TV / 基础版 iPhone 17 / 2022 MacBook Air M2 三端协同与客户端开发。
 方案文件：docs/design/MULTIPLATFORM_PLAN.md。
 1. 先实际读取 AGENTS.md、docs/handoff/CURRENT_STATE.md 前 60 行、方案全文；按需读 docs/PROJECT_SPEC.md 相关章节和 docs/SETUP.md。
-2. 硬件严格锁定基础版 iPhone 17（iPhone18,3）与 2022 MacBook Air M2（Mac14,2），iPhone 播放器已锁定 B 方案 + UIButton.menu，同时包含 §3/§4 定义的离线番剧+弹幕、WKWebView 嗅探投播、发送弹幕、Mac 悬浮小窗、Doki Connect 三端接力等差异化能力。
+2. 硬件聚焦标准 iPhone 与 Apple Silicon Mac，iPhone 播放器已锁定 B 方案 + UIButton.menu，同时包含 §3/§4 定义的离线番剧+弹幕、WKWebView 嗅探投播、发送弹幕、Mac 悬浮小窗、Doki Connect 三端接力等差异化能力。
 3. M0 完成前不要建 iOS/Mac target。一次只做一个阶段（M0→M1→M2…），每阶段先 `python3 scripts/acceptance.py plan <任务ID>`，结束 `check <任务ID>`，并更新 CURRENT_STATE 与 WORK_LOG。
 4. 改了 Packages/ 下任何代码，必须跑主机包测试和 tvOS 回归；App/tvOSTests 18 个现有测试文件保留不动；tvOS 行为不得变化。
 5. 不 commit/push；不把凭据写进源码、日志或文档；遇到 §8 停止点停下并向用户报告。
