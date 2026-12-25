@@ -189,7 +189,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             ),
             AIToolDefinition(
                 name: "get_character_or_person",
-                description: "查询指定动漫角色、声优、监督或制作人员的 Bangumi 档案简介、配音关系与按评分排序的代表作（直接传 name 或 bangumi_id 均可）。",
+                description: "查询指定动漫角色、声优、监督或制作人员的 Bangumi 档案简介、配音关系与按主役权重及追番人数排序的代表作（直接传 name 或 bangumi_id 均可）。",
                 parametersSchemaJSON: """
                 {
                   "type": "object",
@@ -880,6 +880,26 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
                 artworkURL: nil
             )))
         }
+        let studioAction: AISubjectGroupAction? = {
+            if let curatedID, !curatedID.isEmpty {
+                return AISubjectGroupAction(
+                    kind: .studio,
+                    title: "查看\(studioName)的全部作品",
+                    curatedStudioID: curatedID,
+                    studioPersonID: personID,
+                    studioName: studioName
+                )
+            }
+            if let pid = personID, pid > 0 {
+                return AISubjectGroupAction(
+                    kind: .studio,
+                    title: "查看\(studioName)的全部作品",
+                    studioPersonID: pid,
+                    studioName: studioName
+                )
+            }
+            return nil
+        }()
         var items: [[String: Any]] = []
         for s in chosen {
             model.catalogSubjects[s.id] = model.catalogSubjects[s.id] ?? s
@@ -891,6 +911,8 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
                 "genres": Array(s.genres.prefix(4))
             ]
             if let r = s.rating { entry["rating"] = r }
+            let audience = CreditDetailModel.audienceCount(for: s)
+            if audience > 0 { entry["popularity_count"] = audience }
             if !s.synopsis.isEmpty { entry["synopsis"] = String(s.synopsis.prefix(140)) }
             items.append(entry)
 
@@ -904,7 +926,9 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
                     year: s.year > 0 ? s.year : nil,
                     totalEpisodes: s.totalEpisodes > 0 ? s.totalEpisodes : nil,
                     section: .studio,
-                    groupLabel: studioName
+                    groupLabel: studioName,
+                    popularityCount: audience > 0 ? audience : nil,
+                    groupAction: studioAction
                 )))
             }
         }
@@ -1448,7 +1472,8 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
                     rating: entry.subject.rating,
                     year: entry.subject.year > 0 ? entry.subject.year : nil,
                     totalEpisodes: entry.totalEpisodes,
-                    section: .library
+                    section: .library,
+                    isBackgroundContext: query.isEmpty ? true : nil
                 )))
             }
         }
@@ -1528,32 +1553,49 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             return AIToolExecutionOutput(toolCallID: call.id, toolName: call.name, content: #"{"error":"credit_not_found"}"#)
         }
 
-        // `/persons/{id}/subjects` omits ratings and puts staff credits before voice-acting works;
-        // prioritize voice-acting / starring credits first so prolific VAs get real representative works.
-        let prioritizedWorks = creditModel.works.sorted { lhs, rhs in
-            let lRoles = creditModel.rolesBySubjectID[lhs.id] ?? []
-            let rRoles = creditModel.rolesBySubjectID[rhs.id] ?? []
-            let lScore = lRoles.contains(where: { $0.contains("主角") || $0.contains("声优") || $0.contains("饰") }) ? 2 : (lRoles.isEmpty ? 0 : 1)
-            let rScore = rRoles.contains(where: { $0.contains("主角") || $0.contains("声优") || $0.contains("饰") }) ? 2 : (rRoles.isEmpty ? 0 : 1)
-            if lScore != rScore { return lScore > rScore }
-            return lhs.bgmSubjectId > rhs.bgmSubjectId
-        }
-        let enrichedWorks = await Self.enrichSubjectsWithRatings(prioritizedWorks, model: model, limit: 24)
-        let sortedWorks = enrichedWorks.sorted { lhs, rhs in
-            if (lhs.rating ?? 0) != (rhs.rating ?? 0) {
-                return (lhs.rating ?? 0) > (rhs.rating ?? 0)
-            }
-            return lhs.year > rhs.year
-        }
-        let works = sortedWorks.prefix(10).map { work -> [String: Any] in
+        // `/persons/{id}/subjects` omits ratings/collection counts and mixes minor
+        // cameos with starring roles. Prioritize starring roles and locally cached
+        // subjects first so classic hits from earlier years enter the enrichment pool.
+        let prioritizedWorks = Self.prioritizeCreditWorksForEnrichment(
+            creditModel.works,
+            rolesBySubjectID: creditModel.rolesBySubjectID
+        )
+        let enrichedWorks = await Self.enrichSubjectsWithRatings(prioritizedWorks, model: model, limit: 42)
+        let rankedWorks = Self.rankCreditRepresentativeWorks(
+            enrichedWorks,
+            rolesBySubjectID: creditModel.rolesBySubjectID
+        )
+        let featuredWorks = Self.selectDiverseRepresentativeWorks(rankedWorks, limit: 5)
+
+        let works = rankedWorks.prefix(12).map { work -> [String: Any] in
             model.catalogSubjects[work.id] = model.catalogSubjects[work.id] ?? work
             var dict: [String: Any] = ["id": work.id, "title": work.title, "year": work.year]
             if let r = work.rating { dict["rating"] = r }
+            let audience = CreditDetailModel.audienceCount(for: work)
+            if audience > 0 { dict["popularity_count"] = audience }
             if let roles = creditModel.rolesBySubjectID[work.id], !roles.isEmpty {
                 dict["roles"] = Array(roles.prefix(3))
             }
             return dict
         }
+
+        let totalWorkCount = creditModel.works.count
+        let creditSubtitle: String? = {
+            let leadTitles = featuredWorks.prefix(2).map(\.title)
+            if !leadTitles.isEmpty {
+                let joined = leadTitles.joined(separator: "、")
+                return totalWorkCount > 2 ? "\(joined) 等 \(totalWorkCount) 部作品" : joined
+            }
+            return totalWorkCount > 0 ? "共 \(totalWorkCount) 部作品" : nil
+        }()
+        let seeAllAction = AISubjectGroupAction(
+            kind: .credit,
+            title: totalWorkCount > featuredWorks.count
+                ? "查看\(detail.name)的全部 \(totalWorkCount) 部作品"
+                : "查看\(detail.name)的完整档案",
+            creditID: bangumiID,
+            isCharacter: resolvedIsCharacter
+        )
 
         var cards: [AIRichCard] = [
             .credit(AICreditCardData(
@@ -1561,20 +1603,35 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
                 bangumiID: bangumiID,
                 isCharacter: resolvedIsCharacter,
                 name: detail.name,
-                subtitle: sortedWorks.first?.title,
-                avatarURL: detail.images?.large ?? detail.images?.medium
+                subtitle: creditSubtitle,
+                avatarURL: detail.images?.large ?? detail.images?.medium,
+                totalWorkCount: totalWorkCount > 0 ? totalWorkCount : nil
             ))
         ]
-        for work in sortedWorks.prefix(3) {
+        for work in featuredWorks {
+            let audience = CreditDetailModel.audienceCount(for: work)
+            let primaryRole = creditModel.rolesBySubjectID[work.id]?.first
+            var subParts: [String] = []
+            if let primaryRole, !primaryRole.isEmpty {
+                subParts.append(primaryRole)
+            }
+            if let formattedAudience = Self.formattedAudienceLabel(audience) {
+                subParts.append(formattedAudience)
+            } else {
+                subParts.append(contentsOf: work.genres.prefix(2))
+            }
             cards.append(.subject(AISubjectCardData(
                 id: work.id,
                 title: work.title,
-                subtitle: work.genres.prefix(2).joined(separator: " · "),
+                subtitle: subParts.isEmpty ? nil : subParts.joined(separator: " · "),
                 posterURL: work.preferredCardPosterURL?.absoluteString,
                 rating: work.rating,
                 year: work.year > 0 ? work.year : nil,
                 totalEpisodes: work.totalEpisodes > 0 ? work.totalEpisodes : nil,
-                section: .credit
+                section: .credit,
+                groupLabel: detail.name,
+                popularityCount: audience > 0 ? audience : nil,
+                groupAction: seeAllAction
             )))
         }
 
@@ -1582,6 +1639,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             "bangumi_id": bangumiID,
             "is_character": resolvedIsCharacter,
             "name": detail.name,
+            "total_work_count": totalWorkCount,
             "summary": String(creditModel.cleanedSummary.prefix(500)),
             "works": works
         ]
@@ -2591,18 +2649,165 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         )
     }
 
-    /// Fetches real Bangumi ratings for a list of works returned by `/persons/{id}/subjects`
-    /// (which omit rating/air date) so "代表作" sorting is meaningful for non-curated studios
-    /// and voice actors/directors.
+    /// Role prominence weight used to rank representative works for a person/character.
+    /// Starring roles (`主角`) and core creators rank above supporting (`配角`) and cameos (`客串`).
+    public nonisolated static func creditRoleWeight(for roles: [String]) -> Double {
+        if roles.contains(where: {
+            $0.contains("主角") || $0.contains("导演") || $0.contains("监督") || $0.contains("原作") || $0.contains("系列构成")
+        }) {
+            return 1.0
+        }
+        if roles.contains(where: {
+            $0.contains("配角") || $0.contains("声优") || $0.contains("配音") || $0.contains("饰") || $0.contains("人物设定") || $0.contains("动画制作")
+        }) {
+            return 0.45
+        }
+        if roles.isEmpty {
+            return 0.30
+        }
+        return 0.15
+    }
+
+    /// Orders candidate works before bounded metadata enrichment:
+    /// 1) Starring / lead roles first (so prolific voice actors don't lose iconic hits to cameos),
+    /// 2) Already-enriched local subjects kept at the front (zero extra network cost),
+    /// 3) Within un-enriched starring works, interleave newer and classic IDs so 2015–2020
+    ///    breakout series are not starved by recent announcements.
+    public nonisolated static func prioritizeCreditWorksForEnrichment(
+        _ works: [Subject],
+        rolesBySubjectID: [String: [String]]
+    ) -> [Subject] {
+        let starring = works.filter { creditRoleWeight(for: rolesBySubjectID[$0.id] ?? []) >= 0.99 }
+        let supporting = works.filter {
+            let w = creditRoleWeight(for: rolesBySubjectID[$0.id] ?? [])
+            return w >= 0.40 && w < 0.99
+        }
+        let minor = works.filter { creditRoleWeight(for: rolesBySubjectID[$0.id] ?? []) < 0.40 }
+
+        func spreadByEra(_ group: [Subject]) -> [Subject] {
+            let enriched = group
+                .filter { CreditDetailModel.audienceCount(for: $0) > 0 }
+                .sorted { CreditDetailModel.audienceCount(for: $0) > CreditDetailModel.audienceCount(for: $1) }
+            let unenriched = group
+                .filter { CreditDetailModel.audienceCount(for: $0) == 0 }
+                .sorted { $0.bgmSubjectId > $1.bgmSubjectId }
+            guard unenriched.count > 2 else { return enriched + unenriched }
+            // Interleave newer and older halves so both classic franchises and recent hits get fetched.
+            let mid = unenriched.count / 2
+            let newer = Array(unenriched[..<mid])
+            let older = Array(unenriched[mid...].reversed())
+            var interleaved: [Subject] = []
+            interleaved.reserveCapacity(unenriched.count)
+            let maxLen = max(newer.count, older.count)
+            for i in 0..<maxLen {
+                if i < newer.count { interleaved.append(newer[i]) }
+                if i < older.count { interleaved.append(older[i]) }
+            }
+            return enriched + interleaved
+        }
+
+        return spreadByEra(starring) + spreadByEra(supporting) + spreadByEra(minor)
+    }
+
+    /// Ranks a person/character's works primarily by role-weighted Bangumi follower count
+    /// (`collected + watching + wish`, fallback `ratingCount`), with rating and year as tiebreakers.
+    public nonisolated static func rankCreditRepresentativeWorks(
+        _ works: [Subject],
+        rolesBySubjectID: [String: [String]]
+    ) -> [Subject] {
+        works.sorted { lhs, rhs in
+            let lWeight = creditRoleWeight(for: rolesBySubjectID[lhs.id] ?? [])
+            let rWeight = creditRoleWeight(for: rolesBySubjectID[rhs.id] ?? [])
+            let lAudience = Double(CreditDetailModel.audienceCount(for: lhs))
+            let rAudience = Double(CreditDetailModel.audienceCount(for: rhs))
+            let lScore = lAudience * lWeight
+            let rScore = rAudience * rWeight
+            if lScore != rScore { return lScore > rScore }
+            if lWeight != rWeight { return lWeight > rWeight }
+            if (lhs.rating ?? 0) != (rhs.rating ?? 0) {
+                return (lhs.rating ?? 0) > (rhs.rating ?? 0)
+            }
+            return lhs.year > rhs.year
+        }
+    }
+
+    /// Normalizes a series title to deduplicate sequel seasons / movies in representative work cards
+    /// (e.g. "摇曳露营△ 第二季" and "摇曳露营△ 第四季" collapse to "摇曳露营△").
+    public nonisolated static func seriesDedupKey(for title: String) -> String {
+        var s = (title.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? title)
+            .lowercased()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let patterns = [
+            #"\s*第[一二三四五六七八九十\d]+[季期部章卷].*$"#,
+            #"\s*(season\s*\d+|\d+(st|nd|rd|th)\s*season).*$"#,
+            #"\s*(剧场版|劇場版|ova|oad|sp|总集篇|總集篇|续篇|續篇|完结篇|完結篇|前篇|后篇|後篇|外传|外傳).*$"#,
+            #"\s*[ⅱⅲⅳⅴⅵ]+$"#,
+            #"\s+(ii|iii|iv|v|2|3|4|5)$"#
+        ]
+        for pattern in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                let range = NSRange(s.startIndex..<s.endIndex, in: s)
+                let stripped = regex.stringByReplacingMatches(in: s, options: [], range: range, withTemplate: "")
+                    .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+                if stripped.count >= 2 {
+                    s = stripped
+                }
+            }
+        }
+        return s
+    }
+
+    /// Picks up to `limit` representative works while preferring distinct franchises first,
+    /// backfilling from remaining works only when a person/character has fewer distinct series.
+    public nonisolated static func selectDiverseRepresentativeWorks(
+        _ rankedWorks: [Subject],
+        limit: Int
+    ) -> [Subject] {
+        guard limit > 0 else { return [] }
+        var picked: [Subject] = []
+        var overflow: [Subject] = []
+        var seenSeries = Set<String>()
+        for work in rankedWorks {
+            let key = seriesDedupKey(for: work.title)
+            if seenSeries.insert(key).inserted {
+                picked.append(work)
+                if picked.count >= limit { return picked }
+            } else {
+                overflow.append(work)
+            }
+        }
+        for work in overflow where picked.count < limit {
+            picked.append(work)
+        }
+        return picked
+    }
+
+    public nonisolated static func formattedAudienceLabel(_ count: Int) -> String? {
+        guard count > 0 else { return nil }
+        if count >= 10_000 {
+            let wan = Double(count) / 10_000.0
+            return String(format: "%.1f 万人追番", wan)
+        }
+        return "\(count) 人追番"
+    }
+
+    /// Fetches real Bangumi ratings & collection statistics for works returned by
+    /// `/persons/{id}/subjects` (which omit rating/air date/collection counts) so
+    /// representative work ranking by follower count is accurate.
     private static func enrichSubjectsWithRatings(
         _ works: [Subject],
         model: AppModel,
         limit: Int
     ) async -> [Subject] {
         guard !model.usesFixtures else { return works }
-        let needsEnrichment = Array(works.prefix(limit).filter { $0.rating == nil })
+        let needsEnrichment = Array(
+            works.prefix(limit).filter {
+                $0.rating == nil || CreditDetailModel.audienceCount(for: $0) == 0
+            }
+        )
         guard !needsEnrichment.isEmpty else { return works }
         let client = model.catalogClient
+        var fetchedRaw: [CatalogSubject] = []
         var fetched: [String: Subject] = [:]
         // Batch requests (max 6 concurrent) to avoid tripping Bangumi 429 rate limits.
         let batchSize = 6
@@ -2611,7 +2816,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             if Task.isCancelled { break }
             let slice = needsEnrichment[idx..<min(idx + batchSize, needsEnrichment.count)]
             idx += slice.count
-            await withTaskGroup(of: (String, Subject?).self) { group in
+            await withTaskGroup(of: (String, CatalogSubject?).self) { group in
                 for work in slice {
                     guard let bgmID = parseBangumiID(work.id), bgmID > 0 else { continue }
                     group.addTask {
@@ -2619,18 +2824,25 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
                               let raw = try? await client.subject(bgmID, force: false) else {
                             return (work.id, nil)
                         }
-                        return (work.id, raw.subject())
+                        return (work.id, raw)
                     }
                 }
-                for await (sid, subj) in group {
-                    if let subj {
-                        fetched[sid] = subj
+                for await (sid, raw) in group {
+                    if let raw {
+                        fetchedRaw.append(raw)
+                        fetched[sid] = raw.subject()
                     }
                 }
             }
         }
+        if !fetchedRaw.isEmpty {
+            model.mergeCatalog(fetchedRaw)
+        }
         guard !fetched.isEmpty else { return works }
         return works.map { work in
+            if let merged = model.catalogSubjects[work.id] {
+                return merged
+            }
             if let enriched = fetched[work.id] {
                 return enriched
             }

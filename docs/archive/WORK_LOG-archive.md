@@ -3,6 +3,43 @@
 > 本文件为只读历史归档，近期活跃批次见 [WORK_LOG.md](../handoff/WORK_LOG.md)。
 
 
+## 2026-12-16 · OSS-COMPAT-001 · 面向开源放开设备适配、剥离签名与模拟器硬编码并升级 27.3 模拟器
+
+- 需求与背景：为后续公开源代码做准备，调整三端系统版本与设备适配口径（满足最新正式版 iOS/tvOS/macOS 27.3，设定合理最低版本并解除单一机型限制），同步升级本机 tvOS 与 iPhone 模拟器运行时。
+- 实施内容（[ADR-271](../architecture/DECISIONS.md#adr-271--2026-12-16--面向开源的系统版本基线全机型适配边界与零硬编码签名模拟器发现oss-compat-001)）：
+  1. **工程与签名脱敏**：[`project.yml`](../../project.yml) 升级 `xcodeVersion: "27.3"`，最低部署目标保持 `26.0`（保留完整原生 Liquid Glass 与 OS 26+ API），新增 [`Config/Signing.xcconfig`](../../Config/Signing.xcconfig) 与模板 [`Config/Signing.local.example.xcconfig`](../../Config/Signing.local.example.xcconfig) 通过 git 忽略的 `.local/Signing.xcconfig` 注入 `DOKI_DEVELOPMENT_TEAM`，经 XcodeGen 重建后 `Doki.xcodeproj/project.pbxproj` 零硬编码个人 Team ID。
+  2. **动态模拟器发现与测试自适应**：[`scripts/lib/lane-common.sh`](../../scripts/lib/lane-common.sh) 新增 `resolve_default_simulator`，移除 [`scripts/ios-lane.sh`](../../scripts/ios-lane.sh)、[`scripts/tv-lane.sh`](../../scripts/tv-lane.sh)、[`scripts/ios-record.sh`](../../scripts/ios-record.sh)、[`scripts/tv-record.sh`](../../scripts/tv-record.sh) 中的本机硬编码 UDID，按最高可用运行时版本自动匹配最新 iPhone / Apple TV 4K 模拟器；[`App/iOSUITests/BrowseSmokeUITests.swift`](../../App/iOSUITests/BrowseSmokeUITests.swift) 旋转断言改用动态初始视口尺寸适配全系 iPhone。
+  3. **文档与防倒退门禁**：同步更新 `README.md`、`AGENTS.md`、`docs/README.md`、`docs/PROJECT_SPEC.md`、`docs/SETUP.md`、`docs/handoff/CURRENT_STATE.md` 与 [`scripts/check-docs.py`](../../scripts/check-docs.py)（新增防旧单一机型锁死口径回归规则）。
+  4. **本机模拟器运行时升级**：通过 `xcodebuild -downloadPlatform tvOS/iOS -architectureVariant arm64` 下载并安装最新 **tvOS 27.3** 与 **iOS 27.3** 模拟器运行时并创建对应最新模拟器实例，验证三端构建与 lane 自动切换。
+- 验证结果：
+  - **运行时升级与自动切换**：已下载并安装最新 `tvOS 27.3 Simulator (24K310)` 与 `iOS 27.3 Simulator (24C64)`（均为 `arm64`）；`scripts/tv-lane.sh status` 自动切换至 `tvOS 27.3` 的 `Apple TV 4K (4th generation) (at 1080p)`，`scripts/ios-lane.sh status` 自动切换至 `iOS 27.3` 的 `iPhone 17`（旧 27.0 运行时未删，保留由用户按需清理）。
+  - **三端构建（Xcode 27.3 / OS 27.3 SDK）**：`scripts/mac-lane.sh build-app` 通过（`4.772s`），`DokiTV`（`generic/platform=tvOS Simulator`）通过（`39.162s`），`DokiiOS`（`generic/platform=iOS Simulator`）通过（`42.711s`）；`Doki.xcodeproj/project.pbxproj` 零硬编码 Team ID，本机 `.local/Signing.xcconfig` 正确注入 `DEVELOPMENT_TEAM`。
+  - **门禁与脚本单测**：`python3 scripts/check-docs.py`（23 份 Markdown 全过）、`python3 scripts/sync-opt-in-tests.py --check`、`git diff --check`、`scripts/local-cleanup.sh --check` 与 `scripts/tests` **89/89**（含新增动态模拟器版本优选单测）全部通过；未提交 Git。
+
+## 2026-12-16 · PROJECT-OPT-001 · M2 Air 编译限核减负、文档瘦身归档、测试与验收脚本重构及磁盘清理
+
+- 触发原因：在无风扇 Apple Silicon 笔记本上编译 `DokiMac` 时 CPU 极易飙到 100% 居高不下并导致整机卡顿，同时文档膨胀矛盾、测试脆性/清单漂移、脚本重复及 `.local` 冗余严重。
+- 实施内容（[ADR-270](../architecture/DECISIONS.md#adr-270--2026-12-16--m2-air-编译限核减负文档冷热分层与测试验收体系重构project-opt-001)）：
+  1. **构建与 M2 Air CPU/温控优化**：设置本机 `IDEBuildOperationMaxNumberOfConcurrentCompileTasks = 4` 与 `ShowBuildOperationDuration = YES`；更新 [`project.yml`](../../project.yml) 并以 XcodeGen 重建工程——`Debug` 关闭仓库未用的 `ENABLE_PREVIEWS` / `ENABLE_DEBUG_DYLIB` / `SWIFT_EMIT_LOC_STRINGS` 并显式设 `ONLY_ACTIVE_ARCH: YES`，`Personal` 改 `SWIFT_COMPILATION_MODE: singlefile` + `DEBUG_INFORMATION_FORMAT: dwarf`（保留 `Release` 的 `wholemodule` + `dwarf-with-dsym`），`Build ECH transport` 启用精确 `inputFiles`/`outputFiles` 依赖分析，`Embed built-in relay configuration` 移至 `postCompileScripts`，新增仅编 App 的 `DokiMacApp` scheme；对齐 `Packages/DokiVideoEnhance/Package.swift` 为 `.macOS(.v26)`。
+  2. **文档瘦身、归档、去矛盾与脱敏**：重建 [`CURRENT_STATE.md`](../handoff/CURRENT_STATE.md) 为约 40 行短摘要（从 730 KB / 813 行压缩 99%+）；归档旧日志至 [`WORK_LOG-archive.md`](../archive/WORK_LOG-archive.md)、ADR-001~229 至 [`DECISIONS-001-229.md`](../archive/DECISIONS-001-229.md)、7 份已实装 tvOS 重设计提案至 `docs/archive/design/`；修正 `README.md`、`AGENTS.md`、`docs/README.md`、`docs/SETUP.md`、`docs/PROJECT_SPEC.md`、`docs/design/MULTIPLATFORM_PLAN.md` 的过期口径与自相矛盾，并将个人域名/UID/SSH 别名/真机设备名与 UDID 替换为占位符；升级 [`check-docs.py`](../../scripts/check-docs.py) 增加 `CURRENT_STATE` 体积/行数/单行长度/引用块门禁与活跃文档隐私校验。
+  3. **测试与验收脚本修复**：抽公用库 [`scripts/lib/lane-common.sh`](../../scripts/lib/lane-common.sh) 统一三端 lane，透传 `-jobs ${DOKI_BUILD_JOBS:-4}`、`COMPILER_INDEX_STORE_ENABLE=NO`、`nice -n 10`；`mac-lane.sh` 新增 `build-app`、`--skip-opt-in` 与真实 `doctor` 进程检查；修复 `ios-lane.sh` 复制文案错误；新增 [`scripts/sync-opt-in-tests.py`](../../scripts/sync-opt-in-tests.py) 自动同步 `scripts/{tv,ios,mac}-opt-in-tests.txt`（补齐 TV 41 项、iOS 6 项、Mac 5 项）；修复 [`acceptance.py`](../../scripts/acceptance.py) 的 `tv` 作用域漏算 `ECHTransport`/`DokiCelReveal.metal`、`swift-test` 解析器漏统计 Swift Testing 单捕获组与多 suite 累加、失效规则及 `DokiUI` 依赖表，并为 `swift test` 加入 `-j 4` 限核；修复 [`local-cleanup.sh`](../../scripts/local-cleanup.sh) 覆盖全部 `.local/DerivedData*`。
+  4. **测试重构与巨型文件拆分**：重构 [`ArtworkMapCacheTests.swift`](../../Packages/DokiCore/Tests/DokiCoreTests/ArtworkMapCacheTests.swift) 用 `AsyncSignal` 替换全部墙钟 `< 300ms` 脆性断言并改用临时目录；为 [`Packages/DokiUI/Package.swift`](../../Packages/DokiUI/Package.swift) 新增 `DokiUITests`；拆分 3,542 行 `App/macOSTests/BrowseModelTests.swift` 为 12 项纯逻辑测试（`BrowseModelTests.swift`）+ `BrowseRenderingSnapshotTests.swift`（14 项）+ `DetailAndStudioSnapshotTests.swift`（14 项）；拆出 `MacSubjectDetailLogic.swift`、`MacSubjectDetailComponents.swift`、`MacPlayerSupportViews.swift`、`AppModelTypes.swift`；清理 `.local/` 历史研究/废弃 Postgres 与 `Server/node_modules`，回收 **1,103 MB** 磁盘空间。
+- 验证结果：
+  - 文档与清单：`python3 scripts/check-docs.py`（19 份 Markdown 全过）、`python3 scripts/sync-opt-in-tests.py --check` 通过。
+  - 工具与同步服务：`scripts/tests` **86/86**（`runs/host-0f436ae7f9d5.json`）、`SyncServer` **12/12** 通过。
+  - SwiftPM 六包全量主机单测（`DOKI_BUILD_JOBS=4`）：`DokiCore` **532/532**（`runs/host-cf5dde44ecb6.json`）、`DokiUI` **3/3**（`runs/host-982bbd884d4b.json`）、`DokiAppCore` **188/188**（`runs/host-7ffc8b5c48d3.json`）、`DokiVideoEnhance` **14/14**（`runs/host-bf60b7ecfbae.json`）、`DokiPlayback` **59/59**（`runs/host-70490acbe10d.json`）、`DokiDanmaku` **53/53**（`runs/host-7841c85eac97.json`），合计 **849/849**；首次试跑 `DokiAppCore` 并行执行曾暴露 27 个 `@MainActor`/`URLProtocol` 套件互抢主线程，已收口为编译限核 `-j 4` + 串行 `--no-parallel` 复跑全过。
+  - 三端编译与 Mac 单测：`mac-lane.sh --task PROJECT-OPT-001 verify --skip-opt-in -- -only-testing:DokiMacTests/BrowseModelTests` 通过（**12/12** 耗时 **0.116 秒**，`runs/xctest-ab22418b6132.json`）；`mac-lane.sh build-app` 增量构建 **2.77 秒**（约 1.9 核 CPU）；`DokiTV`（`generic/platform=tvOS Simulator`）与 `DokiiOS`（`generic/platform=iOS Simulator`）均 `** BUILD SUCCEEDED **`。
+  - 边界与收口：已升级 `acceptance.py` 至 Schema 4（新增 `--refactor`、按平台合并单条 `visual` 审阅与 `record-cua` 一等支持，88/88 脚本单测通过 `runs/host-551e0154c69e.json`），全仓 23 份 Markdown 均同步重写并接入代码-文档自动对账与防腐门禁；`acceptance.py check PROJECT-OPT-001` → **`verified`**；未提交 Git。
+
+## 2026-12-16 · STUDIO-MAC-THEME-POLISH-001 · Mac 厂牌页去黑罩、零接缝动态主题溶色与纯自动轮播
+
+- 需求与背景：用户在真实 Mac 浅色模式打开 `~/Applications/Doki.app` 京都动画页并截屏指出 4 点问题：① 剧照被压黑像盖了黑罩；② 底部黑→灰→白衔接带难看；③ 鼠标悬停浮现的 `< / >` 切换按钮多余且遮挡 Logo（iPhone/TV 均无手动按钮）；④ Mac 端缺少随剧照联动的动态主题色。用户确认方案 A1（跟随系统深浅色动态主题溶色：浅色明亮浅彩主题溶色 + 原色 Logo/深墨字，深色宝石深彩溶色 + 提亮 Logo/白字）。
+- 核心改动：
+  1. **[`StudioCinemaStage.swift`](../../Packages/DokiUI/Sources/DokiUI/StudioCinemaStage.swift)**：重构 `.wideRightCinema`，彻底删除顶黑幕/左下黑圆晕/底边 `0.86` 炭黑墙与不透明底条，改为顶边极轻透明过渡（浅色微白 `0.14` / 深色微黑 `0.18`）+ 剧照上部 ~54% 原图通透明亮 + 下部渐进柔焦归零透明羽化 + 主题色轻雾护读区（底边纯 `0%` 透明），使底层连续主题渐变无缝透出。
+  2. **[`MacStudioProfileView.swift`](../../App/macOS/Screens/MacStudioProfileView.swift)**：接入 `SubjectPosterColorExtractor.shared` 随当前自动轮播剧照实时取色并驱动整页 `heroMelt → pageMid → pageDeep` 渐进主题画布及 `badgeTint` 点缀；彻底移除 `heroHovering`/`heroEdgeStepButton`/`stepSlide`，三端统一纯自动 Ken Burns + 7.5s 轮播；移除 Hero 强制 `.environment(\.colorScheme, .dark)`，浅色使用原色高清 Logo（`adaptForDarkSurface: false`）与深墨字，深色使用提亮 Logo 与白字。
+- 视觉 QA 复核与二次修正：首轮截图确认去黑罩与明亮画质，同时发现 Hero 底部铺不透明 `heroMelt` 与页面渐变在 `y = heroHeight` 处存在水平色阶线；随即将 `.wideRightCinema` 底部改为纯 `0%` 透明归零羽化，复跑后深色/浅色/窄窗 3 张终图均零接缝通过。
+- 验收与安装：`DokiCore` **525/525**（`runs/host-b1b253836fbf.json`）、`DokiAppCore` **188/188**（`runs/host-8a42fea07d34.json`）、`DokiPlayback` **60/60**（`runs/host-c13a6703b9a6.json`）；Mac `testMacDetailStudiosAndStudioProfileLightDarkRendering` **1/1**（`runs/xctest-26e98ddfe3ad.json`）、tvOS `StudioLogoRenderingTests` **4/4**（`runs/xctest-ac343f50650c.json`）、iOS `StudioLogoLayoutTests` **7/7**（`runs/xctest-91fd438d587e.json`）；`acceptance.py check STUDIO-MAC-THEME-POLISH-001` → `verified`。本机 Mac 已增量构建 `DokiMac` `Personal` `arm64` 逐文件 `-O` 优化包（`94M`，执行档 `2026-12-16 17:18`，`codesign --verify --deep --strict` 通过）覆盖安装至 `~/Applications/Doki.app` 并启动（PID `69227`）。实体 Apple TV 4K / iPhone 17 未重装，未提交 Git。
+
 ## 2026-12-16 · STUDIO-TV-MAC-HERO-002 · TV 与 Mac 厂商页解放全宽剧照舞台并精简首屏控件
 
 - 需求与背景：用户对照三端效果指出 TV 与 Mac 厂商页轮播剧照遮挡过多、Mac 视觉层级落后于 iPhone、TV 首屏顶部按钮过多，并确认 3 项设计方案：A1 Mac 顶部全宽深色电影舞台 + 底部随系统深浅色自然溶色；A2 Mac 左下沉底排版 + 默认零浮层仅悬停边缘显示切图箭头；A3 TV 将创作基因与排序/巡礼/职责统收进原生筛选面板，首屏只留 3 颗主按钮，按 1 次下键直达代表作。

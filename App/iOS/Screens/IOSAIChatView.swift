@@ -23,6 +23,9 @@ struct IOSAIChatView: View {
     var zoomNamespace: Namespace.ID? = nil
     var zoomCoordinator: IOSZoomCoordinator? = nil
     var canPullToDismiss: Bool = false
+    /// Defers mounting a non-empty message list to the next frame so the glass stage,
+    /// floating top chrome, and composer appear instantaneously when tapping the avatar.
+    var deferInitialStream: Bool = false
     var onClose: () -> Void
     var onOpenSettings: () -> Void
     var onNavigateRoute: ((AppRoute) -> Void)? = nil
@@ -67,13 +70,47 @@ struct IOSAIChatView: View {
     @State private var showPhotoPicker = false
     @State private var imagePreviewPayload: IOSAIImagePreviewPayload?
     @State private var isPreparingPhoto = false
-    @State private var stagePresented = false
     @State private var pullDismissOffset: CGFloat = 0
-    @State private var baselineMessageIDs: Set<String> = []
+    @State private var isMessageStreamReady: Bool
+    @State private var baselineMessageIDs: Set<String>
     @State private var sendHapticTrigger = 0
     @State private var dismissHapticTrigger = 0
     @State private var richCardHapticTrigger = 0
     @FocusState private var isInputFocused: Bool
+
+    init(
+        model: AppModel,
+        initialPageContext: AIPageContext? = nil,
+        isContextSheet: Bool = false,
+        isPresentedInSheet: Bool = false,
+        zoomNamespace: Namespace.ID? = nil,
+        zoomCoordinator: IOSZoomCoordinator? = nil,
+        canPullToDismiss: Bool = false,
+        deferInitialStream: Bool = false,
+        onClose: @escaping () -> Void,
+        onOpenSettings: @escaping () -> Void,
+        onNavigateRoute: ((AppRoute) -> Void)? = nil,
+        onExpandFullScreen: (() -> Void)? = nil,
+        onClearPageContext: (() -> Void)? = nil,
+        onClearStagedContext: (() -> Void)? = nil
+    ) {
+        self._model = Bindable(model)
+        self.initialPageContext = initialPageContext
+        self.isContextSheet = isContextSheet
+        self.isPresentedInSheet = isPresentedInSheet
+        self.zoomNamespace = zoomNamespace
+        self.zoomCoordinator = zoomCoordinator
+        self.canPullToDismiss = canPullToDismiss
+        self.deferInitialStream = deferInitialStream
+        self.onClose = onClose
+        self.onOpenSettings = onOpenSettings
+        self.onNavigateRoute = onNavigateRoute
+        self.onExpandFullScreen = onExpandFullScreen
+        self.onClearPageContext = onClearPageContext
+        self.onClearStagedContext = onClearStagedContext
+        self._isMessageStreamReady = State(initialValue: !deferInitialStream || model.ai.messages.isEmpty)
+        self._baselineMessageIDs = State(initialValue: Set(model.ai.messages.map(\.id)))
+    }
 
     private var ai: AICompanionModel { model.ai }
     private var activePersona: AIPersona { ai.activePersona }
@@ -129,27 +166,21 @@ struct IOSAIChatView: View {
                                 ? .opacity
                                 : .opacity.combined(with: .scale(scale: 0.985, anchor: .top))
                         )
-                } else {
+                } else if isMessageStreamReady {
                     messageList
                         .transition(.opacity)
+                } else {
+                    Color.clear
                 }
             }
             .animation(IOSAIMotion.animation(.smooth, reduceMotion: reduceMotion), value: chatContentPhase)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .safeAreaInset(edge: .top, spacing: 0) {
                 floatingTopChrome
-                    .opacity(stagePresented ? 1 : 0)
-                    .offset(y: stagePresented || reduceMotion ? 0 : -10)
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 floatingComposerBar
-                    .opacity(stagePresented ? 1 : 0)
-                    .offset(y: stagePresented || reduceMotion ? 0 : 14)
             }
-            .scaleEffect(
-                stagePresented || reduceMotion ? 1 : 0.975,
-                anchor: .topTrailing
-            )
             .scaleEffect(
                 pullDismissOffset > 0 && !reduceMotion ? max(0.94, 1 - pullDismissProgress * 0.06) : 1,
                 anchor: .top
@@ -292,14 +323,17 @@ struct IOSAIChatView: View {
                 }
             }
         }
+        .task {
+            if !isMessageStreamReady {
+                await Task.yield()
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+                    isMessageStreamReady = true
+                }
+            }
+        }
         .onAppear {
             ai.reloadForCurrentScopeIfNeeded()
             baselineMessageIDs = Set(ai.messages.map(\.id))
-            if !stagePresented {
-                withAnimation(IOSAIMotion.animation(.stage, reduceMotion: reduceMotion)) {
-                    stagePresented = true
-                }
-            }
             if !didApplyInitialContext {
                 didApplyInitialContext = true
                 if let initialPageContext, ai.activePageContext == nil {
@@ -1004,97 +1038,34 @@ struct IOSAIChatView: View {
             ZStack(alignment: .bottom) {
                 ScrollView {
                     let messages = ai.messages
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                            let prevRole = index > 0 ? messages[index - 1].role : nil
-                            let topGap: CGFloat = {
-                                guard let prevRole else { return 0 }
-                                return prevRole == message.role ? 10 : 18
-                            }()
-                            let rowPersona = ai.persona(for: message.personaID)
-                            let showSpeakerHeader = isMultiPersonaConversation
-                                || (message.personaID != nil && rowPersona.id != activePersona.id)
+                    let splitIndex = max(0, messages.count - 2)
+                    let historicalMessages = Array(messages.prefix(splitIndex))
+                    let recentMessages = Array(messages.suffix(from: splitIndex))
 
-                            let isNewlyAdded = !baselineMessageIDs.contains(message.id)
-
-                            IOSAIMessageRow(
-                                model: model,
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(historicalMessages.enumerated()), id: \.element.id) { index, message in
+                            let prevRole = index > 0 ? historicalMessages[index - 1].role : nil
+                            messageRowView(
                                 message: message,
-                                persona: rowPersona,
-                                showSpeakerHeader: showSpeakerHeader,
-                                activeToolStatus: message.id == messages.last?.id ? ai.activeToolStatus : nil,
-                                scheme: scheme,
-                                isCopied: copiedMessageID == message.id,
-                                animateEntrance: isNewlyAdded,
-                                zoomNamespace: zoomNamespace,
-                                zoomCoordinator: zoomCoordinator,
-                                imageZoomNamespace: aiSheetZoom,
-                                onCopy: {
-                                    UIPasteboard.general.string = message.visibleText
-                                    withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
-                                        copiedMessageID = message.id
-                                    }
-                                    Task {
-                                        try? await Task.sleep(for: .seconds(1.5))
-                                        if copiedMessageID == message.id {
-                                            withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
-                                                copiedMessageID = nil
-                                            }
-                                        }
-                                    }
-                                },
-                                onOpenImage: { att, sourceID in
-                                    if let img = IOSPlayerAttachmentImageCache.image(for: message.id, base64Data: att.base64Data) {
-                                        imagePreviewPayload = IOSAIImagePreviewPayload(
-                                            image: img,
-                                            caption: att.caption,
-                                            sourceID: sourceID
-                                        )
-                                    }
-                                },
-                                onRetry: message.id == messages.last?.id && message.role == .assistant && !ai.isStreaming
-                                    ? { ai.retryLastMessage() }
-                                    : nil,
-                                onNavigate: { route in
-                                    handleNavigate(route)
-                                },
-                                onPlaySubject: { subject in
-                                    isInputFocused = false
-                                    if isContextSheet {
-                                        onClose()
-                                    }
-                                    Task { await model.playSubjectFromAI(subject) }
-                                },
-                                onPreviewSubscriptions: { selected in
-                                    beginSubscriptionPreviewQueue(selected)
-                                },
-                                onRetrySourceKeyword: { subjectID, keyword in
-                                    isInputFocused = false
-                                    onClose()
-                                    model.applySourceDoctorKeyword(keyword, for: subjectID)
-                                },
-                                onRequestSourceSearch: { subjectTitle in
-                                    sendPrompt("帮我联网找几个能看《\(subjectTitle)》或新番的公开聚合订阅链接，先在本地实测校验再发我")
-                                },
-                                onApplyReviewDraft: { draft in
-                                    isInputFocused = false
-                                    if model.subject(id: draft.subjectID) != nil {
-                                        pendingReviewDraft = draft
-                                    } else {
-                                        Task {
-                                            if await model.ensureSubjectLoadedForAI(draft.subjectID) != nil {
-                                                pendingReviewDraft = draft
-                                            } else {
-                                                UIPasteboard.general.string = draft.draftText
-                                                model.showToast("已复制短评草稿")
-                                            }
-                                        }
-                                    }
-                                }
+                                prevRole: prevRole,
+                                isLastMessage: false
                             )
-                            .padding(.top, topGap)
-                            .id(message.id)
                         }
+
+                        if !recentMessages.isEmpty {
+                            VStack(alignment: .leading, spacing: 0) {
+                                ForEach(Array(recentMessages.enumerated()), id: \.element.id) { offset, message in
+                                    let globalIndex = splitIndex + offset
+                                    let prevRole = globalIndex > 0 ? messages[globalIndex - 1].role : nil
+                                    messageRowView(
+                                        message: message,
+                                        prevRole: prevRole,
+                                        isLastMessage: globalIndex == messages.count - 1
+                                    )
+                                }
+                            }
+                        }
+
                         Color.clear
                             .frame(height: 12)
                             .id("ai-chat-bottom")
@@ -1103,6 +1074,7 @@ struct IOSAIChatView: View {
                     .padding(.top, 12)
                     .padding(.bottom, 22)
                 }
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .scrollDismissesKeyboard(.interactively)
                 .onScrollPhaseChange { _, newPhase in
                     scrollPhase = newPhase
@@ -1138,12 +1110,19 @@ struct IOSAIChatView: View {
                         isAutoFollowEnabled = true
                     }
                 }
-                .onAppear {
+                .task {
+            if !isMessageStreamReady {
+                await Task.yield()
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+                    isMessageStreamReady = true
+                }
+            }
+        }
+        .onAppear {
                     let currentConvKey = ai.activeConversationID ?? "__unsaved__"
                     guard lastScrolledConversationID != currentConvKey else { return }
                     lastScrolledConversationID = currentConvKey
                     isAutoFollowEnabled = true
-                    scrollToBottom(proxy, animated: false)
                 }
                 .onDisappear {
                     pendingAutoScrollTask?.cancel()
@@ -1225,6 +1204,100 @@ struct IOSAIChatView: View {
                 value: distanceFromBottom > 120 && (!isAutoFollowEnabled || scrollPhase == .idle)
             )
         }
+    }
+
+    @ViewBuilder
+    private func messageRowView(
+        message: AIMessageRecord,
+        prevRole: AIRole?,
+        isLastMessage: Bool
+    ) -> some View {
+        let topGap: CGFloat = {
+            guard let prevRole else { return 0 }
+            return prevRole == message.role ? 10 : 18
+        }()
+        let rowPersona = ai.persona(for: message.personaID)
+        let showSpeakerHeader = isMultiPersonaConversation
+            || (message.personaID != nil && rowPersona.id != activePersona.id)
+        let isNewlyAdded = !baselineMessageIDs.contains(message.id)
+
+        IOSAIMessageRow(
+            model: model,
+            message: message,
+            persona: rowPersona,
+            showSpeakerHeader: showSpeakerHeader,
+            activeToolStatus: isLastMessage ? ai.activeToolStatus : nil,
+            scheme: scheme,
+            isCopied: copiedMessageID == message.id,
+            animateEntrance: isNewlyAdded,
+            zoomNamespace: zoomNamespace,
+            zoomCoordinator: zoomCoordinator,
+            imageZoomNamespace: aiSheetZoom,
+            onCopy: {
+                UIPasteboard.general.string = message.visibleText
+                withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
+                    copiedMessageID = message.id
+                }
+                Task {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    if copiedMessageID == message.id {
+                        withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
+                            copiedMessageID = nil
+                        }
+                    }
+                }
+            },
+            onOpenImage: { att, sourceID in
+                if let img = IOSPlayerAttachmentImageCache.image(for: message.id, base64Data: att.base64Data) {
+                    imagePreviewPayload = IOSAIImagePreviewPayload(
+                        image: img,
+                        caption: att.caption,
+                        sourceID: sourceID
+                    )
+                }
+            },
+            onRetry: isLastMessage && message.role == .assistant && !ai.isStreaming
+                ? { ai.retryLastMessage() }
+                : nil,
+            onNavigate: { route in
+                handleNavigate(route)
+            },
+            onPlaySubject: { subject in
+                isInputFocused = false
+                if isContextSheet {
+                    onClose()
+                }
+                Task { await model.playSubjectFromAI(subject) }
+            },
+            onPreviewSubscriptions: { selected in
+                beginSubscriptionPreviewQueue(selected)
+            },
+            onRetrySourceKeyword: { subjectID, keyword in
+                isInputFocused = false
+                onClose()
+                model.applySourceDoctorKeyword(keyword, for: subjectID)
+            },
+            onRequestSourceSearch: { subjectTitle in
+                sendPrompt("帮我联网找几个能看《\(subjectTitle)》或新番的公开聚合订阅链接，先在本地实测校验再发我")
+            },
+            onApplyReviewDraft: { draft in
+                isInputFocused = false
+                if model.subject(id: draft.subjectID) != nil {
+                    pendingReviewDraft = draft
+                } else {
+                    Task {
+                        if await model.ensureSubjectLoadedForAI(draft.subjectID) != nil {
+                            pendingReviewDraft = draft
+                        } else {
+                            UIPasteboard.general.string = draft.draftText
+                            model.showToast("已复制短评草稿")
+                        }
+                    }
+                }
+            }
+        )
+        .padding(.top, topGap)
+        .id(message.id)
     }
 
     static let reengageAutoFollowThreshold: CGFloat = 24
@@ -1758,7 +1831,7 @@ private struct IOSAIMessageRow: View {
                     onApplyReviewDraft: onApplyReviewDraft
                 )
                 .padding(.trailing, 8)
-                .iosAIRichCardsEntrance()
+                .iosAIRichCardsEntrance(animateOnAppear: animateEntrance)
             }
 
             if case .failed(let errorText) = message.state {

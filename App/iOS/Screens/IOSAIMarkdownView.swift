@@ -16,6 +16,30 @@ enum IOSAIMarkdownStyle: Equatable {
 /// Uses `AIMarkdownParser` (pure Swift, CJK-punctuation safe) to render GFM tables,
 /// 6-level headings, horizontal rules, nested & task lists, merged blockquotes,
 /// copyable fenced code blocks, and styled inline text with `.textSelection(.enabled)`.
+@MainActor
+private enum IOSAIMarkdownBlockCache {
+    private final class Box: NSObject {
+        let blocks: [AIMarkdownBlock]
+        init(_ blocks: [AIMarkdownBlock]) { self.blocks = blocks }
+    }
+
+    private static let cache: NSCache<NSString, Box> = {
+        let c = NSCache<NSString, Box>()
+        c.countLimit = 120
+        return c
+    }()
+
+    static func blocks(for text: String) -> [AIMarkdownBlock] {
+        let key = text as NSString
+        if let hit = cache.object(forKey: key) {
+            return hit.blocks
+        }
+        let parsed = AIMarkdownParser.parseBlocks(text)
+        cache.setObject(Box(parsed), forKey: key)
+        return parsed
+    }
+}
+
 struct IOSAIMarkdownView: View {
     let text: String
     let scheme: ColorScheme
@@ -27,7 +51,7 @@ struct IOSAIMarkdownView: View {
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
 
     private var blocks: [AIMarkdownBlock] {
-        AIMarkdownParser.parseBlocks(text)
+        IOSAIMarkdownBlockCache.blocks(for: text)
     }
 
     private func requiresFullWidth(_ parsed: [AIMarkdownBlock]) -> Bool {
@@ -98,6 +122,7 @@ struct IOSAIMarkdownView: View {
             inlineText(
                 content,
                 baseFont: headingFont(for: level),
+                fontKey: "h\(level)",
                 defaultBold: true,
                 textColor: headingColor(for: level)
             )
@@ -129,6 +154,7 @@ struct IOSAIMarkdownView: View {
                 inlineText(
                     content,
                     baseFont: style == .editorial ? .subheadline : .caption,
+                    fontKey: "quote",
                     defaultBold: false,
                     textColor: secondaryTextColor
                 )
@@ -150,6 +176,7 @@ struct IOSAIMarkdownView: View {
             inlineText(
                 content,
                 baseFont: bodyFont,
+                fontKey: "body",
                 defaultBold: false,
                 textColor: primaryTextColor
             )
@@ -181,6 +208,7 @@ struct IOSAIMarkdownView: View {
             inlineText(
                 content,
                 baseFont: bodyFont,
+                fontKey: "body",
                 defaultBold: false,
                 textColor: primaryTextColor
             )
@@ -260,6 +288,7 @@ struct IOSAIMarkdownView: View {
     private func inlineText(
         _ raw: String,
         baseFont: Font,
+        fontKey: String,
         defaultBold: Bool,
         textColor: Color
     ) -> Text {
@@ -271,7 +300,8 @@ struct IOSAIMarkdownView: View {
                 defaultBold: defaultBold,
                 textColor: textColor,
                 scheme: scheme,
-                isCompactDark: style == .compact
+                isCompactDark: style == .compact,
+                cacheKeySuffix: "\(fontKey)|\(style == .editorial ? 1 : 0)|\(defaultBold ? 1 : 0)|\(scheme == .dark ? 1 : 0)"
             )
         )
     }
@@ -279,7 +309,19 @@ struct IOSAIMarkdownView: View {
 
 // MARK: - Inline AttributedString Builder
 
+@MainActor
 enum IOSAIMarkdownInlineRenderer {
+    private final class Box: NSObject {
+        let value: AttributedString
+        init(_ value: AttributedString) { self.value = value }
+    }
+
+    private static let cache: NSCache<NSString, Box> = {
+        let c = NSCache<NSString, Box>()
+        c.countLimit = 400
+        return c
+    }()
+
     static func attributedString(
         from raw: String,
         baseFont: Font,
@@ -287,8 +329,14 @@ enum IOSAIMarkdownInlineRenderer {
         defaultBold: Bool,
         textColor: Color,
         scheme: ColorScheme,
-        isCompactDark: Bool
+        isCompactDark: Bool,
+        cacheKeySuffix: String? = nil
     ) -> AttributedString {
+        let cacheKey: NSString? = cacheKeySuffix.map { "\($0)|\(raw)" as NSString }
+        if let cacheKey, let hit = cache.object(forKey: cacheKey) {
+            return hit.value
+        }
+
         let spans = AIMarkdownParser.parseInline(raw)
         var result = AttributedString()
 
@@ -328,6 +376,9 @@ enum IOSAIMarkdownInlineRenderer {
             result.append(segment)
         }
 
+        if let cacheKey {
+            cache.setObject(Box(result), forKey: cacheKey)
+        }
         return result
     }
 }

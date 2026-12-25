@@ -538,6 +538,39 @@ public enum AISubjectCardSection: String, Codable, Sendable, Hashable {
     }
 }
 
+public struct AISubjectGroupAction: Codable, Sendable, Equatable, Hashable {
+    public enum Kind: String, Codable, Sendable, Hashable {
+        case credit
+        case studio
+    }
+
+    public let kind: Kind
+    public let title: String
+    public let creditID: Int?
+    public let isCharacter: Bool?
+    public let curatedStudioID: String?
+    public let studioPersonID: Int?
+    public let studioName: String?
+
+    public init(
+        kind: Kind,
+        title: String,
+        creditID: Int? = nil,
+        isCharacter: Bool? = nil,
+        curatedStudioID: String? = nil,
+        studioPersonID: Int? = nil,
+        studioName: String? = nil
+    ) {
+        self.kind = kind
+        self.title = title
+        self.creditID = creditID
+        self.isCharacter = isCharacter
+        self.curatedStudioID = curatedStudioID
+        self.studioPersonID = studioPersonID
+        self.studioName = studioName
+    }
+}
+
 public struct AISubjectCardData: Codable, Sendable, Identifiable, Equatable, Hashable {
     public let id: String
     public let title: String
@@ -550,6 +583,13 @@ public struct AISubjectCardData: Codable, Sendable, Identifiable, Equatable, Has
     /// Human-readable origin/query label (e.g. "按「科幻」筛选" or studio name)
     /// so two consecutive tool calls in different groups stay distinguishable.
     public var groupLabel: String?
+    /// Total Bangumi audience count (`collected + watching + wish`, fallback `ratingCount`).
+    public var popularityCount: Int?
+    /// Optional footer action for the panel hosting this card group (e.g. "查看全部 128 部作品").
+    public var groupAction: AISubjectGroupAction?
+    /// Marks generic background context lookups (e.g. unfiltered `get_user_library`)
+    /// so card selection suppresses them when primary entity cards are already present.
+    public var isBackgroundContext: Bool?
 
     public init(
         id: String,
@@ -560,7 +600,10 @@ public struct AISubjectCardData: Codable, Sendable, Identifiable, Equatable, Has
         year: Int? = nil,
         totalEpisodes: Int? = nil,
         section: AISubjectCardSection? = nil,
-        groupLabel: String? = nil
+        groupLabel: String? = nil,
+        popularityCount: Int? = nil,
+        groupAction: AISubjectGroupAction? = nil,
+        isBackgroundContext: Bool? = nil
     ) {
         self.id = id
         self.title = title
@@ -571,6 +614,9 @@ public struct AISubjectCardData: Codable, Sendable, Identifiable, Equatable, Has
         self.totalEpisodes = totalEpisodes
         self.section = section
         self.groupLabel = groupLabel
+        self.popularityCount = popularityCount
+        self.groupAction = groupAction
+        self.isBackgroundContext = isBackgroundContext
     }
 }
 
@@ -606,6 +652,7 @@ public struct AICreditCardData: Codable, Sendable, Identifiable, Equatable, Hash
     public let name: String
     public let subtitle: String?
     public let avatarURL: String?
+    public let totalWorkCount: Int?
 
     public init(
         id: String,
@@ -613,7 +660,8 @@ public struct AICreditCardData: Codable, Sendable, Identifiable, Equatable, Hash
         isCharacter: Bool,
         name: String,
         subtitle: String? = nil,
-        avatarURL: String? = nil
+        avatarURL: String? = nil,
+        totalWorkCount: Int? = nil
     ) {
         self.id = id
         self.bangumiID = bangumiID
@@ -621,6 +669,7 @@ public struct AICreditCardData: Codable, Sendable, Identifiable, Equatable, Hash
         self.name = name
         self.subtitle = subtitle
         self.avatarURL = avatarURL
+        self.totalWorkCount = totalWorkCount
     }
 }
 

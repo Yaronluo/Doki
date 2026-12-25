@@ -4,6 +4,7 @@ import DokiCore
 
 public enum CreditWorksSort: String, CaseIterable, Identifiable, Hashable, Sendable {
     case newest
+    case popularity
     case rating
 
     public var id: String { rawValue }
@@ -11,6 +12,7 @@ public enum CreditWorksSort: String, CaseIterable, Identifiable, Hashable, Senda
     public var title: String {
         switch self {
         case .newest: return "最新年份"
+        case .popularity: return "最多追番"
         case .rating: return "最高评分"
         }
     }
@@ -293,19 +295,36 @@ public final class CreditDetailModel {
         return sortedWorks(base, mode: sortMode)
     }
 
+    /// Total Bangumi audience/follower count (`collected + watching + wish`, fallback `ratingCount`).
+    public nonisolated static func audienceCount(for subject: Subject) -> Int {
+        guard let stats = subject.statistics else { return 0 }
+        let collectionSum = max(0, stats.collected ?? 0)
+            + max(0, stats.watching ?? 0)
+            + max(0, stats.wish ?? 0)
+        return max(collectionSum, max(0, stats.ratingCount ?? 0))
+    }
+
     public func sortedWorks(_ list: [Subject], mode: CreditWorksSort) -> [Subject] {
         list.enumerated().sorted { lhs, rhs in
             let ld = CreditAirDateParts.parse(airDate: lhs.element.airDate, fallbackYear: lhs.element.year).sortKey
             let rd = CreditAirDateParts.parse(airDate: rhs.element.airDate, fallbackYear: rhs.element.year).sortKey
             let lr = lhs.element.rating ?? -1
             let rr = rhs.element.rating ?? -1
+            let lp = Self.audienceCount(for: lhs.element)
+            let rp = Self.audienceCount(for: rhs.element)
             switch mode {
             case .newest:
                 if ld != rd { return ld > rd }
                 if lr != rr { return lr > rr }
                 return lhs.offset < rhs.offset
+            case .popularity:
+                if lp != rp { return lp > rp }
+                if lr != rr { return lr > rr }
+                if ld != rd { return ld > rd }
+                return lhs.offset < rhs.offset
             case .rating:
                 if lr != rr { return lr > rr }
+                if lp != rp { return lp > rp }
                 if ld != rd { return ld > rd }
                 return lhs.offset < rhs.offset
             }
@@ -340,8 +359,10 @@ public final class CreditDetailModel {
     public func timelineYearGroups(model: AppModel) -> [CreditTimelineYearGroup] {
         let entries = timelineEntries(model: model)
         guard sortMode == .newest else {
+            let groupID = sortMode == .popularity ? "popular" : "rated"
+            let label = sortMode == .popularity ? "按追番人数" : "按评分"
             return entries.isEmpty ? [] : [
-                CreditTimelineYearGroup(id: "rated", year: nil, yearLabel: "按评分", entries: entries)
+                CreditTimelineYearGroup(id: groupID, year: nil, yearLabel: label, entries: entries)
             ]
         }
         var groups: [CreditTimelineYearGroup] = []

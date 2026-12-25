@@ -2313,4 +2313,182 @@ struct AICompanionModelTests {
         #expect(ep0Progress.furthest == 0)
         #expect(ep0Progress.furthestOrNil == nil)
     }
+
+    @Test("Credit representative works rank by starring weight and follower count, deduplicate sequels, and suppress unrelated background library cards")
+    @MainActor
+    func creditRepresentativeWorksAndCardFiltering() {
+        func makeWork(
+            id: Int,
+            title: String,
+            year: Int,
+            rating: Double,
+            collected: Int,
+            watching: Int = 0,
+            wish: Int = 0
+        ) -> Subject {
+            var s = Subject(
+                id: "bgm-\(id)",
+                bgmSubjectId: id,
+                title: title,
+                originalTitle: title,
+                tagline: "",
+                synopsis: "",
+                year: year,
+                season: "TV",
+                genres: ["日常"],
+                posterAsset: nil,
+                backdropAsset: nil,
+                accentHex: "FB7299",
+                rating: rating,
+                totalEpisodes: 12,
+                weekday: 1,
+                broadcastTime: "",
+                followState: .planned,
+                updateState: .available,
+                isSeasonPick: false
+            )
+            s.statistics = SubjectStatistics(
+                rank: nil,
+                ratingCount: collected / 2,
+                distribution: [:],
+                watching: watching,
+                wish: wish,
+                collected: collected
+            )
+            return s
+        }
+
+        let shirobako = makeWork(id: 110467, title: "白箱", year: 2014, rating: 8.7, collected: 28000)
+        let konosuba = makeWork(id: 135275, title: "为美好的世界献上祝福！", year: 2016, rating: 7.7, collected: 52000, watching: 3000, wish: 6000)
+        let rezero = makeWork(id: 140001, title: "Re：从零开始的异世界生活", year: 2016, rating: 7.4, collected: 60000, watching: 4000, wish: 5000)
+        let takagi = makeWork(id: 219200, title: "擅长捉弄的高木同学", year: 2018, rating: 7.8, collected: 36000, watching: 2500, wish: 4500)
+        let yuruCamp2 = makeWork(id: 262897, title: "摇曳露营△ 第二季", year: 2021, rating: 8.3, collected: 26000, watching: 1800, wish: 4000)
+        let yuruCamp4 = makeWork(id: 520001, title: "摇曳露营△ 第四季", year: 2026, rating: 8.5, collected: 4000, watching: 800, wish: 5000)
+        let oshiNoKo = makeWork(id: 386809, title: "【我推的孩子】", year: 2023, rating: 7.5, collected: 41000, watching: 3200, wish: 5800)
+
+        let roles: [String: [String]] = [
+            shirobako.id: ["配角"],
+            konosuba.id: ["主角"],
+            rezero.id: ["主角"],
+            takagi.id: ["主角"],
+            yuruCamp2.id: ["主角"],
+            yuruCamp4.id: ["主角"],
+            oshiNoKo.id: ["主角"]
+        ]
+
+        let ranked = AppModelAIToolExecutor.rankCreditRepresentativeWorks(
+            [shirobako, yuruCamp4, yuruCamp2, takagi, konosuba, rezero, oshiNoKo],
+            rolesBySubjectID: roles
+        )
+        let top5 = AppModelAIToolExecutor.selectDiverseRepresentativeWorks(ranked, limit: 5)
+        #expect(top5.count == 5)
+        // Starring roles with high follower counts lead; minor role 白箱 and duplicate sequel 摇曳露营 S4 are excluded.
+        #expect(top5.map(\.title) == [
+            "Re：从零开始的异世界生活",
+            "为美好的世界献上祝福！",
+            "【我推的孩子】",
+            "擅长捉弄的高木同学",
+            "摇曳露营△ 第二季"
+        ])
+
+        // Background library cards should be suppressed when introducing a voice actor unless mentioned in replyText.
+        let cards: [(round: Int, card: AIRichCard)] = [
+            (0, .credit(AICreditCardData(id: "person-17491", bangumiID: 17491, isCharacter: false, name: "高橋李依"))),
+            (1, .credit(AICreditCardData(id: "person-17491", bangumiID: 17491, isCharacter: false, name: "高橋李依", subtitle: "Re:Zero 等 142 部作品", totalWorkCount: 142))),
+            (1, .subject(AISubjectCardData(id: rezero.id, title: rezero.title, section: .credit, groupLabel: "高橋李依"))),
+            (1, .subject(AISubjectCardData(id: konosuba.id, title: konosuba.title, section: .credit, groupLabel: "高橋李依"))),
+            (2, .subject(AISubjectCardData(id: "bgm-400602", title: "葬送的芙莉莲", section: .library, isBackgroundContext: true))),
+            (2, .subject(AISubjectCardData(id: "bgm-100001", title: "妄想学生会", section: .library, isBackgroundContext: true)))
+        ]
+        let selected = AICompanionModel.selectRelevantCards(
+            cards,
+            replyText: "高桥李依的代表作包括爱蜜莉雅和惠惠！",
+            limit: 10
+        )
+        #expect(selected.count == 3)
+        if case .credit(let c) = selected.first {
+            #expect(c.totalWorkCount == 142)
+        } else {
+            Issue.record("Expected upgraded credit card first")
+        }
+        #expect(!selected.contains { card in
+            if case .subject(let s) = card { return s.section == .library }
+            return false
+        })
+
+        // Pure library queries still keep their library cards.
+        let libraryOnly = AICompanionModel.selectRelevantCards(
+            [
+                (0, .subject(AISubjectCardData(id: "bgm-400602", title: "葬送的芙莉莲", section: .library, isBackgroundContext: true)))
+            ],
+            replyText: "你目前在看这些番：",
+            limit: 10
+        )
+        #expect(libraryOnly.count == 1)
+    }
+
+    @Test("AICompanionModel caches Keychain reads so repeated body checks avoid redundant IPC")
+    @MainActor
+    func credentialLookupIsCachedInMemory() {
+        final class CountingCredentialStore: CredentialStore {
+            var lastProvisioningError: String?
+            #if DEBUG
+            var testingNamespace: String?
+            #endif
+            var storage: [String: Data] = [:]
+            var readCount = 0
+
+            func read(_ name: String) -> Data? {
+                readCount += 1
+                return storage[name]
+            }
+            func save(_ data: Data, name: String) throws {
+                storage[name] = data
+            }
+            func clear(_ name: String) {
+                storage.removeValue(forKey: name)
+            }
+            @discardableResult func clearAll() -> Bool {
+                storage.removeAll()
+                return true
+            }
+            func services(importProvisioning: Bool) -> ServiceCredentials {
+                ServiceCredentials()
+            }
+        }
+
+        let store = CountingCredentialStore()
+        let suite = "doki.ai.credcache.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let tempDB = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ai-cred-cache-\(UUID().uuidString).sqlite")
+        let db = DokiUserDB(fileURL: tempDB)
+        defer { try? FileManager.default.removeItem(at: tempDB) }
+
+        let ai = AICompanionModel(
+            defaults: defaults,
+            credentialStore: store,
+            userDBProvider: { db },
+            scopeProvider: { "device" }
+        )
+
+        // Pre-seed the backing store directly before first read.
+        store.storage[ai.activeProfile.keychainAccountName] = Data("sk-cached-001".utf8)
+        for _ in 0..<20 {
+            #expect(ai.isActiveProviderReady == true)
+            #expect(ai.apiKey(for: ai.activeProfile) == "sk-cached-001")
+        }
+        #expect(store.readCount == 1)
+
+        // Updating and clearing keep the cache synchronized without extra reads.
+        _ = ai.saveAPIKey("sk-cached-002", for: ai.activeProfile)
+        #expect(ai.apiKey(for: ai.activeProfile) == "sk-cached-002")
+        #expect(store.readCount == 1)
+
+        ai.clearAPIKey(for: ai.activeProfile)
+        #expect(ai.isActiveProviderReady == false)
+        #expect(store.readCount == 1)
+    }
 }

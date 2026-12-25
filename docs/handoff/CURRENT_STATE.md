@@ -1,6 +1,6 @@
 # 当前状态（唯一实时事实摘要）
 
-> 最后更新：2026-12-25（`IOS-AI-MOTION-POLISH-001` 为 iOS 看板娘全链路实装克制灵动的 Apple 原生动画体系：新增 `IOSAIMotion` 弹簧预设与手势数学、`IOSAIPressableStyle` 轻按压、头像流式呼吸环与茶话会双头像切镜、呼吸三点+柔光扫字+多步工具垂直轮播与连续旋转披露栏；升级全屏背景全出血零白边进出与顶栏下拉跟手关、半屏上下文 Sheet 原生 `.large` 无缝展开零闪回、富卡片/系列路线/大图预览与历史/契约/模型二级 Sheet 原生 `.navigationTransition(.zoom)`、底栏发送↔停止原地符号形变与按压触感及播放器陪看快门截帧反馈，全量支持 `dokiReduceMotion` 降级且零流式抖动；iOS `AICompanionIOSTests` 7/7 + `AICompanionWalkthroughUITests` 3/3 与真实联网全出血零白边终图实看全绿）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md）。
+> 最后更新：2026-12-25（`IOS-AI-CARDS-PERF-001` 修复 iOS 看板娘两项真机反馈：① 重构富卡片面板排序与筛选逻辑——人物/厂牌实体卡按主从首出现顺序置顶于代表作之前、自动抑制非主动查询时的泛化 `get_user_library` 追番清单串台，人物代表作改为「主役权重 × Bangumi 追番人数（`collected+watching+wish`）」排序 + 同系列去重，默认展示 5 部并附角色/追番人数副标与「查看全部 N 部作品 ›」直达 `IOSCreditDetailView`（人物页同步新增「最多追番」排序）；② 根治点击头像进 AI 页延迟——`AICompanionModel` 内存缓存 Keychain 凭据消除单帧 12+ 次 `SecItemCopyMatching` IPC、新增头像 `UIImage` 与 Markdown AST `NSCache`、长对话尾部窗口化展开、抽离 `IOSAIChatOverlayHost` 避免触发 5-Tab `TabView` 全树重算、合并两段慢弹簧为单段 0.30s 进场并修复 `baselineMessageIDs` 首帧初始化竞态；`DokiAI` 33/33、`DokiAppCore` 266/266、`DokiiOSTests/AICompanionIOSTests` 8/8、macOS 编译与浅/深色/降透明/真实联网终图全绿）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md）。
 
 ## 1. 三端与共享模块状态
 
@@ -23,6 +23,7 @@
 
 | 日期 | 任务 ID | 状态 | 一句话摘要 | 详情 |
 |---|---|---|---|---|
+| 2026-12-25 | `IOS-AI-CARDS-PERF-001` | `verified` | 修复 iOS 看板娘人物卡片垫底、无关追番清单串台、代表作仅按评分/只显 3 部与点击头像进 AI 页卡顿：人物/厂牌卡置顶于代表作之前、过滤背景 `get_user_library` 噪音、代表作改按主役权重×追番人数排序+系列去重+默认 5 部+「查看全部作品」直达入口（人物页新增「最多追番」排序），并实装 Keychain/头像/Markdown 缓存、长对话窗口化、Overlay 隔离 5-Tab 与单段轻快进场；`DokiAI` 33/33、`DokiAppCore` 266/266、`AICompanionIOSTests` 8/8、macOS 构建与终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-25 | `PRIVACY-SANITIZE-001` | `verified` | 开源发布前全仓 P0/P1 隐私脱敏（清理脚本硬编码 VPS IP/SSH 路径、`SyncServer`/`Server` 文档、代码与测试中的个人 UID/昵称/路径/内网 IP 及全部归档日志中的个人域名/UDID/端口）并加固 `check-docs.py` 全仓文档+源码隐私门禁；`DokiCore` 556/556、`DokiAppCore` 264/264、`DokiMacTests` 13/13、`SyncServer` 13/13、`scripts/tests` 102/102 与零残留复扫全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-25 | `DOCS-README-OPENSOURCE-001` | `verified` | 面向 GitHub 开源发布全面升级 [README.md](../../README.md) 与 [README.en.md](../../README.en.md) 并补充根目录 [LICENSE](../../LICENSE)（MIT）：采集 23 张 100% 真实联网（Bangumi + TMDB + 弹弹play）脱敏三端高清截图替换全部演示夹具图（三端全覆盖详情/厂牌/放送/片库/AI 看板娘，Mac/TV/iPhone 均支持 GitHub 浅/深色 `<picture>` 切换）；`check-docs.py`、`sync-opt-in-tests.py --check` 与 `acceptance.py check` 全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-25 | `IOS-AI-MOTION-POLISH-001` | `verified` | 为 iOS 看板娘全链路实装克制灵动的 Apple 原生动画：全屏背景全出血零白边进出与顶栏下拉跟手关、半屏上下文 Sheet 原生 `.large` 无缝展开零闪回、富卡片/大图/二级 Sheet 接入 `.navigationTransition(.zoom)`、流式头像呼吸环+茶话会双头像+工具轮播流光、底栏原地符号形变与按压触感及播放器陪看快门反馈，全量降级 `dokiReduceMotion`；iOS 7/7 + UITest 3/3 与真实联网零白边终图实看全绿 | [WORK_LOG](WORK_LOG.md) |

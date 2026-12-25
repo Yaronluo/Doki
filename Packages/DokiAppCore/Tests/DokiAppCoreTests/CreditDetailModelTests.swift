@@ -319,6 +319,26 @@ struct CreditDetailModelTests {
         let byRating = detail.timelineEntries(model: model)
         #expect(byRating.first?.subject.id == "bgm-160209")
 
+        // Popularity sort ranks by Bangumi follower count (`collected + watching + wish`, fallback `ratingCount`).
+        var popularWorks = detail.works
+        for idx in popularWorks.indices {
+            switch popularWorks[idx].id {
+            case "bgm-927":
+                popularWorks[idx].statistics = SubjectStatistics(rank: 200, ratingCount: 15000, distribution: [:], watching: 1000, wish: 4000, collected: 40000)
+            case "bgm-160209":
+                popularWorks[idx].statistics = SubjectStatistics(rank: 80, ratingCount: 30000, distribution: [:], watching: 2000, wish: 8000, collected: 85000)
+            case "bgm-362577":
+                popularWorks[idx].statistics = SubjectStatistics(rank: 500, ratingCount: 10000, distribution: [:], watching: 500, wish: 1500, collected: 18000)
+            default:
+                popularWorks[idx].statistics = SubjectStatistics(rank: nil, ratingCount: 5000, distribution: [:], watching: 100, wish: 400, collected: 4500)
+            }
+        }
+        detail.works = popularWorks
+        detail.sortMode = .popularity
+        let byPopularity = detail.timelineEntries(model: model)
+        #expect(byPopularity.map(\.subject.id) == ["bgm-160209", "bgm-927", "bgm-362577", "bgm-269235"])
+        #expect(detail.timelineYearGroups(model: model).first?.yearLabel == "按追番人数")
+
         detail.roleFilter = "导演"
         #expect(detail.filteredWorks(model: model).map(\.id) == ["bgm-362577", "bgm-269235"])
 

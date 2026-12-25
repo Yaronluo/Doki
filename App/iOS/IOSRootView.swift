@@ -36,6 +36,17 @@ private enum PendingRootModal {
     case settingsRoute(AppRoute)
 }
 
+@MainActor
+@Observable
+private final class IOSAIChatOverlayState {
+    var isPresented = false
+    var path: [AppRoute] = []
+    var isContextSheetPresented = false
+    var contextSheetPath: [AppRoute] = []
+    var contextSheetDetent: PresentationDetent = .medium
+    var stagedContext: AIPageContext? = nil
+}
+
 struct IOSRootView: View {
     @Bindable var model: AppModel
     @Environment(\.scenePhase) private var scenePhase
@@ -44,13 +55,8 @@ struct IOSRootView: View {
 
     @State private var showAccount = false
     @State private var showSettings = false
-    @State private var showAIChat = false
-    @State private var showAIContextSheet = false
-    @State private var aiChatPath: [AppRoute] = []
-    @State private var aiContextSheetPath: [AppRoute] = []
-    @State private var aiContextSheetDetent: PresentationDetent = .medium
+    @State private var aiOverlay = IOSAIChatOverlayState()
     @State private var pendingModalAfterDismiss: PendingRootModal?
-    @State private var stagedAIContext: AIPageContext?
     @State private var settingsPath: [AppRoute] = []
     @State private var isSheetVisibleInWindow = false
     @State private var stagedRouteAfterSheet: PlaybackRoute?
@@ -93,7 +99,7 @@ struct IOSRootView: View {
                         model: model,
                         zoomNamespace: discoverZoom,
                         zoomCoordinator: discoverZoomCoordinator,
-                        onOpenAIChat: { showAIChat = true }
+                        onOpenAIChat: { aiOverlay.isPresented = true }
                     )
                     .iosBrowseDestinations(
                         model: model,
@@ -103,7 +109,6 @@ struct IOSRootView: View {
                     .toolbarVisibility(model.discoverPath.isEmpty ? .visible : .automatic, for: .tabBar)
                 }
                 .accessibilityIdentifier("ios-tab-discover")
-                .accessibilityHidden(showAIChat)
             }
 
             Tab("放送", systemImage: "calendar.badge.clock", value: AppTab.calendar) {
@@ -121,7 +126,6 @@ struct IOSRootView: View {
                     .toolbarVisibility(model.calendarPath.isEmpty ? .visible : .automatic, for: .tabBar)
                 }
                 .accessibilityIdentifier("ios-tab-calendar")
-                .accessibilityHidden(showAIChat)
             }
 
             Tab("片库", systemImage: "square.grid.2x2", value: AppTab.catalog) {
@@ -139,7 +143,6 @@ struct IOSRootView: View {
                     .toolbarVisibility(model.catalogPath.isEmpty ? .visible : .automatic, for: .tabBar)
                 }
                 .accessibilityIdentifier("ios-tab-catalog")
-                .accessibilityHidden(showAIChat)
             }
 
             Tab("我的", systemImage: "person.crop.circle", value: AppTab.profile) {
@@ -149,7 +152,7 @@ struct IOSRootView: View {
                         zoomNamespace: profileZoom,
                         zoomCoordinator: profileZoomCoordinator,
                         onOpenSettings: { showSettings = true },
-                        onOpenAIChat: { showAIChat = true }
+                        onOpenAIChat: { aiOverlay.isPresented = true }
                     )
                     .iosBrowseDestinations(
                         model: model,
@@ -159,7 +162,6 @@ struct IOSRootView: View {
                     .toolbarVisibility(model.profilePath.isEmpty ? .visible : .automatic, for: .tabBar)
                 }
                 .accessibilityIdentifier("ios-tab-profile")
-                .accessibilityHidden(showAIChat)
             }
 
             Tab(value: AppTab.search, role: .search) {
@@ -177,7 +179,6 @@ struct IOSRootView: View {
                     .toolbarVisibility(model.searchPath.isEmpty ? .visible : .automatic, for: .tabBar)
                 }
                 .accessibilityIdentifier("ios-tab-search")
-                .accessibilityHidden(showAIChat)
             } label: {
                 Label("搜索", systemImage: AppTab.search.systemImage)
             }
@@ -186,85 +187,52 @@ struct IOSRootView: View {
             #if os(iOS)
             .tabBarMinimizeBehavior(.onScrollDown)
             #endif
-            .accessibilityHidden(showAIChat)
-            .allowsHitTesting(!showAIChat)
             .environment(\.dokiPushRoute) { @MainActor route in
                 pushRouteOnActiveTab(route)
             }
 
-            if showAIChat {
-                NavigationStack(path: $aiChatPath) {
-                    IOSAIChatView(
-                        model: model,
-                        initialPageContext: stagedAIContext,
-                        isContextSheet: false,
-                        zoomNamespace: aiChatZoom,
-                        zoomCoordinator: aiChatZoomCoordinator,
-                        canPullToDismiss: aiChatPath.isEmpty,
-                        onClose: {
-                            aiChatPath = []
-                            showAIChat = false
-                        },
-                        onOpenSettings: {
-                            stagedAIContext = nil
-                            model.ai.clearPageContext()
-                            settingsPath = [.aiSettings]
-                            showSettings = true
-                        },
-                        onNavigateRoute: { route in
-                            navigateToRouteFromFullScreenAI(route)
-                        },
-                        onClearPageContext: {
-                            stagedAIContext = nil
-                            model.ai.clearPageContext()
-                        },
-                        onClearStagedContext: {
-                            stagedAIContext = nil
-                        }
-                    )
-                    .background(IOSAIClearNavigationBackground())
-                    .toolbar(aiChatPath.isEmpty ? .hidden : .visible, for: .navigationBar)
-                    .iosBrowseDestinations(
-                        model: model,
-                        zoomNamespace: aiChatZoom,
-                        zoomCoordinator: aiChatZoomCoordinator
-                    )
-                }
-                .tint(Color.primary)
-                .environment(\.dokiPushRoute) { @MainActor route in
+            IOSAIChatOverlayHost(
+                model: model,
+                overlay: aiOverlay,
+                zoomNamespace: aiChatZoom,
+                zoomCoordinator: aiChatZoomCoordinator,
+                contextZoomNamespace: aiContextZoom,
+                contextZoomCoordinator: aiContextZoomCoordinator,
+                onOpenSettings: {
+                    aiOverlay.stagedContext = nil
+                    model.ai.clearPageContext()
+                    settingsPath = [.aiSettings]
+                    showSettings = true
+                },
+                onRequestPendingSettings: {
+                    pendingModalAfterDismiss = .aiSettings
+                },
+                onNavigateRoute: { route in
                     navigateToRouteFromFullScreenAI(route)
-                }
-                .environment(\.dokiOpenAIContext) { @MainActor context in
-                    // Inside full-screen AI chat, tapping "问看板娘" on a pushed detail/studio
-                    // returns to the active chat and binds the new work context without
-                    // wiping messages or stacking a second context sheet on top.
-                    stagedAIContext = context
-                    model.ai.activePageContext = context
-                    aiChatPath = []
-                }
-                .environment(\.dokiOnPlayStarted) { @MainActor in
+                },
+                onNavigateContextRoute: { route in
+                    navigateToRouteFromContextSheetAI(route)
+                },
+                onPlayStarted: {
                     showSettings = false
                     showAccount = false
-                    showAIContextSheet = false
+                    aiOverlay.isContextSheetPresented = false
+                },
+                onSheetAppeared: {
+                    isSheetVisibleInWindow = true
+                },
+                onDismissed: {
+                    handleModalSheetDismissed()
                 }
-                .dokiToastOverlay(model: model)
-                .transition(.opacity)
-                .zIndex(10)
-            }
-        }
-        .animation(IOSAIMotion.animation(.stage, reduceMotion: reduceMotion), value: showAIChat)
-        .onChange(of: showAIChat) { _, shown in
-            if !shown {
-                aiChatPath = []
-                handleModalSheetDismissed()
-            }
+            )
+            .zIndex(10)
         }
         .environment(\.dokiOpenAIContext) { @MainActor context in
-            stagedAIContext = context
-            aiContextSheetPath = []
-            aiContextSheetDetent = .medium
+            aiOverlay.stagedContext = context
+            aiOverlay.contextSheetPath = []
+            aiOverlay.contextSheetDetent = .medium
             model.ai.createNewConversation(context: context)
-            showAIContextSheet = true
+            aiOverlay.isContextSheetPresented = true
         }
         .onAppear {
             let normalized = Self.normalizedIOSTab(model.selectedTab)
@@ -277,7 +245,10 @@ struct IOSRootView: View {
             #if DEBUG
             IOSDebugLaunch.apply(
                 to: model,
-                showAIChat: $showAIChat,
+                showAIChat: Binding(
+                    get: { aiOverlay.isPresented },
+                    set: { aiOverlay.isPresented = $0 }
+                ),
                 showSettings: $showSettings,
                 settingsPath: $settingsPath
             )
@@ -327,93 +298,30 @@ struct IOSRootView: View {
             .environment(\.dokiOnPlayStarted) { @MainActor in
                 showSettings = false
                 showAccount = false
-                showAIChat = false
-            }
-            .onAppear { isSheetVisibleInWindow = true }
-            .dokiToastOverlay(model: model)
-        }
-        .sheet(isPresented: $showAIContextSheet, onDismiss: {
-            aiContextSheetPath = []
-            aiContextSheetDetent = .medium
-            handleModalSheetDismissed()
-        }) {
-            NavigationStack(path: $aiContextSheetPath) {
-                IOSAIChatView(
-                    model: model,
-                    initialPageContext: stagedAIContext,
-                    isContextSheet: aiContextSheetDetent == .medium,
-                    isPresentedInSheet: true,
-                    zoomNamespace: aiContextZoom,
-                    zoomCoordinator: aiContextZoomCoordinator,
-                    onClose: { showAIContextSheet = false },
-                    onOpenSettings: {
-                        pendingModalAfterDismiss = .aiSettings
-                        showAIContextSheet = false
-                    },
-                    onNavigateRoute: { route in
-                        navigateToRouteFromContextSheetAI(route)
-                    },
-                    onExpandFullScreen: {
-                        withAnimation(IOSAIMotion.animation(.stage, reduceMotion: reduceMotion)) {
-                            aiContextSheetDetent = .large
-                        }
-                    },
-                    onClearPageContext: {
-                        stagedAIContext = nil
-                        model.ai.clearPageContext()
-                    },
-                    onClearStagedContext: {
-                        stagedAIContext = nil
-                    }
-                )
-                .background(IOSAIClearNavigationBackground())
-                .toolbar(aiContextSheetPath.isEmpty ? .hidden : .visible, for: .navigationBar)
-                .iosBrowseDestinations(
-                    model: model,
-                    zoomNamespace: aiContextZoom,
-                    zoomCoordinator: aiContextZoomCoordinator
-                )
-            }
-            .tint(Color.primary)
-            .environment(\.dokiPushRoute) { @MainActor route in
-                navigateToRouteFromContextSheetAI(route)
-            }
-            .environment(\.dokiOpenAIContext) { @MainActor context in
-                stagedAIContext = context
-                model.ai.activePageContext = context
-                aiContextSheetPath = []
-            }
-            .presentationDetents([.medium, .large], selection: $aiContextSheetDetent)
-            .presentationDragIndicator(.visible)
-            .presentationBackground(.clear)
-            .presentationBackgroundInteraction(.enabled(upThrough: .large))
-            .environment(\.dokiOnPlayStarted) { @MainActor in
-                showSettings = false
-                showAccount = false
-                showAIContextSheet = false
+                aiOverlay.isPresented = false
             }
             .onAppear { isSheetVisibleInWindow = true }
             .dokiToastOverlay(model: model)
         }
         .onChange(of: model.playerRoute?.id) { _, _ in
             guard let route = model.playerRoute,
-                  showSettings || showAccount || showAIContextSheet || isSheetVisibleInWindow else { return }
+                  showSettings || showAccount || aiOverlay.isContextSheetPresented || isSheetVisibleInWindow else { return }
             stagedRouteAfterSheet = route
             model.playerRoute = nil
             pendingModalAfterDismiss = nil
             showSettings = false
             showAccount = false
-            showAIContextSheet = false
+            aiOverlay.isContextSheetPresented = false
         }
         .onChange(of: model.sourceSelection?.id) { _, _ in
             guard let selection = model.sourceSelection,
-                  showSettings || showAccount || showAIContextSheet || isSheetVisibleInWindow else { return }
+                  showSettings || showAccount || aiOverlay.isContextSheetPresented || isSheetVisibleInWindow else { return }
             stagedSelectionAfterSheet = selection
             model.sourceSelection = nil
             pendingModalAfterDismiss = nil
             showSettings = false
             showAccount = false
-            showAIContextSheet = false
+            aiOverlay.isContextSheetPresented = false
         }
         .task(id: [String(describing: scenePhase), model.catalogReadIdentity]) {
             guard scenePhase == .active else { return }
@@ -454,7 +362,7 @@ struct IOSRootView: View {
         }
         .iosPlaybackPresentation(
             model: model,
-            suppressPresentation: showSettings || showAccount || showAIContextSheet || isSheetVisibleInWindow
+            suppressPresentation: showSettings || showAccount || isSheetVisibleInWindow
         ) { close in
             IOSPlayerScreen(model: model, onClose: close)
         }
@@ -495,45 +403,45 @@ struct IOSRootView: View {
             showSettings = true
             return
         }
-        aiChatPath.append(route)
+        aiOverlay.path.append(route)
     }
 
     private func navigateToRouteFromContextSheetAI(_ route: AppRoute) {
         if isSettingsRoute(route) {
             pendingModalAfterDismiss = .settingsRoute(route)
-            showAIContextSheet = false
+            aiOverlay.isContextSheetPresented = false
             return
         }
-        aiContextSheetDetent = .large
-        aiContextSheetPath.append(route)
+        aiOverlay.contextSheetDetent = .large
+        aiOverlay.contextSheetPath.append(route)
     }
 
     private func handleModalSheetDismissed() {
-        guard !showSettings, !showAccount, !showAIContextSheet else { return }
+        guard !showSettings, !showAccount, !aiOverlay.isContextSheetPresented else { return }
 
         if let pending = pendingModalAfterDismiss {
             pendingModalAfterDismiss = nil
             switch pending {
             case .aiSettings:
-                stagedAIContext = nil
+                aiOverlay.stagedContext = nil
                 model.ai.clearPageContext()
                 settingsPath = [.aiSettings]
                 showSettings = true
                 return
             case .aiFullScreenChat:
-                aiChatPath = []
-                showAIChat = true
+                aiOverlay.path = []
+                aiOverlay.isPresented = true
                 isSheetVisibleInWindow = false
                 return
             case .aiContextSheet(let context):
-                stagedAIContext = context
-                aiContextSheetPath = []
-                aiContextSheetDetent = .medium
+                aiOverlay.stagedContext = context
+                aiOverlay.contextSheetPath = []
+                aiOverlay.contextSheetDetent = .medium
                 model.ai.createNewConversation(context: context)
-                showAIContextSheet = true
+                aiOverlay.isContextSheetPresented = true
                 return
             case .settingsRoute(let route):
-                stagedAIContext = nil
+                aiOverlay.stagedContext = nil
                 model.ai.clearPageContext()
                 settingsPath = [route]
                 showSettings = true
@@ -543,8 +451,8 @@ struct IOSRootView: View {
 
         settingsPath = []
         isSheetVisibleInWindow = false
-        if !showAIChat {
-            stagedAIContext = nil
+        if !aiOverlay.isPresented {
+            aiOverlay.stagedContext = nil
             model.ai.activePageContext = nil
         }
         if let route = stagedRouteAfterSheet {
@@ -553,6 +461,145 @@ struct IOSRootView: View {
         } else if let selection = stagedSelectionAfterSheet {
             stagedSelectionAfterSheet = nil
             model.sourceSelection = selection
+        }
+    }
+}
+
+/// Isolated overlay & context-sheet host for AI chat so toggling either modal
+/// never triggers body re-evaluation or diffing of the 5-tab `TabView` underneath.
+private struct IOSAIChatOverlayHost: View {
+    @Bindable var model: AppModel
+    @Bindable var overlay: IOSAIChatOverlayState
+    let zoomNamespace: Namespace.ID
+    let zoomCoordinator: IOSZoomCoordinator
+    let contextZoomNamespace: Namespace.ID
+    let contextZoomCoordinator: IOSZoomCoordinator
+    let onOpenSettings: () -> Void
+    let onRequestPendingSettings: () -> Void
+    let onNavigateRoute: (AppRoute) -> Void
+    let onNavigateContextRoute: (AppRoute) -> Void
+    let onPlayStarted: () -> Void
+    let onSheetAppeared: () -> Void
+    let onDismissed: () -> Void
+
+    @Environment(\.dokiReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            if overlay.isPresented {
+                NavigationStack(path: $overlay.path) {
+                    IOSAIChatView(
+                        model: model,
+                        initialPageContext: overlay.stagedContext,
+                        isContextSheet: false,
+                        zoomNamespace: zoomNamespace,
+                        zoomCoordinator: zoomCoordinator,
+                        canPullToDismiss: overlay.path.isEmpty,
+                        deferInitialStream: true,
+                        onClose: {
+                            overlay.path = []
+                            overlay.isPresented = false
+                        },
+                        onOpenSettings: onOpenSettings,
+                        onNavigateRoute: onNavigateRoute,
+                        onClearPageContext: {
+                            overlay.stagedContext = nil
+                            model.ai.clearPageContext()
+                        },
+                        onClearStagedContext: {
+                            overlay.stagedContext = nil
+                        }
+                    )
+                    .background(IOSAIClearNavigationBackground())
+                    .toolbar(overlay.path.isEmpty ? .hidden : .visible, for: .navigationBar)
+                    .iosBrowseDestinations(
+                        model: model,
+                        zoomNamespace: zoomNamespace,
+                        zoomCoordinator: zoomCoordinator
+                    )
+                }
+                .tint(Color.primary)
+                .environment(\.dokiPushRoute) { @MainActor route in
+                    onNavigateRoute(route)
+                }
+                .environment(\.dokiOpenAIContext) { @MainActor context in
+                    overlay.stagedContext = context
+                    model.ai.activePageContext = context
+                    overlay.path = []
+                }
+                .environment(\.dokiOnPlayStarted) { @MainActor in
+                    onPlayStarted()
+                }
+                .dokiToastOverlay(model: model)
+                .contentShape(Rectangle())
+                .transition(.opacity)
+            }
+        }
+        .animation(IOSAIMotion.animation(.stage, reduceMotion: reduceMotion), value: overlay.isPresented)
+        .onChange(of: overlay.isPresented) { _, shown in
+            if !shown {
+                overlay.path = []
+                onDismissed()
+            }
+        }
+        .sheet(isPresented: $overlay.isContextSheetPresented, onDismiss: {
+            overlay.contextSheetPath = []
+            overlay.contextSheetDetent = .medium
+            onDismissed()
+        }) {
+            NavigationStack(path: $overlay.contextSheetPath) {
+                IOSAIChatView(
+                    model: model,
+                    initialPageContext: overlay.stagedContext,
+                    isContextSheet: overlay.contextSheetDetent == .medium,
+                    isPresentedInSheet: true,
+                    zoomNamespace: contextZoomNamespace,
+                    zoomCoordinator: contextZoomCoordinator,
+                    onClose: { overlay.isContextSheetPresented = false },
+                    onOpenSettings: {
+                        onRequestPendingSettings()
+                        overlay.isContextSheetPresented = false
+                    },
+                    onNavigateRoute: onNavigateContextRoute,
+                    onExpandFullScreen: {
+                        withAnimation(IOSAIMotion.animation(.stage, reduceMotion: reduceMotion)) {
+                            overlay.contextSheetDetent = .large
+                        }
+                    },
+                    onClearPageContext: {
+                        overlay.stagedContext = nil
+                        model.ai.clearPageContext()
+                    },
+                    onClearStagedContext: {
+                        overlay.stagedContext = nil
+                    }
+                )
+                .background(IOSAIClearNavigationBackground())
+                .toolbar(overlay.contextSheetPath.isEmpty ? .hidden : .visible, for: .navigationBar)
+                .iosBrowseDestinations(
+                    model: model,
+                    zoomNamespace: contextZoomNamespace,
+                    zoomCoordinator: contextZoomCoordinator
+                )
+            }
+            .tint(Color.primary)
+            .environment(\.dokiPushRoute) { @MainActor route in
+                onNavigateContextRoute(route)
+            }
+            .environment(\.dokiOpenAIContext) { @MainActor context in
+                overlay.stagedContext = context
+                model.ai.activePageContext = context
+                overlay.contextSheetPath = []
+            }
+            .presentationDetents([.medium, .large], selection: $overlay.contextSheetDetent)
+            .presentationDragIndicator(.visible)
+            .presentationBackground(.clear)
+            .presentationBackgroundInteraction(.enabled(upThrough: .large))
+            .environment(\.dokiOnPlayStarted) { @MainActor in
+                onPlayStarted()
+            }
+            .onAppear { onSheetAppeared() }
+            .dokiToastOverlay(model: model)
         }
     }
 }

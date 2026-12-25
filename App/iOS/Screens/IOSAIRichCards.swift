@@ -127,13 +127,75 @@ struct IOSAIRichCardsRail: View {
         }
     }
 
+    private enum EntityPanelItem: Identifiable {
+        case credit([AICreditCardData])
+        case studio([AIStudioCardData])
+        case subject(SubjectCardGroup)
+
+        var id: String {
+            switch self {
+            case .credit: return "panel:credit"
+            case .studio: return "panel:studio"
+            case .subject(let group): return "panel:subject:\(group.id)"
+            }
+        }
+    }
+
+    /// Preserves the natural entity order produced by tools while ensuring a
+    /// person/character or studio profile card always leads directly before its
+    /// representative works panel instead of sinking to the bottom.
+    private var orderedEntityPanels: [EntityPanelItem] {
+        var items: [EntityPanelItem] = []
+        var emittedCredit = false
+        var emittedStudio = false
+        var emittedSubjectKeys = Set<String>()
+        let groupsByID = Dictionary(uniqueKeysWithValues: subjectCardGroups.map { ($0.id, $0) })
+
+        for card in cards {
+            switch card {
+            case .credit:
+                if !emittedCredit && !creditCards.isEmpty {
+                    emittedCredit = true
+                    items.append(.credit(creditCards))
+                }
+            case .studio:
+                if !emittedStudio && !studioCards.isEmpty {
+                    emittedStudio = true
+                    items.append(.studio(studioCards))
+                }
+            case .subject(let data):
+                let section = data.section ?? .related
+                let label = data.groupLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = section.rawValue + "|" + (label?.isEmpty == false ? label! : "")
+                if section == .credit && !emittedCredit && !creditCards.isEmpty {
+                    emittedCredit = true
+                    items.append(.credit(creditCards))
+                } else if section == .studio && !emittedStudio && !studioCards.isEmpty {
+                    emittedStudio = true
+                    items.append(.studio(studioCards))
+                }
+                if emittedSubjectKeys.insert(key).inserted, let group = groupsByID[key] {
+                    items.append(.subject(group))
+                }
+            default:
+                break
+            }
+        }
+        return items
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ForEach(subjectCardGroups) { group in
-                subjectPanel(section: group.section, label: group.label, cards: group.cards)
+            ForEach(orderedEntityPanels) { panel in
+                switch panel {
+                case .credit:
+                    creditPanel
+                case .studio:
+                    studioPanel
+                case .subject(let group):
+                    subjectPanel(section: group.section, label: group.label, cards: group.cards)
+                }
             }
-            if !studioCards.isEmpty { studioPanel }
-            if !creditCards.isEmpty { creditPanel }
 
             if !sourceCandidates.isEmpty {
                 IOSAISourceCandidatesCard(
@@ -209,13 +271,55 @@ struct IOSAIRichCardsRail: View {
     // MARK: - Entity Panels
 
     private func subjectPanel(section: AISubjectCardSection, label: String?, cards: [AISubjectCardData]) -> some View {
-        IOSAIPanel {
+        let groupAction = cards.compactMap(\.groupAction).first
+        return IOSAIPanel {
             IOSAIPanelHeader(icon: "tv", title: label.map { "\(section.title) · \($0)" } ?? section.title, detail: "\(cards.count) 部")
             ForEach(Array(cards.enumerated()), id: \.element.id) { index, data in
                 if index > 0 { IOSAIPanelDivider(leadingInset: 78) }
                 subjectRow(data, zoomSourceID: "ai-subj-\(messageID)-\(section.rawValue)-\(index)-\(data.id)")
             }
+            if let groupAction {
+                IOSAIPanelDivider(leadingInset: 16)
+                subjectGroupActionRow(groupAction, section: section, fallbackLabel: label)
+            }
         }
+    }
+
+    private func subjectGroupActionRow(
+        _ action: AISubjectGroupAction,
+        section: AISubjectCardSection,
+        fallbackLabel: String?
+    ) -> some View {
+        Button {
+            switch action.kind {
+            case .credit:
+                if let creditID = action.creditID, creditID > 0 {
+                    onNavigate(.credit(creditID, action.isCharacter ?? false))
+                }
+            case .studio:
+                if let curated = action.curatedStudioID, !curated.isEmpty {
+                    onNavigate(.discoveryStudio(curated))
+                } else if let personID = action.studioPersonID, personID > 0 {
+                    onNavigate(.studioPerson(personID: personID, fallbackName: action.studioName ?? fallbackLabel ?? "动画厂牌"))
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text(action.title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(IOSPalette.accent)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(IOSPalette.accent.opacity(0.75))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(IOSAIPressableStyle())
+        .accessibilityIdentifier("ios-ai-subject-group-action-\(section.rawValue)")
     }
 
     private var studioPanel: some View {
@@ -330,11 +434,19 @@ struct IOSAIRichCardsRail: View {
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(canPlay ? IOSPalette.accent : Color.secondary)
                         .frame(width: 36, height: 36)
-                        .iosDetailGlassSurface(
-                            in: Circle(),
-                            interactive: canPlay,
-                            reduceTransparency: reduceTransparency,
-                            scheme: scheme
+                        .background(
+                            Circle()
+                                .fill(
+                                    reduceTransparency
+                                        ? IOSPalette.secondaryCTABackground(for: scheme)
+                                        : (scheme == .dark ? Color.white.opacity(0.10) : Color.white.opacity(0.82))
+                                )
+                                .overlay(
+                                    Circle().strokeBorder(
+                                        scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.06),
+                                        lineWidth: 0.6
+                                    )
+                                )
                         )
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())

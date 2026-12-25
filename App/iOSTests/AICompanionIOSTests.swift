@@ -1263,6 +1263,97 @@ final class AICompanionIOSTests: XCTestCase {
         )
     }
 
+    func testCreditCardLeadsRepresentativeWorksWithSeeAllFooterSnapshots() async throws {
+        let suite = "doki.ios.ai.creditcards.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let model = AppModel(defaults: defaults, environment: .testing(credentials: InMemoryCredentialStore()))
+        model.usesFixtures = true
+        _ = model.ai.saveAPIKey("sk-test-credit-cards", for: model.ai.activeProfile)
+        let subjects = model.library.subjects
+        XCTAssertGreaterThanOrEqual(subjects.count, 5)
+
+        let seeAll = AISubjectGroupAction(
+            kind: .credit,
+            title: "查看高橋李依的全部 142 部作品",
+            creditID: 17491,
+            isCharacter: false
+        )
+        var cards: [AIRichCard] = [
+            .credit(AICreditCardData(
+                id: "person-17491",
+                bangumiID: 17491,
+                isCharacter: false,
+                name: "高橋李依",
+                subtitle: "为美好的世界献上祝福！、擅长捉弄的高木同学 等 142 部作品",
+                totalWorkCount: 142
+            ))
+        ]
+        let sampleSubtitles = [
+            "主角 · 6.9 万人追番",
+            "主角 · 6.1 万人追番",
+            "主角 · 5.0 万人追番",
+            "主角 · 4.3 万人追番",
+            "主角 · 3.2 万人追番"
+        ]
+        for (idx, subject) in subjects.prefix(5).enumerated() {
+            cards.append(.subject(AISubjectCardData(
+                id: subject.id,
+                title: subject.title,
+                subtitle: sampleSubtitles[idx],
+                posterURL: subject.preferredCardPosterURL?.absoluteString,
+                rating: subject.rating,
+                year: subject.year > 0 ? subject.year : 2023,
+                totalEpisodes: subject.totalEpisodes > 0 ? subject.totalEpisodes : 12,
+                section: .credit,
+                groupLabel: "高橋李依",
+                popularityCount: 69_000 - idx * 8_000,
+                groupAction: seeAll
+            )))
+        }
+
+        let conv = AIConversationRecord(title: "介绍高桥李依")
+        model.ai.conversations = [conv]
+        model.ai.activeConversationID = conv.id
+        model.ai.messages = [
+            AIMessageRecord(
+                conversationID: conv.id,
+                role: .user,
+                content: "给我介绍下高桥李依"
+            ),
+            AIMessageRecord(
+                conversationID: conv.id,
+                role: .assistant,
+                content: "高桥李依（81 Produce 所属）声线跨度很广，从软萌吐槽到中二爆发都能驾驭，下面先附上她的档案和按追番人数排出的代表作：",
+                modelID: "deepseek-flash",
+                providerKind: .deepseek,
+                toolStatusNotes: ["已读取「高橋李依」档案与代表作"],
+                richCards: cards,
+                state: .completed
+            )
+        ]
+
+        try await attachSnapshot(
+            of: ZStack {
+                AIChatSnapshotBackdrop()
+                IOSAIChatView(model: model, onClose: {}, onOpenSettings: {})
+            },
+            name: "ai-credit-cards-order-light",
+            scheme: .light,
+            size: CGSize(width: 402, height: 1080)
+        )
+        try await attachSnapshot(
+            of: ZStack {
+                AIChatSnapshotBackdrop()
+                IOSAIChatView(model: model, onClose: {}, onOpenSettings: {})
+            },
+            name: "ai-credit-cards-order-dark",
+            scheme: .dark,
+            size: CGSize(width: 402, height: 1080)
+        )
+    }
+
     /// Synthetic avatar image to verify the circular crop + custom upload preference in snapshots.
     private static func makeSnapshotAvatarData() -> Data {
         let size = CGSize(width: 180, height: 180)

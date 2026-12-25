@@ -1481,11 +1481,36 @@ struct DokiAITests {
     func subjectCardSectionCodable() throws {
         let legacy = try JSONDecoder().decode(AISubjectCardData.self, from: Data(#"{"id":"bgm-1","title":"旧卡"}"#.utf8))
         #expect(legacy.section == nil)
-        var current = AISubjectCardData(id: "bgm-2", title: "新卡", section: .studio)
-        current.section = .studio
+        #expect(legacy.groupAction == nil)
+        #expect(legacy.popularityCount == nil)
+        #expect(legacy.isBackgroundContext == nil)
+        let action = AISubjectGroupAction(
+            kind: .credit,
+            title: "查看高橋李依的全部 142 部作品",
+            creditID: 17491,
+            isCharacter: false
+        )
+        let current = AISubjectCardData(
+            id: "bgm-2",
+            title: "新卡",
+            section: .credit,
+            groupLabel: "高橋李依",
+            popularityCount: 54000,
+            groupAction: action,
+            isBackgroundContext: false
+        )
         let roundTrip = try JSONDecoder().decode(AISubjectCardData.self, from: JSONEncoder().encode(current))
-        #expect(roundTrip.section == .studio)
+        #expect(roundTrip.section == .credit)
+        #expect(roundTrip.popularityCount == 54000)
+        #expect(roundTrip.groupAction == action)
+        #expect(roundTrip.isBackgroundContext == false)
         #expect(AISubjectCardSection.studio.title == "厂牌 / 影人作品")
+
+        let legacyCredit = try JSONDecoder().decode(
+            AICreditCardData.self,
+            from: Data(#"{"id":"person-17491","bangumiID":17491,"isCharacter":false,"name":"高橋李依"}"#.utf8)
+        )
+        #expect(legacyCredit.totalWorkCount == nil)
     }
 
     @Test("OpenAI Responses API emits function_call once even when arguments.done and output_item.done both fire")

@@ -193,7 +193,7 @@ enum IOSAIMotion {
         case .smooth:
             return .smooth(duration: 0.34)
         case .stage:
-            return .spring(duration: 0.42, bounce: 0.14)
+            return .spring(duration: 0.30, bounce: 0.10)
         case .gesture:
             return .interactiveSpring(response: 0.32, dampingFraction: 0.86)
         }
@@ -451,11 +451,12 @@ struct IOSAIMessageEntranceModifier: ViewModifier {
     }
 
     func body(content: Content) -> some View {
+        let isVisible = appeared || !animateOnAppear
         content
-            .opacity(appeared ? 1 : 0)
-            .offset(y: appeared || reduceMotion ? 0 : (isUser ? 14 : 10))
+            .opacity(isVisible ? 1 : 0)
+            .offset(y: isVisible || reduceMotion ? 0 : (isUser ? 14 : 10))
             .scaleEffect(
-                appeared || reduceMotion ? 1 : (isUser ? 0.96 : 0.98),
+                isVisible || reduceMotion ? 1 : (isUser ? 0.96 : 0.98),
                 anchor: isUser ? .bottomTrailing : .bottomLeading
             )
             .onAppear {
@@ -489,16 +490,23 @@ struct IOSAIStaggerEntranceModifier: ViewModifier {
 
 /// Reveals completed rich cards with a restrained spring glide once streaming settles.
 struct IOSAIRichCardsEntranceModifier: ViewModifier {
+    let animateOnAppear: Bool
     @Environment(\.dokiReduceMotion) private var reduceMotion
-    @State private var appeared = false
+    @State private var appeared: Bool
+
+    init(animateOnAppear: Bool = true) {
+        self.animateOnAppear = animateOnAppear
+        _appeared = State(initialValue: !animateOnAppear)
+    }
 
     func body(content: Content) -> some View {
+        let isVisible = appeared || !animateOnAppear
         content
-            .opacity(appeared ? 1 : 0)
-            .offset(y: appeared || reduceMotion ? 0 : 12)
-            .scaleEffect(appeared || reduceMotion ? 1 : 0.98, anchor: .top)
+            .opacity(isVisible ? 1 : 0)
+            .offset(y: isVisible || reduceMotion ? 0 : 12)
+            .scaleEffect(isVisible || reduceMotion ? 1 : 0.98, anchor: .top)
             .onAppear {
-                guard !appeared else { return }
+                guard animateOnAppear, !appeared else { return }
                 withAnimation(IOSAIMotion.animation(.stage, reduceMotion: reduceMotion)) {
                     appeared = true
                 }
@@ -644,12 +652,31 @@ extension View {
         modifier(IOSAIStaggerEntranceModifier(index: index))
     }
 
-    func iosAIRichCardsEntrance() -> some View {
-        modifier(IOSAIRichCardsEntranceModifier())
+    func iosAIRichCardsEntrance(animateOnAppear: Bool = true) -> some View {
+        modifier(IOSAIRichCardsEntranceModifier(animateOnAppear: animateOnAppear))
     }
 }
 
 // MARK: - Avatar
+
+@MainActor
+private enum IOSAIAvatarImageCache {
+    private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 24
+        return c
+    }()
+
+    static func image(personaID: String, data: Data) -> UIImage? {
+        let key = "\(personaID)|\(data.count)|\(data.prefix(16).base64EncodedString())" as NSString
+        if let hit = cache.object(forKey: key) {
+            return hit
+        }
+        guard let decoded = UIImage(data: data) else { return nil }
+        cache.setObject(decoded, forKey: key)
+        return decoded
+    }
+}
 
 /// Dedicated AI companion avatar.
 ///
@@ -664,7 +691,8 @@ struct IOSAIAvatar: View {
 
     var body: some View {
         Group {
-            if let data = persona.customAvatarData, let image = UIImage(data: data) {
+            if let data = persona.customAvatarData,
+               let image = IOSAIAvatarImageCache.image(personaID: persona.id, data: data) {
                 Image(uiImage: image)
                     .renderingMode(.original)
                     .resizable()
@@ -774,7 +802,7 @@ struct IOSAIToolbarButton: View {
                 )
             )
         }
-        .buttonStyle(IOSAIPressableStyle(pressedScale: 0.90, pressedOpacity: 0.92))
+        .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityIdentifier(accessibilityIdentifier)
     }
@@ -815,15 +843,20 @@ struct IOSAIPanel<Content: View>: View {
     }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .iosDetailGlassSurface(
-            in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous),
-            interactive: false,
-            reduceTransparency: reduceTransparency,
-            scheme: scheme
+        .background(
+            IOSAIChatStyle.assistantBubbleFill(scheme: scheme, reduceTransparency: reduceTransparency),
+            in: shape
+        )
+        .overlay(
+            shape.strokeBorder(
+                IOSAIChatStyle.assistantBubbleBorder(scheme: scheme, reduceTransparency: reduceTransparency),
+                lineWidth: 0.65
+            )
         )
     }
 }

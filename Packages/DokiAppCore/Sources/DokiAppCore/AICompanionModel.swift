@@ -137,6 +137,9 @@ public final class AICompanionModel {
     @ObservationIgnored private var conversationPageContexts: [String: AIPageContext] = [:]
     @ObservationIgnored private var connectionTestGeneration: Int = 0
     @ObservationIgnored private var modelDiscoveryGeneration: Int = 0
+    /// In-memory cache of Keychain lookups keyed by account name so SwiftUI body
+    /// evaluations (`isActiveProviderReady`) never trigger synchronous `SecItemCopyMatching` IPCs.
+    @ObservationIgnored private var credentialCache: [String: String?] = [:]
 
     public init(
         defaults: UserDefaults,
@@ -363,9 +366,7 @@ public final class AICompanionModel {
 
     public func apiKey(for profile: AIProviderProfile) -> String? {
         _ = credentialRevision
-        guard let data = credentialStore.read(profile.keychainAccountName) else { return nil }
-        let decoded = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        return decoded.isEmpty ? nil : decoded
+        return cachedSecret(forAccount: profile.keychainAccountName)
     }
 
     @discardableResult
@@ -373,6 +374,7 @@ public final class AICompanionModel {
         let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             credentialStore.clear(profile.keychainAccountName)
+            credentialCache[profile.keychainAccountName] = .some(nil)
             credentialRevision &+= 1
             connectionTestGeneration &+= 1
             modelDiscoveryGeneration &+= 1
@@ -384,6 +386,7 @@ public final class AICompanionModel {
         }
         do {
             try credentialStore.save(Data(trimmed.utf8), name: profile.keychainAccountName)
+            credentialCache[profile.keychainAccountName] = .some(trimmed)
             credentialRevision &+= 1
             connectionTestGeneration &+= 1
             modelDiscoveryGeneration &+= 1
@@ -399,6 +402,7 @@ public final class AICompanionModel {
 
     public func clearAPIKey(for profile: AIProviderProfile) {
         credentialStore.clear(profile.keychainAccountName)
+        credentialCache[profile.keychainAccountName] = .some(nil)
         credentialRevision &+= 1
         connectionTestGeneration &+= 1
         modelDiscoveryGeneration &+= 1
@@ -412,9 +416,7 @@ public final class AICompanionModel {
 
     public func tavilyAPIKey() -> String? {
         _ = credentialRevision
-        guard let data = credentialStore.read(AIWebSearchSettings.tavilyKeychainAccount) else { return nil }
-        let decoded = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        return decoded.isEmpty ? nil : decoded
+        return cachedSecret(forAccount: AIWebSearchSettings.tavilyKeychainAccount)
     }
 
     @discardableResult
@@ -422,11 +424,13 @@ public final class AICompanionModel {
         let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             credentialStore.clear(AIWebSearchSettings.tavilyKeychainAccount)
+            credentialCache[AIWebSearchSettings.tavilyKeychainAccount] = .some(nil)
             credentialRevision &+= 1
             return nil
         }
         do {
             try credentialStore.save(Data(trimmed.utf8), name: AIWebSearchSettings.tavilyKeychainAccount)
+            credentialCache[AIWebSearchSettings.tavilyKeychainAccount] = .some(trimmed)
             credentialRevision &+= 1
             return nil
         } catch {
@@ -436,7 +440,23 @@ public final class AICompanionModel {
 
     public func clearTavilyAPIKey() {
         credentialStore.clear(AIWebSearchSettings.tavilyKeychainAccount)
+        credentialCache[AIWebSearchSettings.tavilyKeychainAccount] = .some(nil)
         credentialRevision &+= 1
+    }
+
+    private func cachedSecret(forAccount account: String) -> String? {
+        if let entry = credentialCache[account] {
+            return entry
+        }
+        let decoded: String?
+        if let data = credentialStore.read(account) {
+            let trimmed = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            decoded = trimmed.isEmpty ? nil : trimmed
+        } else {
+            decoded = nil
+        }
+        credentialCache[account] = .some(decoded)
+        return decoded
     }
 
     public func runNativeWebSearch(query: String) async -> [AIWebDiscoveryCandidate] {
@@ -1576,7 +1596,7 @@ public final class AICompanionModel {
                     messages[idx].richCards = Self.selectRelevantCards(
                         collectedForCancelledTurn,
                         replyText: messages[idx].content,
-                        limit: 8
+                        limit: 10
                     )
                 }
                 messages[idx].state = .cancelled
@@ -1928,7 +1948,7 @@ public final class AICompanionModel {
                         self.messages[idx].content = filler
                     }
                     let trimmedReply = content.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let curatedCards = Self.selectRelevantCards(collectedCards, replyText: content, limit: 8)
+                    let curatedCards = Self.selectRelevantCards(collectedCards, replyText: content, limit: 10)
                     if trimmedReply.isEmpty {
                         // Never leave a blank `.completed` bubble: surface as failed so Retry is offered,
                         // while preserving any verified tool cards (e.g. Source Doctor / candidates).
@@ -2066,7 +2086,7 @@ public final class AICompanionModel {
                             self.messages[idx].richCards = Self.selectRelevantCards(
                                 collectedCards,
                                 replyText: self.messages[idx].content,
-                                limit: 8
+                                limit: 10
                             )
                         }
                         self.messages[idx].state = .cancelled
@@ -2094,7 +2114,7 @@ public final class AICompanionModel {
                         self.messages[idx].richCards = Self.selectRelevantCards(
                             collectedCards,
                             replyText: self.messages[idx].content,
-                            limit: 8
+                            limit: 10
                         )
                     }
                     self.messages[idx].state = .failed(message)
@@ -2353,18 +2373,63 @@ public final class AICompanionModel {
         return base.isEmpty ? anchor : "\(base)\n\(anchor)"
     }
 
-    /// Deduplicates cards while preserving the exact tool-call order so numbered
-    /// references in the assistant reply ("第一部 / 第二部") stay aligned with the
-    /// visible card list. Overflow cards beyond `limit` are dropped from the tail.
-    private static func selectRelevantCards(
+    /// Deduplicates cards while preserving tool-call order and suppressing noisy
+    /// background library cards (e.g. an unfiltered `get_user_library` lookup made
+    /// while introducing a voice actor or studio) unless explicitly referenced in
+    /// the assistant's written reply.
+    public static func selectRelevantCards(
         _ entries: [(round: Int, card: AIRichCard)],
         replyText: String,
         limit: Int
     ) -> [AIRichCard] {
-        _ = replyText
-        var seen = Set<String>()
-        let unique = entries.map(\.card).filter { seen.insert($0.id).inserted }
-        return Array(unique.prefix(max(0, limit)))
+        var unique: [AIRichCard] = []
+        var indexByID: [String: Int] = [:]
+        for entry in entries {
+            let card = entry.card
+            if let existingIdx = indexByID[card.id] {
+                // If a later tool (e.g. `get_character_or_person`) returns richer metadata
+                // for an already-seen credit/studio card from `search_anime_entities`, upgrade it in place.
+                switch (unique[existingIdx], card) {
+                case (.credit(let old), .credit(let newer))
+                    where (newer.totalWorkCount ?? 0) > (old.totalWorkCount ?? 0)
+                        || ((old.subtitle?.isEmpty ?? true) && !(newer.subtitle?.isEmpty ?? true)):
+                    unique[existingIdx] = card
+                case (.studio(let old), .studio(let newer))
+                    where (old.subtitle?.isEmpty ?? true) && !(newer.subtitle?.isEmpty ?? true):
+                    unique[existingIdx] = card
+                default:
+                    break
+                }
+            } else {
+                indexByID[card.id] = unique.count
+                unique.append(card)
+            }
+        }
+        let hasPrimaryNonLibrary = unique.contains { card in
+            switch card {
+            case .subject(let s):
+                return s.section != .library
+            case .credit, .studio, .sourceCandidate, .sourceDoctor, .seriesRoadmap, .castOverlap, .reviewDraft, .watchReport:
+                return true
+            }
+        }
+        let normalizedReply = replyText.lowercased()
+        let filtered: [AIRichCard]
+        if hasPrimaryNonLibrary {
+            filtered = unique.filter { card in
+                if case .subject(let s) = card,
+                   s.section == .library,
+                   s.isBackgroundContext == true {
+                    let needle = s.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    guard needle.count >= 2 else { return false }
+                    return normalizedReply.contains(needle)
+                }
+                return true
+            }
+        } else {
+            filtered = unique
+        }
+        return Array(filtered.prefix(max(0, limit)))
     }
 
     private static func friendlyToolStatus(for toolName: String) -> String {
