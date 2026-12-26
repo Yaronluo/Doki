@@ -363,6 +363,155 @@ struct EntitySearchModelTests {
         await app.searchWithAI(scope: .all, debounce: false)
         #expect(expandCalls.value == 1)
         #expect(app.ai.aiSearchCacheCount == 1)
+
+        // Explicit revalidate bypasses cache (e.g. user presses Return or taps retry).
+        await app.searchWithAI(scope: .all, revalidate: true, debounce: false)
+        #expect(expandCalls.value == 2)
+    }
+
+    @Test func aiSearchReportsErrorWhenAllGroundingLookupsFail() async throws {
+        let transport = MockEntitySearchTransport { _ in
+            throw URLError(.timedOut)
+        }
+        let (suite, defaults, app) = makeApp(transport: transport)
+        defer {
+            app.catalogDB.clear()
+            app.contentStore.clear()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        app.ai.searchExpanderOverride = { query, _ in
+            AISearchExpansion(
+                summary: "「\(query)」→《擅长捉弄的高木同学》取景地",
+                candidates: [
+                    AISearchCandidate(
+                        kind: .subject,
+                        queries: ["からかい上手の高木さん", "擅长捉弄的高木同学"],
+                        reason: "取景地"
+                    )
+                ]
+            )
+        }
+
+        app.ai.aiSearchEnabled = true
+        app.searchScope = .all
+        app.searchQuery = "小豆岛"
+        await app.searchWithAI(scope: .all, debounce: false)
+
+        #expect(app.displayedAISearchResults.isEmpty)
+        #expect(app.aiSearchError == "目录核验暂时失败，请稍后重试。")
+    }
+
+    @Test func aiSearchGroundsPilgrimageLocationSubject() async throws {
+        let transport = MockEntitySearchTransport { request in
+            let url = request.url!
+            if url.path.contains("/v0/search/subjects"),
+               let body = request.httpBody,
+               let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+               let keyword = json["keyword"] as? String,
+               keyword.contains("高木") {
+                return Self.jsonResponse(url: url, object: [
+                    "total": 1,
+                    "data": [
+                        [
+                            "id": 219200,
+                            "type": 2,
+                            "name": "からかい上手の高木さん",
+                            "name_cn": "擅长捉弄的高木同学",
+                            "summary": "以香川县小豆岛为舞台的校园日常动画。",
+                            "rating": ["score": 7.7, "total": 9800]
+                        ]
+                    ]
+                ])
+            }
+            return Self.jsonResponse(url: url, object: ["total": 0, "data": []])
+        }
+        let (suite, defaults, app) = makeApp(transport: transport)
+        defer {
+            app.catalogDB.clear()
+            app.contentStore.clear()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        app.ai.searchExpanderOverride = { query, _ in
+            AISearchExpansion(
+                summary: "「\(query)」→《擅长捉弄的高木同学》主要取景地",
+                candidates: [
+                    AISearchCandidate(
+                        kind: .subject,
+                        queries: ["からかい上手の高木さん", "擅长捉弄的高木同学"],
+                        reason: "取景地"
+                    )
+                ]
+            )
+        }
+
+        app.ai.aiSearchEnabled = true
+        app.searchScope = .all
+        app.searchQuery = "小豆岛"
+        await app.searchWithAI(scope: .all, debounce: false)
+
+        #expect(app.aiSearchError == nil)
+        #expect(app.displayedAISearchResults.count == 1)
+        #expect(app.displayedAISearchResults.first?.subject?.id == "bgm-219200")
+        #expect(app.displayedAISearchResults.first?.subject?.title == "擅长捉弄的高木同学")
+        #expect(app.displayedAISearchResults.first?.reason == "取景地")
+    }
+
+    @Test(
+        "Live end-to-end AI search associative recall + Bangumi grounding (opt-in via DOKI_LIVE_AGENT_TEST=1)",
+        .enabled(if: ProcessInfo.processInfo.environment["DOKI_LIVE_AGENT_TEST"] == "1")
+    )
+    func liveAISearchPilgrimageAndAssociativeQueries() async throws {
+        guard let apiKey = ProcessInfo.processInfo.environment["DEEPSEEK_API_KEY"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !apiKey.isEmpty else {
+            Issue.record("DEEPSEEK_API_KEY is required when DOKI_LIVE_AGENT_TEST=1")
+            return
+        }
+
+        let suite = "doki.ai.search.live.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let app = AppModel(
+            defaults: defaults,
+            environment: .testing(credentials: InMemoryCredentialStore())
+        )
+        defer {
+            app.catalogDB.clear()
+            app.contentStore.clear()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        app.usesFixtures = false
+        app.ai.selectProvider(.deepseek)
+        app.ai.updateActiveProfile { profile in
+            profile.modelID = "deepseek-flash"
+            profile.thinkingEnabled = true
+        }
+        _ = app.ai.saveAPIKey(apiKey, for: app.ai.activeProfile)
+        app.ai.aiSearchEnabled = true
+
+        let cases: [(query: String, expectedTokens: [String])] = [
+            ("小豆岛", ["高木"]),
+            ("大洗", ["少女与战车", "ガールズ&パンツァー"]),
+            ("秩父", ["未闻花名", "那朵花", "あの日見た花の名前"]),
+            ("红莲华", ["鬼灭", "鬼滅"]),
+            ("兵库北", ["花泽香菜", "花澤香菜"])
+        ]
+
+        for item in cases {
+            app.searchScope = .all
+            app.searchQuery = item.query
+            await app.searchWithAI(scope: .all, revalidate: true, debounce: false)
+            let titles = app.displayedAISearchResults.map { result in
+                result.subject?.title ?? result.entity?.displayName ?? ""
+            }
+            let summary = app.aiSearchSummary ?? ""
+            print("LIVE_AI_SEARCH query=\(item.query) summary=\(summary) titles=\(titles) error=\(app.aiSearchError ?? "nil")")
+            #expect(app.aiSearchError == nil, "AI search error for \(item.query): \(app.aiSearchError ?? "")")
+            #expect(!app.displayedAISearchResults.isEmpty, "Expected grounded results for \(item.query)")
+            let combined = (titles + [summary]).joined(separator: " ")
+            let matched = item.expectedTokens.contains { combined.localizedCaseInsensitiveContains($0) }
+            #expect(matched, "Expected one of \(item.expectedTokens) in \(combined)")
+        }
     }
 
     private nonisolated static func jsonResponse(url: URL, object: Any) -> BangumiHTTPResult {

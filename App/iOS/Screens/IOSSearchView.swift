@@ -223,6 +223,7 @@ struct IOSSearchView: View {
     @State private var lastRequestedScope: SearchScope = .all
     @State private var submittedSearchID = 0
     @State private var handledSearchID = 0
+    @State private var handledAISearchID = 0
     @Environment(\.dokiReduceMotion) private var reduceMotion
 
     @AppStorage("doki.ios.search.resultMode")
@@ -515,17 +516,19 @@ struct IOSSearchView: View {
             enabled: model.ai.aiSearchEnabled,
             submission: submittedSearchID
         )) {
-            [query = trimmedQuery, scope = model.searchScope, enabled = model.ai.aiSearchEnabled] in
+            [query = trimmedQuery, scope = model.searchScope, enabled = model.ai.aiSearchEnabled, submission = submittedSearchID] in
             guard enabled, !query.isEmpty, !Task.isCancelled else {
                 if !enabled || query.isEmpty {
                     model.resetAISearchState()
                 }
                 return
             }
+            let revalidate = submission != handledAISearchID
+            handledAISearchID = submission
             await model.searchWithAI(
                 scope: scope,
-                revalidate: false,
-                debounce: true
+                revalidate: revalidate,
+                debounce: !revalidate
             )
         }
     }
@@ -928,6 +931,23 @@ struct IOSSearchView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("search-ai-retry-or-settings")
+                } else if !isBusy && items.isEmpty && model.completedAISearchKey == currentAIKey {
+                    Button {
+                        Task {
+                            await model.searchWithAI(
+                                scope: model.searchScope,
+                                revalidate: true,
+                                debounce: false,
+                                preferThinking: true
+                            )
+                        }
+                    } label: {
+                        Text("重新联想")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(IOSPalette.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("search-ai-retry-empty")
                 }
             }
 

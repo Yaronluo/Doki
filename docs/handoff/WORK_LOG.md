@@ -2,6 +2,20 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-18）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2026-12-26 · IOS-AI-SEARCH-RECALL-001 · 升级 iPhone AI 聚合搜索语义召回、空候选深度思考兜底与核验重试
+
+- 需求与背景：用户实测在看板娘聊天（深度思考开启）问「小豆岛」能准确关联《擅长捉弄的高木同学》，但在搜索页开启 AI 聚合搜索输入「小豆岛」却返回未找到相关条目；排查定位主因为 `AISearchExpanderService` 提示词未覆盖圣地巡礼/地名/主题曲/名台词关联且过严要求「宁缺毋滥」、硬编码关闭思考无兜底、`groundAIExpansion` 静默吞掉 Bangumi 异常、搜索页回车未传 `revalidate: true`。
+- 核心改动（[`AISearchExpanderService.swift`](../../Packages/DokiAI/Sources/DokiAI/AISearchExpanderService.swift)、[`AICompanionModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AICompanionModel.swift)、[`AISearchModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AISearchModel.swift)、[`IOSSearchView.swift`](../../App/iOS/Screens/IOSSearchView.swift)）：
+  - 升级 `AISearchExpanderService.systemPrompt`（`promptVersion = 2`）：声明 ACG 语境优先联想，覆盖圣地巡礼/取景地、主题曲/OP/ED/乐队、名台词/圈内梗/剧情、原作/声优/角色/厂牌，依托客户端 Bangumi 实名核验放宽过度保守约束。
+  - 新增极速优先 + 空候选自动深度思考兜底（`thinkingEnabled: false` 返回空且模型支持思考时自动补跑一次 `thinkingEnabled: true`，正常词零延迟增量），本地缓存升级至 `doki.ai.searchCache.v2`。
+  - `groundAIExpansion` 统计远端核验请求与失败计数，全部失败时显式置 `aiSearchError = "目录核验暂时失败，请稍后重试。"` 露出「重试」按钮，不再伪装为空结果。
+  - iOS 搜索页新增 `handledAISearchID` 使键盘回车提交走 `revalidate: true, debounce: false` 强制重搜，并在 AI 搜索已完成且空态时于标题行右侧提供「重新联想」按钮（直走深度思考重搜）。
+- 验证：
+  - 主机单测（`acceptance.py test IOS-AI-SEARCH-RECALL-001 --host`）：`DokiAI` **35/35**、`DokiAppCore` **279/279**（新增思考兜底、核验全失败报错、`revalidate` 绕过缓存与圣地巡礼落地单测）。
+  - 真实 DeepSeek + Bangumi 端到端实测（`DOKI_LIVE_AGENT_TEST=1` `liveAISearchPilgrimageAndAssociativeQueries`）：**5/5** 全绿（8.0 秒完成：「小豆岛」→《擅长捉弄的高木同学》、「大洗」→《少女与战车》、「秩父」→《我们仍未知道那天所看见的花的名字。》/《心灵想要大声呼喊。》、「红莲华」→《鬼灭之刃》、「兵库北」→花泽香菜）。
+  - iOS 单元/快照回归（`runs/xctest-3b67b7e06ae2.json`）：`DokiiOSTests/AICompanionIOSTests` **13/13** 全绿，新增并实看 `ios-search-empty-ai-on-{light,dark}` 与 `ios-search-ai-top-row-{light,dark}` 浅/深色快照。
+  - 收口门禁：`acceptance.py check IOS-AI-SEARCH-RECALL-001`（`verified`）、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check` 全绿（`scripts/local-cleanup.sh --check` 提示仓库历史 `.local/artifacts` 累计 7,559 MB 超 3,072 MB 预算，本次任务自身未超窗，可按需运行 `--apply` 清理旧 `.xcresult`）。
+
 ## 2026-12-26 · IOS-SEARCH-EMPTY-POLISH-001 · 移除搜索空态重复「片源直搜」行并优化 AI 聚合搜索引导
 
 - 需求与背景：用户截图反馈两点：① 搜索空态已有「直搜已订阅片源」按钮，下方仍多出一条空闲的「片源直搜 / 直搜已订阅片源」重复行；② 空态副文案误写「切换下方分类范围」，且未开启 AI 搜索时缺少引导用户开启 AI 聚合搜索的提示。

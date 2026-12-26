@@ -70,13 +70,14 @@ public extension AppModel {
         completedAISearchKey = ""
     }
 
-    /// Runs AI semantic query expansion (fast non-thinking JSON) and grounds every
-    /// candidate against real Doki / Bangumi catalog entries so the top AI search row
-    /// only ever displays verified clickable cards.
+    /// Runs AI semantic query expansion (fast non-thinking JSON with automatic thinking fallback
+    /// on empty candidates) and grounds every candidate against real Doki / Bangumi catalog entries
+    /// so the top AI search row only ever displays verified clickable cards.
     func searchWithAI(
         scope: SearchScope,
         revalidate: Bool = false,
-        debounce: Bool = true
+        debounce: Bool = true,
+        preferThinking: Bool = false
     ) async {
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard ai.aiSearchEnabled, !query.isEmpty else {
@@ -121,7 +122,12 @@ public extension AppModel {
             if usesFixtures && ai.searchExpanderOverride == nil {
                 expansion = Self.fixtureAIExpansion(for: query, scope: scope)
             } else {
-                expansion = try await ai.expandSearchQuery(query, scope: scope, force: revalidate)
+                expansion = try await ai.expandSearchQuery(
+                    query,
+                    scope: scope,
+                    force: revalidate,
+                    preferThinking: preferThinking
+                )
             }
 
             try Task.checkCancellation()
@@ -151,12 +157,22 @@ public extension AppModel {
                 return
             }
 
+            if grounded.items.isEmpty,
+               grounded.attemptedRemoteLookups > 0,
+               grounded.failedRemoteLookups == grounded.attemptedRemoteLookups {
+                aiSearchSummary = expansion.summary
+                aiSearchResults = []
+                aiSearchError = "目录核验暂时失败，请稍后重试。"
+                completedAISearchKey = key
+                return
+            }
+
             aiSearchSummary = expansion.summary
-            aiSearchResults = grounded
+            aiSearchResults = grounded.items
             aiSearchError = nil
             completedAISearchKey = key
 
-            let studioEntities = grounded.compactMap(\.entity).filter(\.isStudio)
+            let studioEntities = grounded.items.compactMap(\.entity).filter(\.isStudio)
             if !studioEntities.isEmpty {
                 resolveStudioLogos(for: studioEntities)
             }
@@ -177,16 +193,28 @@ public extension AppModel {
         }
     }
 
+    private struct GroundedAIExpansionResult: Sendable {
+        let items: [AISearchResultItem]
+        let attemptedRemoteLookups: Int
+        let failedRemoteLookups: Int
+    }
+
     private func groundAIExpansion(
         _ expansion: AISearchExpansion,
         scope: SearchScope,
         originalQuery: String,
         force: Bool
-    ) async -> [AISearchResultItem] {
-        guard !expansion.candidates.isEmpty else { return [] }
+    ) async -> GroundedAIExpansionResult {
+        guard !expansion.candidates.isEmpty else {
+            return GroundedAIExpansionResult(items: [], attemptedRemoteLookups: 0, failedRemoteLookups: 0)
+        }
 
         if usesFixtures {
-            return groundAIExpansionInFixtures(expansion, scope: scope)
+            return GroundedAIExpansionResult(
+                items: groundAIExpansionInFixtures(expansion, scope: scope),
+                attemptedRemoteLookups: 0,
+                failedRemoteLookups: 0
+            )
         }
 
         let candidates = Array(expansion.candidates.prefix(AISearchExpanderService.maxCandidates))
@@ -200,8 +228,15 @@ public extension AppModel {
             case entities([(SearchEntityResult, String?)])
         }
 
+        struct CandidateGroundingBatch: Sendable {
+            let index: Int
+            let outcome: GroundedOutcome
+            let attemptedRemoteLookups: Int
+            let failedRemoteLookups: Int
+        }
+
         let client = catalogClient
-        let rawOutcomes: [(Int, GroundedOutcome)] = await withTaskGroup(of: (Int, GroundedOutcome).self) { group in
+        let rawBatches: [CandidateGroundingBatch] = await withTaskGroup(of: CandidateGroundingBatch.self) { group in
             for (index, candidate) in candidates.enumerated() {
                 // Respect single-entity scope filter when user narrowed scope.
                 if !Self.candidateMatchesScope(candidate.kind, scope: scope) {
@@ -211,26 +246,43 @@ public extension AppModel {
                     switch candidate.kind {
                     case .subject:
                         var hits: [(CatalogSubject, String?)] = []
+                        var attempted = 0
+                        var failed = 0
                         for term in candidate.queries {
-                            if let page = try? await client.search(term, offset: 0, force: force) {
+                            attempted += 1
+                            do {
+                                let page = try await client.search(term, offset: 0, force: force)
                                 let anime = page.data.filter { $0.nsfw != true && ($0.type == nil || $0.type == 2) }
                                 if let best = Self.pickBestCatalogSubject(anime, for: term) {
                                     hits.append((best, candidate.reason))
                                     break
                                 }
+                            } catch is CancellationError {
+                                break
+                            } catch {
+                                failed += 1
                             }
                         }
-                        return (index, .subjects(hits))
+                        return CandidateGroundingBatch(
+                            index: index,
+                            outcome: .subjects(hits),
+                            attemptedRemoteLookups: attempted,
+                            failedRemoteLookups: failed
+                        )
 
                     case .studio:
                         var hits: [(SearchEntityResult, String?)] = []
+                        var attempted = 0
+                        var failed = 0
                         for term in candidate.queries {
                             let curated = EntitySearchMatcher.localCuratedMatches(for: term, scope: .studios, limit: 2)
                             if let firstCurated = curated.first {
                                 hits.append((firstCurated, candidate.reason))
                                 break
                             }
-                            if let page = try? await client.searchPersons(term, careers: nil, limit: 12, offset: 0, force: force) {
+                            attempted += 1
+                            do {
+                                let page = try await client.searchPersons(term, careers: nil, limit: 12, offset: 0, force: force)
                                 let mapped = page.data
                                     .map { EntitySearchMatcher.makeResult(from: $0, query: term, resolveImage: resolveImage) }
                                     .filter { $0.matches(scope: .studios) }
@@ -238,14 +290,27 @@ public extension AppModel {
                                     hits.append((top, candidate.reason))
                                     break
                                 }
+                            } catch is CancellationError {
+                                break
+                            } catch {
+                                failed += 1
                             }
                         }
-                        return (index, .entities(hits))
+                        return CandidateGroundingBatch(
+                            index: index,
+                            outcome: .entities(hits),
+                            attemptedRemoteLookups: attempted,
+                            failedRemoteLookups: failed
+                        )
 
                     case .voiceActor:
                         var hits: [(SearchEntityResult, String?)] = []
+                        var attempted = 0
+                        var failed = 0
                         for term in candidate.queries {
-                            if let page = try? await client.searchPersons(term, careers: ["seiyu"], limit: 8, offset: 0, force: force) {
+                            attempted += 1
+                            do {
+                                let page = try await client.searchPersons(term, careers: ["seiyu"], limit: 8, offset: 0, force: force)
                                 let mapped = page.data
                                     .map { EntitySearchMatcher.makeResult(from: $0, query: term, resolveImage: resolveImage) }
                                     .filter { $0.matches(scope: .voiceActors) }
@@ -253,8 +318,14 @@ public extension AppModel {
                                     hits.append((top, candidate.reason))
                                     break
                                 }
+                            } catch is CancellationError {
+                                break
+                            } catch {
+                                failed += 1
                             }
-                            if let fallback = try? await client.searchPersons(term, careers: nil, limit: 8, offset: 0, force: force) {
+                            attempted += 1
+                            do {
+                                let fallback = try await client.searchPersons(term, careers: nil, limit: 8, offset: 0, force: force)
                                 let mapped = fallback.data
                                     .map { EntitySearchMatcher.makeResult(from: $0, query: term, resolveImage: resolveImage) }
                                     .filter { $0.kind == .voiceActor || $0.kind == .staff }
@@ -262,6 +333,10 @@ public extension AppModel {
                                     hits.append((top, candidate.reason))
                                     break
                                 }
+                            } catch is CancellationError {
+                                break
+                            } catch {
+                                failed += 1
                             }
                             let curated = EntitySearchMatcher.localCuratedMatches(for: term, scope: .voiceActors, limit: 1)
                             if let firstCurated = curated.first {
@@ -269,12 +344,21 @@ public extension AppModel {
                                 break
                             }
                         }
-                        return (index, .entities(hits))
+                        return CandidateGroundingBatch(
+                            index: index,
+                            outcome: .entities(hits),
+                            attemptedRemoteLookups: attempted,
+                            failedRemoteLookups: failed
+                        )
 
                     case .staff:
                         var hits: [(SearchEntityResult, String?)] = []
+                        var attempted = 0
+                        var failed = 0
                         for term in candidate.queries {
-                            if let page = try? await client.searchPersons(term, careers: SearchScope.staff.personSearchCareers, limit: 8, offset: 0, force: force) {
+                            attempted += 1
+                            do {
+                                let page = try await client.searchPersons(term, careers: SearchScope.staff.personSearchCareers, limit: 8, offset: 0, force: force)
                                 let mapped = page.data
                                     .map { EntitySearchMatcher.makeResult(from: $0, query: term, resolveImage: resolveImage) }
                                     .filter { $0.matches(scope: .staff) }
@@ -282,8 +366,14 @@ public extension AppModel {
                                     hits.append((top, candidate.reason))
                                     break
                                 }
+                            } catch is CancellationError {
+                                break
+                            } catch {
+                                failed += 1
                             }
-                            if let fallback = try? await client.searchPersons(term, careers: nil, limit: 8, offset: 0, force: force) {
+                            attempted += 1
+                            do {
+                                let fallback = try await client.searchPersons(term, careers: nil, limit: 8, offset: 0, force: force)
                                 let mapped = fallback.data
                                     .map { EntitySearchMatcher.makeResult(from: $0, query: term, resolveImage: resolveImage) }
                                     .filter { $0.kind != .studio && $0.kind != .character }
@@ -291,6 +381,10 @@ public extension AppModel {
                                     hits.append((top, candidate.reason))
                                     break
                                 }
+                            } catch is CancellationError {
+                                break
+                            } catch {
+                                failed += 1
                             }
                             let curated = EntitySearchMatcher.localCuratedMatches(for: term, scope: .staff, limit: 1)
                             if let firstCurated = curated.first {
@@ -298,12 +392,21 @@ public extension AppModel {
                                 break
                             }
                         }
-                        return (index, .entities(hits))
+                        return CandidateGroundingBatch(
+                            index: index,
+                            outcome: .entities(hits),
+                            attemptedRemoteLookups: attempted,
+                            failedRemoteLookups: failed
+                        )
 
                     case .character:
                         var hits: [(SearchEntityResult, String?)] = []
+                        var attempted = 0
+                        var failed = 0
                         for term in candidate.queries {
-                            if let page = try? await client.searchCharacters(term, limit: 8, offset: 0, force: force) {
+                            attempted += 1
+                            do {
+                                let page = try await client.searchCharacters(term, limit: 8, offset: 0, force: force)
                                 let mapped = page.data.map {
                                     EntitySearchMatcher.makeResult(from: $0, query: term, resolveImage: resolveImage)
                                 }
@@ -311,23 +414,36 @@ public extension AppModel {
                                     hits.append((top, candidate.reason))
                                     break
                                 }
+                            } catch is CancellationError {
+                                break
+                            } catch {
+                                failed += 1
                             }
                         }
-                        return (index, .entities(hits))
+                        return CandidateGroundingBatch(
+                            index: index,
+                            outcome: .entities(hits),
+                            attemptedRemoteLookups: attempted,
+                            failedRemoteLookups: failed
+                        )
                     }
                 }
             }
-            var collected: [(Int, GroundedOutcome)] = []
+            var collected: [CandidateGroundingBatch] = []
             for await entry in group {
                 collected.append(entry)
             }
-            return collected.sorted { $0.0 < $1.0 }
+            return collected.sorted { $0.index < $1.index }
         }
 
         // Merge any newly fetched catalog subjects so tapping opens complete details cleanly.
         var fetchedCatalogSubjects: [CatalogSubject] = []
-        for (_, outcome) in rawOutcomes {
-            if case .subjects(let list) = outcome {
+        var totalAttempted = 0
+        var totalFailed = 0
+        for batch in rawBatches {
+            totalAttempted += batch.attemptedRemoteLookups
+            totalFailed += batch.failedRemoteLookups
+            if case .subjects(let list) = batch.outcome {
                 fetchedCatalogSubjects.append(contentsOf: list.map(\.0))
             }
         }
@@ -337,8 +453,8 @@ public extension AppModel {
 
         var items: [AISearchResultItem] = []
         var seenIDs = Set<String>()
-        for (_, outcome) in rawOutcomes {
-            switch outcome {
+        for batch in rawBatches {
+            switch batch.outcome {
             case .subjects(let list):
                 for (rawSubject, reason) in list {
                     let sid = "bgm-\(rawSubject.id)"
@@ -353,7 +469,11 @@ public extension AppModel {
                 }
             }
         }
-        return items
+        return GroundedAIExpansionResult(
+            items: items,
+            attemptedRemoteLookups: totalAttempted,
+            failedRemoteLookups: totalFailed
+        )
     }
 
     private func groundAIExpansionInFixtures(

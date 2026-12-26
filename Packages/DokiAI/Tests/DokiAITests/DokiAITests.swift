@@ -1910,4 +1910,80 @@ struct DokiAITests {
         #expect(parsed.candidates[2].kind == .subject)
         #expect(parsed.candidates[3].kind == .character)
     }
+
+    @Test("AISearchExpanderService prompt covers pilgrimage/songs and falls back to thinking on empty fast pass")
+    func aiSearchExpanderPromptAndThinkingFallback() async throws {
+        let prompt = AISearchExpanderService.systemPrompt(scope: "all")
+        #expect(prompt.contains("圣地巡礼"))
+        #expect(prompt.contains("小豆岛"))
+        #expect(prompt.contains("主题曲"))
+
+        final class FlagRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var values: [Bool] = []
+            func append(_ flag: Bool) {
+                lock.lock()
+                defer { lock.unlock() }
+                values.append(flag)
+            }
+            var snapshot: [Bool] {
+                lock.lock()
+                defer { lock.unlock() }
+                return values
+            }
+        }
+
+        // 1. Fast pass returns empty -> automatically retries with thinkingEnabled = true on thinking-capable model.
+        let fallbackFlags = FlagRecorder()
+        let fallbackService = AISearchExpanderService { request in
+            fallbackFlags.append(request.thinkingEnabled)
+            if !request.thinkingEnabled {
+                return #"{"summary":"无","candidates":[]}"#
+            }
+            return #"{"summary":"「小豆岛」→《擅长捉弄的高木同学》取景地","candidates":[{"kind":"subject","queries":["からかい上手の高木さん","擅长捉弄的高木同学"],"reason":"取景地"}]}"#
+        }
+        let thinkingProfile = AIProviderProfile(providerKind: .deepseek, modelID: "deepseek-flash", thinkingEnabled: true)
+        let recovered = try await fallbackService.expand(
+            query: "小豆岛",
+            scope: "all",
+            profile: thinkingProfile,
+            apiKey: "sk-test"
+        )
+        #expect(fallbackFlags.snapshot == [false, true])
+        #expect(recovered.candidates.count == 1)
+        #expect(recovered.candidates[0].kind == .subject)
+        #expect(recovered.candidates[0].queries.first == "からかい上手の高木さん")
+        #expect(recovered.candidates[0].reason == "取景地")
+
+        // 2. Fast pass returns hits -> single request, no extra thinking pass.
+        let fastFlags = FlagRecorder()
+        let fastService = AISearchExpanderService { request in
+            fastFlags.append(request.thinkingEnabled)
+            return #"{"summary":"「小豆岛」→《擅长捉弄的高木同学》","candidates":[{"kind":"subject","queries":["からかい上手の高木さん"],"reason":"取景地"}]}"#
+        }
+        let fastHit = try await fastService.expand(
+            query: "小豆岛",
+            scope: "all",
+            profile: thinkingProfile,
+            apiKey: "sk-test"
+        )
+        #expect(fastFlags.snapshot == [false])
+        #expect(fastHit.candidates.count == 1)
+
+        // 3. Non-thinking model -> does not retry on empty.
+        let nonThinkingFlags = FlagRecorder()
+        let nonThinkingService = AISearchExpanderService { request in
+            nonThinkingFlags.append(request.thinkingEnabled)
+            return #"{"summary":"","candidates":[]}"#
+        }
+        let onDeviceProfile = AIProviderProfile(providerKind: .appleFoundation, modelID: "apple-on-device", thinkingEnabled: false)
+        let empty = try await nonThinkingService.expand(
+            query: "zzzzzz",
+            scope: "all",
+            profile: onDeviceProfile,
+            apiKey: nil
+        )
+        #expect(nonThinkingFlags.snapshot == [false])
+        #expect(empty.candidates.isEmpty)
+    }
 }

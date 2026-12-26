@@ -64,7 +64,7 @@ public final class AICompanionModel {
         static let webSearchSettings = "doki.ai.webSearchSettings.v1"
         static let autoTranslateForeignMetadata = "doki.ai.autoTranslateForeignMetadata.v1"
         static let aiSearchEnabled = "doki.ai.searchEnabled.v1"
-        static let aiSearchCache = "doki.ai.searchCache.v1"
+        static let aiSearchCache = "doki.ai.searchCache.v2"
         static let confirmBeforeSendingScreenshot = "doki.ai.confirmBeforeSendingScreenshot.v1"
         static let watchAlongBubblesEnabled = "doki.ai.watchAlongBubblesEnabled.v1"
     }
@@ -3799,7 +3799,8 @@ public final class AICompanionModel {
     public func expandSearchQuery(
         _ query: String,
         scope: SearchScope,
-        force: Bool = false
+        force: Bool = false,
+        preferThinking: Bool = false
     ) async throws -> AISearchExpansion {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -3823,7 +3824,9 @@ public final class AICompanionModel {
                 query: trimmed,
                 scope: scope.rawValue,
                 profile: profile,
-                apiKey: apiKey
+                apiKey: apiKey,
+                thinkingEnabled: preferThinking,
+                allowThinkingFallback: true
             )
         }
 

@@ -2354,6 +2354,27 @@ final class AICompanionIOSTests: XCTestCase {
             scheme: .dark
         )
 
+        // 3b. Empty search state with AI Search ON & completed empty: exposes "重新联想" retry action
+        model.ai.aiSearchEnabled = true
+        model.searchScope = .all
+        model.searchQuery = "未知地名"
+        model.aiSearchResults = []
+        model.aiSearchSummary = nil
+        model.aiSearchError = nil
+        model.completedAISearchKey = AppModel.aiSearchKey(scope: .all, query: "未知地名")
+        model.completedSearchQuery = "未知地名"
+        model.completedEntitySearchKey = AppModel.entitySearchKey(scope: .all, query: "未知地名")
+        try await attachSnapshot(
+            of: SearchSnapshotHarness(model: model),
+            name: "ios-search-empty-ai-on-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: SearchSnapshotHarness(model: model),
+            name: "ios-search-empty-ai-on-dark",
+            scheme: .dark
+        )
+
         // 4. Settings page includes iOS "智能搜索" section
         try await attachSnapshot(
             of: NavigationStack { SharedAISettingsView(model: model) },
