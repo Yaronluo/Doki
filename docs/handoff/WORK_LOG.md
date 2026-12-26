@@ -2,6 +2,19 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-18）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2026-12-26 · SEARCH-QUICK-EXPLORE-ROUTE-001 · 修复搜索页「热门探索」胶囊错走字面搜索并补齐年份/题材直达筛选条
+
+- 需求与背景：用户截图反馈点击 iPhone 搜索页「热门探索」中的 `# 2026新番` 会进入搜索页并显示「没有找到相关结果」；排查定位 `IOSSearchView` 与 `MacSearchView` 的热门探索胶囊（含 macOS 空态推荐按钮）均直接调用 `triggerSearch(term)`，把 `"2026新番"` / `"奇幻"` 当作普通标题 `keyword` 提交给 Bangumi `/v0/search/subjects`，导致年份新番必然 0 结果、题材胶囊也仅命中标题含字条目而非真正的标签筛选。
+- 核心改动（[`TagBrowseModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/TagBrowseModel.swift)、[`DiscoveryCurationModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/DiscoveryCurationModel.swift)、[`IOSSearchView.swift`](../../App/iOS/Screens/IOSSearchView.swift)、[`MacSearchView.swift`](../../App/macOS/Screens/MacSearchView.swift)）：
+  - 在 `DokiAppCore` 新增共享结构化模型 `SearchQuickExploreItem`（`.year(Int)` / `.tag(String)`）与 `SearchBrowseShortcut`（解析手动输入的 `2026新番` / `2026年10月新番` / `今年新番` / 已知题材词 / `#自定义标签`，同时屏蔽裸年份与正常番名避免误触发），并在 `AppModel` 补齐 `openCatalogWithYear(_:season:sort:)`、`openQuickExplore(_:)` 与 `openSearchBrowseShortcut(_:)`。
+  - iOS 与 macOS 搜索页「热门探索」全面改走 `model.openQuickExplore(item)`：题材项保留 `#` 前缀并在当前搜索 `NavigationStack` 内直达 `IOSTagBrowseView` / `MacTagBrowseView`（`filter.tag`）；年份项改用 `calendar` 图标视觉区分并直达片库年份筛选（`year: currentYear, sort: .heat`）；同步修复 macOS 空态下方 4 个快捷按钮此前点 `2026新番` 陷入空态死循环的问题。
+  - iOS 与 macOS 搜索结果区顶部新增轻量「直达筛选」卡片（`search-browse-shortcut`）：用户手动在搜索框输入 `2026新番`、`2026年10月新番`、`奇幻`、`#公路片` 等词时，在不劫持原有字面搜索的前提下提供一键直达片库年份/季度筛选或标签专题页。
+- 验证：
+  - 主机单测（`acceptance.py test SEARCH-QUICK-EXPLORE-ROUTE-001 --host`，`runs/host-1803e96bffa7.json`）：`DokiAppCore` **282/282** 通过（新增 `quickExploreItemsRouteYearToCatalogAndTagToTagBrowse`、`searchBrowseShortcutResolvesYearsSeasonsAndTagsWithoutFalsePositives`、`openSearchBrowseShortcutRoutesSeasonAndTagProperly`）。
+  - iOS 单元与真实联网终图验收：`DokiiOSTests/IOSDesignSystemTests` **26/26** 通过（`runs/xctest-5ce75156dfd5.json`）；在 iPhone 模拟器直接启动真实联网 Debug `Doki.app`（不带 `--demo-fixtures`）采集并实看 `ios-search-idle-{light,dark}.png`、`ios-search-shortcut-2026-{light,dark}.png` 与 `ios-search-shortcut-fantasy-light.png`（确认 `calendar` 2026新番与 `#` 题材视觉区分及浅/深色直达筛选条排版对比度清晰）。
+  - macOS 单元与离屏快照验收：`DokiMacTests/BrowseModelTests` **14/14**（`runs/xctest-a257c1a46054.json`）与 `BrowseRenderingSnapshotTests/testMacSearchViewRendersIdleResultsLightDarkAndCompact` **1/1**（`runs/xctest-eb117a6003bf.json`，新增 `mac-search-shortcut-empty-dark.png`）全绿，已实看浅/深/窄窗/2026新番空态快照（fixture 数据；因本机另有 `~/Applications/Doki.app` 后台驻留导致隔离 Debug 实例未自动弹出主窗，故 macOS 终图以离屏快照为准，未触碰用户常驻进程）。
+  - 收口门禁：`acceptance.py check SEARCH-QUICK-EXPLORE-ROUTE-001`（`verified`）、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check` 全绿；未执行 Git commit/push，未重装实体机与 `~/Applications/Doki.app`。
+
 ## 2026-12-26 · IOS-AI-SEARCH-RECALL-001 · 升级 iPhone AI 聚合搜索语义召回、空候选深度思考兜底与核验重试
 
 - 需求与背景：用户实测在看板娘聊天（深度思考开启）问「小豆岛」能准确关联《擅长捉弄的高木同学》，但在搜索页开启 AI 聚合搜索输入「小豆岛」却返回未找到相关条目；排查定位主因为 `AISearchExpanderService` 提示词未覆盖圣地巡礼/地名/主题曲/名台词关联且过严要求「宁缺毋滥」、硬编码关闭思考无兜底、`groundAIExpansion` 静默吞掉 Bangumi 异常、搜索页回车未传 `revalidate: true`。

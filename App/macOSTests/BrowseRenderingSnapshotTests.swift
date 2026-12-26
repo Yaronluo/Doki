@@ -355,6 +355,7 @@ final class BrowseRenderingSnapshotTests: XCTestCase {
             (NSSize(width: 1200, height: 780), .light, "花泽香菜", .voiceActors, true, "voice-actors-light"),
             (NSSize(width: 1200, height: 780), .dark, "芙莉莲", .characters, false, "characters-grid-dark"),
             (NSSize(width: 1200, height: 780), .light, "不存在的声优", .voiceActors, true, "entity-empty-light"),
+            (NSSize(width: 1200, height: 780), .dark, "2026新番", .all, true, "shortcut-empty-dark"),
             (NSSize(width: 960, height: 620), .light, "治愈", .all, true, "compact-light")
         ]
 

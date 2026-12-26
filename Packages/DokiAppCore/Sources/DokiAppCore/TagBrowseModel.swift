@@ -377,3 +377,217 @@ public final class TagBrowseModel {
             .map { $0 }
     }
 }
+
+/// Structured quick-explore chip shown on the idle Search screen across iOS and macOS.
+/// Routes year releases to the Catalog year filter and genre tags to `TagBrowseModel`
+/// instead of submitting them as literal title keywords.
+public struct SearchQuickExploreItem: Identifiable, Hashable, Sendable {
+    public enum Action: Hashable, Sendable {
+        case year(Int)
+        case tag(String)
+    }
+
+    public let title: String
+    public let action: Action
+
+    public var id: String {
+        switch action {
+        case .year(let year): "year-\(year)"
+        case .tag(let tag): "tag-\(tag)"
+        }
+    }
+
+    public var isTag: Bool {
+        if case .tag = action { return true }
+        return false
+    }
+
+    public init(title: String, action: Action) {
+        self.title = title
+        self.action = action
+    }
+
+    public static func defaultItems(
+        currentYear: Int = Calendar.current.component(.year, from: .now)
+    ) -> [SearchQuickExploreItem] {
+        [
+            SearchQuickExploreItem(title: "\(currentYear)新番", action: .year(currentYear)),
+            SearchQuickExploreItem(title: "奇幻", action: .tag("奇幻")),
+            SearchQuickExploreItem(title: "恋爱", action: .tag("恋爱")),
+            SearchQuickExploreItem(title: "搞笑", action: .tag("搞笑")),
+            SearchQuickExploreItem(title: "日常", action: .tag("日常")),
+            SearchQuickExploreItem(title: "科幻", action: .tag("科幻")),
+            SearchQuickExploreItem(title: "悬疑", action: .tag("悬疑")),
+            SearchQuickExploreItem(title: "治愈", action: .tag("治愈")),
+            SearchQuickExploreItem(title: "校园", action: .tag("校园")),
+            SearchQuickExploreItem(title: "战斗", action: .tag("战斗"))
+        ]
+    }
+}
+
+/// Lightweight browse shortcut surfaced when a user manually types a year/season
+/// release query (e.g. `2026新番`, `2026年10月新番`) or a genre tag (e.g. `奇幻`, `#百合`)
+/// into the literal Search bar.
+public struct SearchBrowseShortcut: Equatable, Sendable {
+    public enum Action: Equatable, Sendable {
+        case year(Int, season: CatalogLibrarySeason?)
+        case tag(String)
+    }
+
+    public let action: Action
+    public let title: String
+    public let subtitle: String
+    public let systemImage: String
+
+    public init(action: Action, title: String, subtitle: String, systemImage: String) {
+        self.action = action
+        self.title = title
+        self.subtitle = subtitle
+        self.systemImage = systemImage
+    }
+
+    private static let extraKnownTags: [String] = [
+        "百合", "后宫", "推理", "催泪", "历史", "赛博朋克",
+        "轻改", "漫改", "原创", "剧场版", "泡面番",
+        "恋爱喜剧", "青春", "职场", "群像", "穿越",
+        "玄幻", "武侠", "萌系", "废土", "生存"
+    ]
+
+    public static let knownTags: Set<String> = {
+        Set(DiscoveryCuration.genres.map(\.tag) + extraKnownTags)
+    }()
+
+    public static func resolve(
+        for rawQuery: String,
+        currentYear: Int = Calendar.current.component(.year, from: .now)
+    ) -> SearchBrowseShortcut? {
+        let halfwidth = rawQuery.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? rawQuery
+        let trimmed = halfwidth.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let hasHashPrefix = trimmed.hasPrefix("#")
+        let stripped = (hasHashPrefix ? String(trimmed.dropFirst()) : trimmed)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !stripped.isEmpty else { return nil }
+
+        let compact = stripped
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined()
+
+        if let shortcut = resolveYearShortcut(compact: compact, currentYear: currentYear) {
+            return shortcut
+        }
+
+        if knownTags.contains(compact) {
+            return SearchBrowseShortcut(
+                action: .tag(compact),
+                title: "按 #\(compact) 标签浏览全部作品",
+                subtitle: "进入标签专题页，按热度、评分或最新排序探索",
+                systemImage: "number"
+            )
+        }
+
+        if hasHashPrefix, compact.count <= 16 {
+            return SearchBrowseShortcut(
+                action: .tag(compact),
+                title: "按 #\(compact) 标签浏览全部作品",
+                subtitle: "进入标签专题页，按热度、评分或最新排序探索",
+                systemImage: "number"
+            )
+        }
+
+        return nil
+    }
+
+    private static func resolveYearShortcut(compact: String, currentYear: Int) -> SearchBrowseShortcut? {
+        switch compact {
+        case "今年新番", "本年新番", "今年动画", "今年番剧", "今年动漫":
+            return makeYearShortcut(year: currentYear, season: nil)
+        case "去年新番", "去年动画", "去年番剧", "去年动漫":
+            return makeYearShortcut(year: currentYear - 1, season: nil)
+        default:
+            break
+        }
+
+        guard compact.count >= 5 else { return nil }
+        let prefix4 = String(compact.prefix(4))
+        guard prefix4.allSatisfy(\.isASCII), let year = Int(prefix4) else { return nil }
+        let minYear = 1960
+        let maxYear = min(CatalogLibraryQuery.validYears.upperBound, currentYear + 2)
+        guard (minYear...maxYear).contains(year) else { return nil }
+
+        var rest = String(compact.dropFirst(4))
+        if rest.hasPrefix("年") {
+            rest.removeFirst()
+        }
+        guard !rest.isEmpty else { return nil }
+
+        let season: CatalogLibrarySeason?
+        if rest.hasPrefix("01月") {
+            season = .winter
+            rest.removeFirst(3)
+        } else if rest.hasPrefix("1月") || rest.hasPrefix("一月") || rest.hasPrefix("冬季") {
+            season = .winter
+            rest.removeFirst(2)
+        } else if rest.hasPrefix("冬") {
+            season = .winter
+            rest.removeFirst(1)
+        } else if rest.hasPrefix("04月") {
+            season = .spring
+            rest.removeFirst(3)
+        } else if rest.hasPrefix("4月") || rest.hasPrefix("四月") || rest.hasPrefix("春季") {
+            season = .spring
+            rest.removeFirst(2)
+        } else if rest.hasPrefix("春") {
+            season = .spring
+            rest.removeFirst(1)
+        } else if rest.hasPrefix("07月") {
+            season = .summer
+            rest.removeFirst(3)
+        } else if rest.hasPrefix("7月") || rest.hasPrefix("七月") || rest.hasPrefix("夏季") {
+            season = .summer
+            rest.removeFirst(2)
+        } else if rest.hasPrefix("夏") {
+            season = .summer
+            rest.removeFirst(1)
+        } else if rest.hasPrefix("10月") {
+            season = .fall
+            rest.removeFirst(3)
+        } else if rest.hasPrefix("十月") || rest.hasPrefix("秋季") {
+            season = .fall
+            rest.removeFirst(2)
+        } else if rest.hasPrefix("秋") {
+            season = .fall
+            rest.removeFirst(1)
+        } else {
+            season = nil
+        }
+
+        let validAnimeSuffixes: Set<String> = ["新番", "番剧", "动画", "动漫", "番"]
+        if rest.isEmpty {
+            // Require a season token when no anime suffix is present (e.g. "2026年10月" / "2026秋季").
+            guard let season else { return nil }
+            return makeYearShortcut(year: year, season: season)
+        }
+        guard validAnimeSuffixes.contains(rest) else { return nil }
+        return makeYearShortcut(year: year, season: season)
+    }
+
+    private static func makeYearShortcut(year: Int, season: CatalogLibrarySeason?) -> SearchBrowseShortcut {
+        if let season {
+            return SearchBrowseShortcut(
+                action: .year(year, season: season),
+                title: "浏览 \(year) 年\(season.title)新番",
+                subtitle: "在片库按 \(year) 年\(season.monthLabel)筛选全部作品",
+                systemImage: "calendar"
+            )
+        }
+        return SearchBrowseShortcut(
+            action: .year(year, season: nil),
+            title: "浏览 \(year) 年全部新番",
+            subtitle: "在片库按年份与热度筛选，支持继续按季度和题材细分",
+            systemImage: "calendar"
+        )
+    }
+}

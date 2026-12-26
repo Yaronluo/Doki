@@ -1,6 +1,6 @@
 # 当前状态（唯一实时事实摘要）
 
-> 最后更新：2026-12-26（`IOS-AI-SEARCH-RECALL-001` 扩充 AI 聚合搜索语义联想边界至圣地巡礼/地名/主题曲/名台词/梗并新增极速空候选自动深度思考兜底、Bangumi 核验全失败显式报错重试、iOS 回车强制重搜与空态「重新联想」入口；`DokiAI` 35/35、`DokiAppCore` 279/279、真联网 DeepSeek+Bangumi 5/5、iOS `AICompanionIOSTests` 13/13 与浅/深色终图实看全绿）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
+> 最后更新：2026-12-26（`SEARCH-QUICK-EXPLORE-ROUTE-001` 根治 iOS/macOS 搜索页「热门探索」胶囊（`2026新番` / `奇幻` 等）走字面搜索导致 0 结果或仅命中标题含字条目的错位：新增结构化 `SearchQuickExploreItem` 与 `SearchBrowseShortcut`，年份新番直达片库年份筛选、题材标签在当前搜索栈内直达 `TagBrowseView`，并在手动输入年份/季度新番或题材词时于结果顶露出直达筛选条；`DokiAppCore` 282/282、iOS `IOSDesignSystemTests` 26/26、macOS `BrowseModelTests` 14/14 + 离屏快照与 iOS 真实联网浅/深色终图实看全绿）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
 
 ## 1. 三端与共享模块状态
 
@@ -23,6 +23,7 @@
 
 | 日期 | 任务 ID | 状态 | 一句话摘要 | 详情 |
 |---|---|---|---|---|
+| 2026-12-26 | `SEARCH-QUICK-EXPLORE-ROUTE-001` | `verified` | 修复 iOS/macOS 搜索页「热门探索」标签点击走字面关键词搜索导致 `2026新番` 0 结果空态与题材结果错位：引入共享 `SearchQuickExploreItem`、`SearchBrowseShortcut` 与 `AppModel.openCatalogWithYear`/`openQuickExplore`/`openSearchBrowseShortcut`，题材胶囊（`# 奇幻` 等）在搜索导航栈内直达 `TagBrowseView`（`filter.tag`），年份胶囊（`calendar` 图标 `2026新番`）直达片库年份筛选并修复 macOS 空态死循环按钮；手动输入年份/季度新番或已知题材/`#标签` 时结果顶展示直达筛选条；`DokiAppCore` 282/282、iOS `IOSDesignSystemTests` 26/26、macOS `BrowseModelTests` 14/14 + `BrowseRenderingSnapshotTests` 1/1、iOS 真实联网浅/深色终图与 macOS 快照实看全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-26 | `IOS-AI-SEARCH-RECALL-001` | `verified` | 升级 iPhone AI 聚合搜索语义召回：Prompt 覆盖圣地巡礼/地名/主题曲/名台词/梗并默认二次元优先联想、极速空候选自动深度思考兜底、缓存升 `v2`、Bangumi 核验全失败报错可重试、iOS 搜索回车强制重搜且空态提供「重新联想」；`DokiAI` 35/35、`DokiAppCore` 279/279、真联网 DeepSeek+Bangumi 5/5（小豆岛/大洗/秩父/红莲华/兵库北）、iOS 13/13 与终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-26 | `IOS-SEARCH-EMPTY-POLISH-001` | `verified` | 移除 iOS 搜索空态中重复的空闲「片源直搜」行，修正「下方→上方分类范围」文案，并在未开启 AI 时提供引导说明与一键「开启 AI 聚合搜索」主胶囊；`EntitySearchTests` 9/9、iOS `AICompanionIOSTests` 13/13 与浅/深色终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-26 | `IOS-SEARCH-AI-STUDIO-VA-001` | `verified` | 根治搜索声优偶发「找不到」（禁 30s 失败退避、客户端与 Relay 均不缓存空搜索页、三端等待双通道完成再判空、395 组简体→日文汉字与声优非 career 兜底）、补齐全部 20 家精选与任意 Bangumi 厂牌透明 Logo、升级动态「热门厂牌与影人」与「换一批」，并新增 iPhone 端可选 AI 搜索（顶栏切换 + 设置页开关/缓存清理，结果页最顶端单开「AI 搜索结果」实名落地行）；主机 1,037/1,037、iOS 14/14 + 真联网 1/1、macOS 13/13、tvOS 4/4 与终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
@@ -34,7 +35,6 @@
 | 2026-12-26 | `AI-AGENT-SYSTEM-OVERHAUL-001` | `verified` | 系统性治理看板娘工具调用与卡片输出全链路：补齐 `SubjectSearch` 日文新字体↔简体折叠与人物/厂牌别名字段根治 `豊崎愛生` 等人物卡被截断；`get_character_or_person` 与 `get_studio_works` 新增全量追番台账精确交集与 `only_user_watched`，`get_user_library` 支持题材/个人评分/排序，全面消除盲取 `.first` 与空参兜底错卡；重构 `selectRelevantCards` 为全类型正文接地 + 单主模块收敛策展器（`.credit`/`.studio` 不再被 `.detail` 拆散、专题卡去重、历史卡片锚点限窗 2 轮），iOS 落地人物/厂牌一体档案卡；主机 925/925、iOS 11/11、真实 DeepSeek 9 场景端到端 9/9、macOS 构建与终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-26 | `IOS-AI-CHAT-SCROLL-OFFSET-001` | `verified` | 根治 iOS 看板娘聊天页首次进入或切换对话时消息全部上移、画面空白需滑动才显示的缺陷：`LazyVStack` 在 45pt 短气泡与 1500pt+ 巨型富卡片混排时虚估前序短消息高度导致 `contentSize` 膨胀 +1450pt 把全部内容推到视野外，改为确定性 `VStack` + 30 条尾部窗口化（顶部「查看更早消息」按需展开）、会话级 `.id(scrollSessionID)`、脱离动画事务挂载与首次几何回调精准锚底/过冲回正，并消除 `onScrollGeometryChange` 逐像素重绘；`AICompanionIOSTests` 10/10（8 组几何+视口像素非空断言）、`DokiAI` 33/33、`DokiAppCore` 268/268 与真实模拟器+夹具终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-25 | `PRIVACY-SANITIZE-001` | `verified` | 开源发布前全仓 P0/P1 隐私脱敏（清理脚本硬编码 VPS IP/SSH 路径、`SyncServer`/`Server` 文档、代码与测试中的个人 UID/昵称/路径/内网 IP 及全部归档日志中的个人域名/UDID/端口）并加固 `check-docs.py` 全仓文档+源码隐私门禁；`DokiCore` 556/556、`DokiAppCore` 264/264、`DokiMacTests` 13/13、`SyncServer` 13/13、`scripts/tests` 102/102 与零残留复扫全绿 | [WORK_LOG](WORK_LOG.md) |
-| 2026-12-25 | `DOCS-README-OPENSOURCE-001` | `verified` | 面向 GitHub 开源发布全面升级 [README.md](../../README.md) 与 [README.en.md](../../README.en.md) 并补充根目录 [LICENSE](../../LICENSE)（MIT）：采集 23 张 100% 真实联网（Bangumi + TMDB + 弹弹play）脱敏三端高清截图替换全部演示夹具图（三端全覆盖详情/厂牌/放送/片库/AI 看板娘，Mac/TV/iPhone 均支持 GitHub 浅/深色 `<picture>` 切换）；`check-docs.py`、`sync-opt-in-tests.py --check` 与 `acceptance.py check` 全绿 | [WORK_LOG](WORK_LOG.md) |
 
 ## 4. 下一步与明确缺口
 

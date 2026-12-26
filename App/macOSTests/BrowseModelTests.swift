@@ -435,6 +435,25 @@ final class BrowseModelTests: XCTestCase {
             isSeasonPick: true
         )
         XCTAssertEqual(MacSearchLogic.secondaryTitle(for: diffTitle), "Starlight Postman")
+
+        let quickItems = MacSearchLogic.quickExploreItems(currentYear: 2026)
+        XCTAssertEqual(quickItems.first, SearchQuickExploreItem(title: "2026新番", action: .year(2026)))
+        XCTAssertTrue(quickItems.contains(SearchQuickExploreItem(title: "奇幻", action: .tag("奇幻"))))
+    }
+
+    @MainActor
+    func testMacQuickExploreRouting() {
+        let model = AppModel()
+        model.usesFixtures = true
+        model.selectedTab = .search
+        model.openQuickExplore(SearchQuickExploreItem(title: "奇幻", action: .tag("奇幻")))
+        XCTAssertEqual(model.selectedTab, .search)
+        XCTAssertEqual(model.searchPath, [.tagBrowse("奇幻")])
+
+        model.openQuickExplore(SearchQuickExploreItem(title: "2026新番", action: .year(2026)))
+        XCTAssertEqual(model.selectedTab, .catalog)
+        XCTAssertEqual(model.catalogBrowser.query.year, 2026)
+        XCTAssertEqual(model.catalogBrowser.query.sort, .heat)
     }
 
     @MainActor

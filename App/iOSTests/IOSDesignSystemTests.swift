@@ -649,11 +649,28 @@ final class IOSDesignSystemTests: XCTestCase {
             "bgm-203"
         )
 
+        let items = IOSSearchLogic.quickExploreItems(currentYear: 2026)
+        XCTAssertEqual(items.first, SearchQuickExploreItem(title: "2026新番", action: .year(2026)))
+        XCTAssertTrue(items.contains(SearchQuickExploreItem(title: "奇幻", action: .tag("奇幻"))))
+        XCTAssertTrue(items.contains(SearchQuickExploreItem(title: "科幻", action: .tag("科幻"))))
+
         let terms = IOSSearchLogic.quickExploreTerms(currentYear: 2026)
         XCTAssertEqual(terms.first, "2026新番")
         XCTAssertTrue(terms.contains("奇幻"))
         XCTAssertTrue(terms.contains("科幻"))
         XCTAssertTrue(terms.allSatisfy { !$0.isEmpty })
+
+        let model = AppModel()
+        model.usesFixtures = true
+        model.selectedTab = .search
+        model.openQuickExplore(SearchQuickExploreItem(title: "奇幻", action: .tag("奇幻")))
+        XCTAssertEqual(model.selectedTab, .search)
+        XCTAssertEqual(model.searchPath, [.tagBrowse("奇幻")])
+
+        model.openQuickExplore(SearchQuickExploreItem(title: "2026新番", action: .year(2026)))
+        XCTAssertEqual(model.selectedTab, .catalog)
+        XCTAssertEqual(model.catalogBrowser.query.year, 2026)
+        XCTAssertEqual(model.catalogBrowser.query.sort, .heat)
 
         let deduped = IOSSearchLogic.seasonRailSubjects(
             seasonPicks: [pop1, seasonOnly],

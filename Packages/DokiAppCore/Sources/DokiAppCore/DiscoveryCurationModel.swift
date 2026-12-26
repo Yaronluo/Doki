@@ -774,6 +774,35 @@ public extension AppModel {
         selectedTab = .catalog
     }
 
+    func openCatalogWithYear(
+        _ year: Int,
+        season: CatalogLibrarySeason? = nil,
+        sort: CatalogLibrarySort = .heat
+    ) {
+        guard CatalogLibraryQuery.validYears.contains(year) else { return }
+        catalogPath = []
+        catalogBrowser.apply(CatalogLibraryQuery(year: year, season: season, sort: sort))
+        selectedTab = .catalog
+    }
+
+    func openQuickExplore(_ item: SearchQuickExploreItem) {
+        switch item.action {
+        case .year(let year):
+            openCatalogWithYear(year)
+        case .tag(let tag):
+            openTagSearch(tag)
+        }
+    }
+
+    func openSearchBrowseShortcut(_ shortcut: SearchBrowseShortcut) {
+        switch shortcut.action {
+        case .year(let year, let season):
+            openCatalogWithYear(year, season: season)
+        case .tag(let tag):
+            openTagSearch(tag)
+        }
+    }
+
     func pickDiscoveryRandomBox(excluding lastID: String? = nil) -> DiscoveryRandomPick? {
         let poolIDs = discoveryHomepage.flatMap(\.picks).map(\.subjectID)
             + curatedDarkHorseIDs

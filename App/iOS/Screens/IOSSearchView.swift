@@ -69,21 +69,16 @@ enum IOSSearchLogic {
         return popular.first ?? seasonPicks.first
     }
 
+    static func quickExploreItems(
+        currentYear: Int = Calendar.current.component(.year, from: .now)
+    ) -> [SearchQuickExploreItem] {
+        SearchQuickExploreItem.defaultItems(currentYear: currentYear)
+    }
+
     static func quickExploreTerms(
         currentYear: Int = Calendar.current.component(.year, from: .now)
     ) -> [String] {
-        [
-            "\(currentYear)新番",
-            "奇幻",
-            "恋爱",
-            "搞笑",
-            "日常",
-            "科幻",
-            "悬疑",
-            "治愈",
-            "校园",
-            "战斗"
-        ]
+        quickExploreItems(currentYear: currentYear).map(\.title)
     }
 
     static func matchingFollowedSubjects(
@@ -702,15 +697,21 @@ struct IOSSearchView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 8) {
-                    ForEach(IOSSearchLogic.quickExploreTerms(), id: \.self) { term in
+                    ForEach(IOSSearchLogic.quickExploreItems()) { item in
                         Button {
-                            triggerSearch(term)
+                            model.openQuickExplore(item)
                         } label: {
-                            HStack(spacing: 4) {
-                                Text("#")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(.secondary)
-                                Text(term)
+                            HStack(spacing: 5) {
+                                if item.isTag {
+                                    Text("#")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Image(systemName: "calendar")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(IOSPalette.accent)
+                                }
+                                Text(item.title)
                                     .font(.footnote.weight(.medium))
                                     .foregroundStyle(.primary)
                             }
@@ -728,7 +729,7 @@ struct IOSSearchView: View {
                             .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityIdentifier("search-quick-tag-\(term)")
+                        .accessibilityIdentifier("search-quick-tag-\(item.title)")
                     }
                 }
                 .padding(.horizontal, IOSMetrics.horizontalPadding)
@@ -872,6 +873,11 @@ struct IOSSearchView: View {
     private var resultsContent: some View {
         scopeStrip
 
+        if model.searchScope.includesSubjects,
+           let shortcut = SearchBrowseShortcut.resolve(for: trimmedQuery) {
+            searchBrowseShortcutBanner(shortcut)
+        }
+
         if model.ai.aiSearchEnabled {
             aiSearchResultsSection
         }
@@ -884,6 +890,52 @@ struct IOSSearchView: View {
         case .studios, .voiceActors, .staff, .characters:
             entityScopeResultsContent
         }
+    }
+
+    private func searchBrowseShortcutBanner(_ shortcut: SearchBrowseShortcut) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return Button {
+            model.commitSearchTypingSession()
+            model.openSearchBrowseShortcut(shortcut)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: shortcut.systemImage)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(IOSPalette.accent)
+                    .frame(width: 34, height: 34)
+                    .background(
+                        IOSPalette.accent.opacity(scheme == .dark ? 0.20 : 0.12),
+                        in: Circle()
+                    )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(shortcut.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    Text(shortcut.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .iosDetailGlassSurface(
+                in: shape,
+                reduceTransparency: reduceTransparency,
+                scheme: scheme
+            )
+            .contentShape(shape)
+        }
+        .buttonStyle(IOSPressScaleButtonStyle())
+        .accessibilityIdentifier("search-browse-shortcut")
     }
 
     private var aiSearchResultsSection: some View {

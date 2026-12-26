@@ -186,4 +186,69 @@ struct TagBrowseModelTests {
         let tags = TagBrowseModel.extractRelatedTags(from: [s1, s2, s3], excluding: ["奇幻"], limit: 4)
         #expect(tags == ["治愈", "冒险", "魔法"])
     }
+
+    @Test func quickExploreItemsRouteYearToCatalogAndTagToTagBrowse() {
+        let (suite, defaults, model) = makeModel(fixtures: true)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let items = SearchQuickExploreItem.defaultItems(currentYear: 2026)
+        #expect(items.first == SearchQuickExploreItem(title: "2026新番", action: .year(2026)))
+        #expect(items.contains(SearchQuickExploreItem(title: "奇幻", action: .tag("奇幻"))))
+
+        model.selectedTab = .search
+        model.searchPath = []
+        model.openQuickExplore(SearchQuickExploreItem(title: "奇幻", action: .tag("奇幻")))
+        #expect(model.selectedTab == .search)
+        #expect(model.searchPath == [.tagBrowse("奇幻")])
+        #expect(model.searchQuery.isEmpty)
+
+        model.catalogPath = [.subject("demo-subject-01")]
+        model.openQuickExplore(SearchQuickExploreItem(title: "2026新番", action: .year(2026)))
+        #expect(model.selectedTab == .catalog)
+        #expect(model.catalogPath.isEmpty)
+        #expect(model.catalogBrowser.query.year == 2026)
+        #expect(model.catalogBrowser.query.season == nil)
+        #expect(model.catalogBrowser.query.sort == .heat)
+    }
+
+    @Test func searchBrowseShortcutResolvesYearsSeasonsAndTagsWithoutFalsePositives() {
+        #expect(SearchBrowseShortcut.resolve(for: "2026新番", currentYear: 2026)?.action == .year(2026, season: nil))
+        #expect(SearchBrowseShortcut.resolve(for: " 2026 年新番 ", currentYear: 2026)?.action == .year(2026, season: nil))
+        #expect(SearchBrowseShortcut.resolve(for: "＃２０２６新番", currentYear: 2026)?.action == .year(2026, season: nil))
+        #expect(SearchBrowseShortcut.resolve(for: "2026年10月新番", currentYear: 2026)?.action == .year(2026, season: .fall))
+        #expect(SearchBrowseShortcut.resolve(for: "2026年4月", currentYear: 2026)?.action == .year(2026, season: .spring))
+        #expect(SearchBrowseShortcut.resolve(for: "2026冬季动画", currentYear: 2026)?.action == .year(2026, season: .winter))
+        #expect(SearchBrowseShortcut.resolve(for: "2026夏番", currentYear: 2026)?.action == .year(2026, season: .summer))
+        #expect(SearchBrowseShortcut.resolve(for: "今年新番", currentYear: 2026)?.action == .year(2026, season: nil))
+        #expect(SearchBrowseShortcut.resolve(for: "去年番剧", currentYear: 2026)?.action == .year(2025, season: nil))
+
+        #expect(SearchBrowseShortcut.resolve(for: "奇幻", currentYear: 2026)?.action == .tag("奇幻"))
+        #expect(SearchBrowseShortcut.resolve(for: "#恋爱", currentYear: 2026)?.action == .tag("恋爱"))
+        #expect(SearchBrowseShortcut.resolve(for: "#公路片", currentYear: 2026)?.action == .tag("公路片"))
+
+        // Literal anime titles / bare years must not trigger browse shortcuts.
+        #expect(SearchBrowseShortcut.resolve(for: "", currentYear: 2026) == nil)
+        #expect(SearchBrowseShortcut.resolve(for: "2026", currentYear: 2026) == nil)
+        #expect(SearchBrowseShortcut.resolve(for: "2001太空漫游", currentYear: 2026) == nil)
+        #expect(SearchBrowseShortcut.resolve(for: "葬送的芙莉莲", currentYear: 2026) == nil)
+        #expect(SearchBrowseShortcut.resolve(for: "9999新番", currentYear: 2026) == nil)
+    }
+
+    @Test func openSearchBrowseShortcutRoutesSeasonAndTagProperly() {
+        let (suite, defaults, model) = makeModel(fixtures: true)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        model.selectedTab = .search
+        let tagShortcut = SearchBrowseShortcut.resolve(for: "悬疑", currentYear: 2026)!
+        model.openSearchBrowseShortcut(tagShortcut)
+        #expect(model.selectedTab == .search)
+        #expect(model.searchPath == [.tagBrowse("悬疑")])
+
+        let seasonShortcut = SearchBrowseShortcut.resolve(for: "2026年10月新番", currentYear: 2026)!
+        model.openSearchBrowseShortcut(seasonShortcut)
+        #expect(model.selectedTab == .catalog)
+        #expect(model.catalogBrowser.query.year == 2026)
+        #expect(model.catalogBrowser.query.season == .fall)
+        #expect(model.catalogBrowser.query.sort == .heat)
+    }
 }

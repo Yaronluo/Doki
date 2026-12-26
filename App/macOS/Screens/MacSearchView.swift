@@ -63,21 +63,16 @@ enum MacSearchLogic {
         return popular.first ?? seasonPicks.first
     }
 
+    static func quickExploreItems(
+        currentYear: Int = Calendar.current.component(.year, from: .now)
+    ) -> [SearchQuickExploreItem] {
+        SearchQuickExploreItem.defaultItems(currentYear: currentYear)
+    }
+
     static func quickExploreTerms(
         currentYear: Int = Calendar.current.component(.year, from: .now)
     ) -> [String] {
-        [
-            "\(currentYear)新番",
-            "奇幻",
-            "恋爱",
-            "科幻",
-            "悬疑",
-            "搞笑",
-            "日常",
-            "治愈",
-            "校园",
-            "战斗"
-        ]
+        quickExploreItems(currentYear: currentYear).map(\.title)
     }
 
     static func matchingFollowedSubjects(
@@ -669,7 +664,7 @@ struct MacSearchView: View {
     }
 
     private var quickExploreSection: some View {
-        let terms = MacSearchLogic.quickExploreTerms()
+        let items = MacSearchLogic.quickExploreItems()
         return VStack(alignment: .leading, spacing: 10) {
             MacShelfHeader(title: "热门探索") {
                 Button {
@@ -683,15 +678,15 @@ struct MacSearchView: View {
 
             MacHorizontalRail {
                 HStack(spacing: 8) {
-                    ForEach(terms, id: \.self) { term in
+                    ForEach(items) { item in
                         Button {
-                            triggerSearch(term)
+                            model.openQuickExplore(item)
                         } label: {
                             HStack(spacing: 5) {
-                                Image(systemName: "magnifyingglass")
+                                Image(systemName: item.isTag ? "number" : "calendar")
                                     .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                                Text(term)
+                                    .foregroundStyle(item.isTag ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.accentColor))
+                                Text(item.title)
                                     .font(.callout.weight(.medium))
                                     .foregroundStyle(.primary)
                             }
@@ -704,7 +699,7 @@ struct MacSearchView: View {
                             .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityIdentifier("search-explore-\(term)")
+                        .accessibilityIdentifier("search-explore-\(item.title)")
                     }
                 }
                 .padding(.vertical, 2)
@@ -818,6 +813,12 @@ struct MacSearchView: View {
 
     @ViewBuilder
     private func resultsContent(metrics: (columns: Int, width: CGFloat, height: CGFloat)) -> some View {
+        if model.searchScope.includesSubjects,
+           let shortcut = SearchBrowseShortcut.resolve(for: trimmedQuery) {
+            searchBrowseShortcutBanner(shortcut)
+                .padding(.horizontal, MacDiscoverPalette.horizontalInset)
+        }
+
         switch model.searchScope {
         case .all:
             allScopeResultsContent(metrics: metrics)
@@ -826,6 +827,51 @@ struct MacSearchView: View {
         case .studios, .voiceActors, .staff, .characters:
             entityScopeResultsContent(metrics: metrics)
         }
+    }
+
+    private func searchBrowseShortcutBanner(_ shortcut: SearchBrowseShortcut) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return Button {
+            model.commitSearchTypingSession()
+            model.openSearchBrowseShortcut(shortcut)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: shortcut.systemImage)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 34, height: 34)
+                    .background(
+                        Color.accentColor.opacity(scheme == .dark ? 0.20 : 0.12),
+                        in: Circle()
+                    )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(shortcut.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    Text(shortcut.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(cardSurface, in: shape)
+            .overlay {
+                shape.strokeBorder(pillBorderColor(active: false), lineWidth: 0.75)
+            }
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("search-browse-shortcut")
     }
 
     @ViewBuilder
@@ -955,9 +1001,11 @@ struct MacSearchView: View {
 
                     if effectiveError == nil {
                         HStack(spacing: 10) {
-                            ForEach(Array(MacSearchLogic.quickExploreTerms().prefix(4)), id: \.self) { term in
-                                Button(term) {
-                                    triggerSearch(term)
+                            ForEach(Array(MacSearchLogic.quickExploreItems().prefix(4))) { item in
+                                Button {
+                                    model.openQuickExplore(item)
+                                } label: {
+                                    Label(item.title, systemImage: item.isTag ? "number" : "calendar")
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
