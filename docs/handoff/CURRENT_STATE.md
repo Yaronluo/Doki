@@ -1,6 +1,6 @@
 # 当前状态（唯一实时事实摘要）
 
-> 最后更新：2026-12-26（`IOS-AI-SEARCH-PERF-001` 消除 iOS 看板娘轻搜索弹出与输入掉帧：将 `IOSAIChatInlineSearchPanel` 移出 `.safeAreaInset(edge: .top)` 改为顶层 `ZStack` 独立浮层（按 `chatHeaderHeight` 静态锚定，展开/打字/出结果不再触动背后 30 条消息流与 `IOSAIEdgeBlurVeil` 逐帧重排重模糊），将 `query` 与 `@FocusState` 彻底下沉至面板内部隔离主视图重算，去除第三层 `.regularMaterial` 动态模糊改用零重影实面浮卡 + 轻暗幕，去掉 `80ms` 延迟同步聚焦并在搜索态对底栏与主列表隔离键盘安全区挤压；iOS `AICompanionIOSTests` 12/12 + `testAIUnifiedTimelineSearchAndNewTopic` 1/1 与浅/深色终图实看全绿）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
+> 最后更新：2026-12-26（`IOS-AI-SEARCH-SCRIM-FIX-001` 移除搜索浮层下方的分段灰色暗幕恢复 `Color.clear` 点击关闭层，彻底消除顶栏下方的上下硬切分界线并清理搜索摘要 Markdown `**`/`__`/`` ` `` 符号，同时完整保留顶层独立浮层、状态隔离、零重影实面浮卡与键盘防挤压优化；iOS `AICompanionIOSTests` 12/12 + `testAIUnifiedTimelineSearchAndNewTopic` 1/1 与浅/深色终图实看全绿）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
 
 ## 1. 三端与共享模块状态
 
@@ -23,6 +23,7 @@
 
 | 日期 | 任务 ID | 状态 | 一句话摘要 | 详情 |
 |---|---|---|---|---|
+| 2026-12-26 | `IOS-AI-SEARCH-SCRIM-FIX-001` | `verified` | 移除搜索浮层下方的分段灰色暗幕彻底消除顶栏下方上下硬切分界线，并清理搜索结果摘要中的 Markdown 星号/反引号标记，同时保留顶层独立浮层与流畅性能优化；iOS 12/12 + UITest 1/1 与浅/深色终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-26 | `IOS-AI-SEARCH-PERF-001` | `verified` | 消除 iOS 看板娘轻搜索弹出与输入掉帧：搜索面板移出 `.safeAreaInset(edge: .top)` 改为顶层 `ZStack` 独立浮层（背后消息流与顶部模糊带零重排），`query`/`FocusState` 下沉至面板内部隔离主视图重算，去除第三层 `.regularMaterial` 改用零重影高对比实面浮卡 + 柔和轻暗幕，同步聚焦且搜索态屏蔽键盘对底栏/主列表挤压；iOS 12/12 + UITest 1/1 与浅/深色终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-26 | `IOS-AI-UNIFIED-TIMELINE-001` | `verified` | 将 iOS 看板娘升级为 Muse 式全局单一主对话流：移除多会话历史列表，左上角改为顶栏原地液态玻璃轻搜索（命中滚动直达+樱花脉冲高光）、右上角改为原地软切「新话题」分隔线（可撤销、跨 4 小时/跨日/换番自动落线截断模型上下文）、旧多会话零丢失自动合并迁移、支持单条消息长按删除；播放器陪看同源写入主时间线并在陪看抽屉按当前番剧切片展示（同番跨集不断上文）、详情半屏保留主时间线不清空；`DokiAI` 33/33、`DokiAppCore` 272/272、iOS 12/12 + UITest 1/1、macOS 构建与浅/深色终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-26 | `IOS-AI-HISTORY-DRAWER-001` | `verified` | 重设计 iOS 看板娘历史对话为左侧滑出液态玻璃侧边栏 `IOSAIConversationsDrawer`：解决点左上角 `=` 却从底部弹出半屏卡片的空间割裂与 `.insetGrouped` 排版杂乱（重复大头像、脏粉选中底、底部补丁文案）；新增实时搜索过滤、时间分组（今天/昨天/最近 7 天/更早）、多角色按需 14pt 微徽章、柔和圆角选中胶囊+3pt 樱花左竖条、原生左滑红底删除+长按重命名/删除（补齐持久化 `AICompanionModel.renameConversation`）与底部看板娘/模型/设置锚点；`DokiAppCore` 271/271、iOS 单元/快照 12/12 + 左滑删除 UITest 1/1、macOS 构建与浅/深色终图实看全绿 | [WORK_LOG](WORK_LOG.md) |

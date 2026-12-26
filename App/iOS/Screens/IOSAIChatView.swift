@@ -244,8 +244,7 @@ struct IOSAIChatView: View {
             // 30-row message stream or re-blurs `IOSAIEdgeBlurVeil` on every frame.
             if showSearchOverlay {
                 ZStack(alignment: .top) {
-                    Color.black
-                        .opacity(scheme == .dark ? 0.28 : 0.08)
+                    Color.clear
                         .contentShape(Rectangle())
                         .onTapGesture {
                             closeSearchOverlay()
@@ -264,7 +263,7 @@ struct IOSAIChatView: View {
                         onDismiss: closeSearchOverlay
                     )
                     .padding(.horizontal, IOSMetrics.horizontalPadding)
-                    .padding(.top, chatHeaderHeight + 4)
+                    .padding(.top, chatHeaderHeight + 6)
                     .transition(
                         reduceMotion
                             ? .opacity
@@ -2898,6 +2897,9 @@ struct IOSAIChatInlineSearchPanel: View {
         let speaker = isUser ? "我" : ai.persona(for: hit.personaID).name
         let timeText = IOSAIChatTimestamp.compact(for: hit.createdAt)
         let preview = hit.visibleText
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .replacingOccurrences(of: "`", with: "")
             .replacingOccurrences(of: "\n", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
 

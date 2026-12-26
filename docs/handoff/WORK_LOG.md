@@ -2,6 +2,12 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-17）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2026-12-26 · IOS-AI-SEARCH-SCRIM-FIX-001 · 移除搜索浮层下方硬切分界线并清理摘要 Markdown 符号
+
+- 需求与背景：用户截图指出展开轻搜索后顶栏正下方出现一条横穿屏幕的亮/灰分界线（源自 `IOS-AI-SEARCH-PERF-001` 添加的带 `.padding(.top, chatHeaderHeight)` 的灰色暗幕）。
+- 核心改动（[`IOSAIChatView.swift`](../../App/iOS/Screens/IOSAIChatView.swift)）：将搜索背景点击收起层恢复为 `Color.clear` 彻底消除上下硬切分界线，完整保留顶层独立浮层、状态隔离、零重影高对比实面浮卡与键盘防挤压优化；同步清理搜索结果摘要中的 `**`/`__`/`` ` `` 符号。
+- 验证：iOS `AICompanionIOSTests` **12/12**、`testAIUnifiedTimelineSearchAndNewTopic` **1/1**（`runs/xctest-a97571245076.json`）与浅/深色终图实看全绿，`acceptance.py check`（`verified`）、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check` 全绿。
+
 ## 2026-12-26 · IOS-AI-SEARCH-PERF-001 · 消除 iOS 看板娘轻搜索展开与输入掉帧
 
 - 需求与背景：用户实测新版单一主线轻搜索反馈「搜索框弹出来的时候有点掉帧」。
