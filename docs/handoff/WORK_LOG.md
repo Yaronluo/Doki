@@ -2,6 +2,19 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-18）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2026-12-26 · IOS-PLAYER-AI-DRAWER-REDESIGN-001 · 重设计 iPhone 播放器看板娘陪看抽屉（原生 Liquid Glass、单层顶栏、悬浮胶囊输入与一体横滑实体卡）
+
+- 需求与背景：用户截图反馈横屏 iPhone 播放器内的看板娘陪看弹窗不好看，存在双层顶栏+红配绿快捷胶囊条占高过重、两条硬分割线腰斩滚动文字、材质发闷且不支持右滑关闭、以及附带实体卡片被拍扁为 4 根等宽无图纯文字灰条（占满半屏且不可交互）等问题。
+- 核心改动（[`IOSPlayerAICompanionDrawer.swift`](../../App/iOS/Player/IOSPlayerAICompanionDrawer.swift)、[`IOSAIMarkdownView.swift`](../../App/iOS/Screens/IOSAIMarkdownView.swift)、[`AICompanionIOSTests.swift`](../../App/iOSTests/AICompanionIOSTests.swift)、[`AICompanionWalkthroughUITests.swift`](../../App/iOSUITests/AICompanionWalkthroughUITests.swift)）：
+  - **容器与材质统一**：横屏右浮窗改用与选集抽屉同款的 iOS 26 原生 `iosPlayerGlassSurface`（`24pt` 连续圆角、柔和阴影、降低透明度回退与向右拖拽关闭手势）；移除两道硬 `Divider`，消息滚动区加入 8pt 上下边缘渐隐羽化，且空态首次进入不再误滚底。
+  - **单层顶栏 + 原生更多菜单**：顶栏接入 `32pt` 真实看板娘头像 `IOSAIAvatar`（流式激活 `IOSAIAvatarAuraRing`）、角色名+轻克制 `• 微吐槽` 微标与 `剧集 · 番名` 副标；右侧以原生 `Menu`（`ios-player-ai-more-menu`）收纳「陪看微吐槽」Toggle、「无剧透前情回顾」与「开启新陪看话题」，消除红配绿常驻工具栏并释放约 46pt 纵向正文视口；空态下展示「截帧问 AI / 前情回顾」双引导卡与快捷提问行。
+  - **消息流与可折叠过程头**：紧凑 Markdown 正文升级至 `.subheadline` + `4pt` 行距提升横屏扫读清晰度；AI 回复改为柔和暗色半透卡片（带富卡片或较长回复与下方档案卡右侧齐平），接入可折叠 `IOSPlayerCompactProcessHeader` 合并思考内容与工具查询步骤；用户截帧支持点击弹出 `IOSAIImageLightboxView` 查看大图，双方消息补齐长按复制/追问上下文菜单。
+  - **一体化紧凑实体卡带（`IOSPlayerCompactRichCards`）**：按影人/厂牌+代表作品融合为单张紧凑档案卡（顶部 32pt 圆形头像/厂牌标 + 底部横向轻滑 `168×63` 迷你海报带，自动置前其它代表作并为当前播放番剧标「正在看」），高度压缩近半；点击卡片弹出原生轻菜单，支持「无剧透安利 / 深入聊聊」「在看·想看·看过追番状态切换」与「复制名称」，全程不中断播放。
+  - **悬浮胶囊输入栏**：去掉贴底矩形灰块，改用悬浮圆角胶囊输入栏，左侧内置 `viewfinder` 截帧快门按钮（保留 `ios-player-ai-capture-button`），截帧预览条悬浮于胶囊上方且支持点击放大。
+- 验证：
+  - iOS 单元与快照回归（`scripts/ios-lane.sh --task IOS-PLAYER-AI-DRAWER-REDESIGN-001 verify --skip-opt-in -- -only-testing:DokiiOSTests/AICompanionIOSTests`，`runs/xctest-b2f240e011e7.json`）：`DokiiOSTests/AICompanionIOSTests` **14/14** 全绿（新增 `testPlayerAICompanionDrawerRedesignSnapshots` 覆盖横屏空态、横屏多轮对话+折叠思考头+一体影人/横滑海报档案卡、横屏截帧预览+报错重试+降低透明度及竖屏 Sheet，共 4 组 fixture 渲染快照均已实看确认）。
+  - 收口门禁：`acceptance.py check IOS-PLAYER-AI-DRAWER-REDESIGN-001`（`verified`）、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check` 全绿；已裁剪本任务多余 `.xcresult` 仅保留最新 2 份；未执行 Git commit/push，未重装实体 iPhone。
+
 ## 2026-12-26 · SEARCH-QUICK-EXPLORE-ROUTE-001 · 修复搜索页「热门探索」胶囊错走字面搜索并补齐年份/题材直达筛选条
 
 - 需求与背景：用户截图反馈点击 iPhone 搜索页「热门探索」中的 `# 2026新番` 会进入搜索页并显示「没有找到相关结果」；排查定位 `IOSSearchView` 与 `MacSearchView` 的热门探索胶囊（含 macOS 空态推荐按钮）均直接调用 `triggerSearch(term)`，把 `"2026新番"` / `"奇幻"` 当作普通标题 `keyword` 提交给 Bangumi `/v0/search/subjects`，导致年份新番必然 0 结果、题材胶囊也仅命中标题含字条目而非真正的标签筛选。
@@ -919,80 +932,3 @@
   - 三端编译与定向测试（含增量重编三端 `libDokiECH.a`）：Mac `DokiMacTests/ShellModelTests` 通过、iOS `DokiiOSTests/ShellModelTests` 通过（`runs/xctest-1863c984af06.json`）、tvOS `DokiTVTests/DirectTVIntegrationTests/testDirectModeIgnoresLegacyHubAndDoesNotUseFixtureForRealEpisode` 通过（`runs/xctest-47ef34b1f34e.json`）。
   - 实网严格 ECH 端到端集成测试：tvOS 模拟器 `DokiTVTests/DirectTVIntegrationTests/testLiveHomepageNetworkDiagnosis` **1/1** 通过（`runs/xctest-19632c97764e.json`，日历 7 天、热门 16 部、全部发现页货架均 200，并发响应 ~185–285 ms，`echAccepted=12`）。
   - 收口门禁：`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`local-cleanup.sh --check` 全部通过；`acceptance.py check BANGUMI-ECH-FIX-001` 全部必需项与三端/四包/实网测试均已通过，仅因一次将 `go test` 误传入 `--kind unittest` 解析器遗留 `runs/host-c0b08d929dfe.log` 报错（后续同命令以 `--kind command` 通过，见 `runs/host-274f4bf2cf68.json`）；未提交 Git，未重装实体设备。
-
-## 2026-12-18 · TV-PLAYER-SOURCE-INFO-001 · TV 播放器内换源复用外部 PlayerSourceMenu 与 Info 面板三 Tab 贴底磨砂卡片
-
-- 需求与背景：用户实看 tvOS 播放器截图指出：1）播放器内换源是扁平单列表，不如外部准备页 `DirectSourceSelectionView` 的原生多级叠卡菜单；2）Info 面板三 Tab 整体偏上、底部大片留白，本集卡片完全透明无边，选集卡片顶到 Tab 按钮后面；确认将章节也改为统一自定义卡片（方案 A）。
-- 核心改动（[ADR-285](../architecture/DECISIONS.md)）：
-  1. **播放器内换源复用 `PlayerSourceMenu` + `PlayerMenuPresenter`**（[`PlayerScreen.swift`](../../App/tvOS/Screens/Player/PlayerScreen.swift) / [`PlayerSourceMenu.swift`](../../App/tvOS/Screens/Player/PlayerSourceMenu.swift) / [`PlayerMenuPresenter.swift`](../../App/tvOS/Screens/Player/PlayerMenuPresenter.swift)）：移除 `makeTransportSourceMenu` 与 `previewSourceLines`；传输栏 `换源 · 当前线路` 改为触发 `PlayerMenuPresenter` 弹出与外部一致的 `UIButton.menu` 多级菜单（`重新查找`、`本集检测` 进度、可用/检测中/待确认/未检测/不可用分组站点子菜单、`选择作品`/`搜索更多作品`/`搜索词`/`本集线路`/频道分集/`沿用当前进度`）。`PlayerSourceMenu` 新增 `onSelectLine` 回调，选中线路走 `startTVSourceSwitch` 无缝切源并支持 `沿用当前进度`；`自定义搜索词…` 复用 `PlayerSourceKeywordSheet`；菜单打开期间阻止传输栏 Menu 拦截，关闭时按需 `cancelResolveIfNeeded` 或重置。
-  2. **Info 面板三 Tab 统一贴底磨砂卡片**（新增 [`TVPlayerInfoPanels.swift`](../../App/tvOS/Screens/Player/TVPlayerInfoPanels.swift)，改 [`PlayerInfoSheets.swift`](../../App/tvOS/Screens/Player/PlayerInfoSheets.swift) / [`TVPlayerEpisodesPanel.swift`](../../App/tvOS/Screens/Player/TVPlayerEpisodesPanel.swift)）：移除两个宿主 `viewDidLayoutSubviews` 手工写 `view.frame`（该写法既把卡片抬离底部又触发 AVKit/SwiftUI 递归布局挂起），改由 AVKit 308pt 内容容器自然承载，三张 1600pt 固定高度卡片（章节 200 / 本集 298 / 选集 298）在槽内 `.bottom` 对齐并留 10pt 底距；章节改为自定义首 Tab（数据取 `skipCoordinator.plan.seekBarSegments`，清空 `navigationMarkerGroups` 去重）；三卡共享 32pt 圆角 `.ultraThinMaterial` + 深色暗底渐变 + 细高光描边 + 阴影，减少透明度切实底。
-  3. **测试**：新增 `PlayerMenuLayoutTests.testPlayerSourceMenuExternalSelectLineCallbackRespectsContinuePosition`、`TVPlayerAudioAndPanelsTests.testInfoPanelCardsRenderVisibleBackdropInLightAndDark`（导出三 Tab 浅/深色离屏渲染图）、`TVPlayerCinemaPanelsUITests.testInPlayerSourceMenuUsesNestedHierarchyAndKeepsPlayerAlive`。
-- 验证结果：
-  - tvOS 模拟器（Apple TV 4K 3rd gen 1080p，tvOS 27.3）`DokiTVTests/PlayerMenuLayoutTests + TVPlayerAudioAndPanelsTests + PlayerPerformanceTests` **37/37**（`runs/xctest-47f4bd3bafac.json`）；`DokiTVUITests/TVPlayerCinemaPanelsUITests` **7/7**（`runs/xctest-1785093a6654.json`）；实网 `DokiTVUITests/DirectStandaloneUITests/testLiveDirectVideoActuallyAdvancesWithoutHub` **1/1**（`runs/host-b371ec14257f.json`，kind=live-app，真实流播放+录屏 `evidence-live-playback.mp4` 8s/15s 抽帧核对）。
-  - 导出并实看终图与像素采样：换源菜单为原生多级卡片；章节/本集/选集三张磨砂卡片均贴底在安全区上方、无顶压 Tab、亮画面仍保持清晰暗玻底板，浅/深色与减少透明度渲染均不透明。
-  - 收口门禁：`acceptance.py review TV-PLAYER-SOURCE-INFO-001 visual passed`、`acceptance.py check TV-PLAYER-SOURCE-INFO-001` → **verified**；`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`local-cleanup.sh --check` 通过；未提交 Git，未重装实体 Apple TV。
-
-## 2026-12-18 · TV-PLAYER-NATIVE-MENUS-001 · Apple TV 播放器去抽屉化：原生菜单 + Info 面板 Tab + 纯文字角标
-
-- 需求与背景：用户反馈 tvOS 播放器右侧功能设置弹出卡片样式难看、设计不佳，要求参考映匣（`jo32/tvbox-silicon`）TV 播放器控制层重构。旧版（ADR-230）将弹幕/换源/设置塞入右侧磨砂抽屉、选集塞入底部卡片；同时确认 AVKit `transportBarCustomMenuItems` 中 `UIDeferredMenuElement` 会导致整个菜单项被忽略。
-- 核心改动：
-  1. **删除旧抽屉/底轨**：移除 `TVPlayerDrawerChrome.swift`、`TVPlayerSettingsDrawer.swift`、`TVPlayerDanmakuDrawer.swift`、`TVPlayerSourceDrawer.swift`、`TVPlayerEpisodesRailOverlay.swift`（共约 3,500 行）。
-  2. **7 项带值原生传输栏菜单**（[`PlayerScreen.swift`](../../App/tvOS/Screens/Player/PlayerScreen.swift)、[`TVPlayerSettingsMenus.swift`](../../App/tvOS/Screens/Player/TVPlayerSettingsMenus.swift)、[`PlayerEnhanceMenu.swift`](../../App/tvOS/Screens/Player/PlayerEnhanceMenu.swift)、[`PlayerDanmakuMenu.swift`](../../App/tvOS/Screens/Player/PlayerDanmakuMenu.swift)）：`选集` / `下一集` / `换源 · 当前线路` / `弹幕 · 开|关` / `画面 · 适应|填充` / `播放速度 · 1×` / `更多`（无独立上一集钮）；菜单 ≤ 2 层、无 `UIDeferredMenuElement`；`换源` 直接列出背景检测出的本集可用线路，一键 `resolveInlineSource` 保留旧流切换，未检测/失败线路触发重新检测，并保留「手动选源…」进入 `DirectSourceSelectionView`；`更多` 收纳音频与同步（模式/增益/±50ms/管线刷新）、片头片尾、逐帧与 A-B、睡眠定时、显示播放信息与系统 `NavigationStack + List` 诊断页。
-  3. **Info 面板原生 Tab**（[`PlayerInfoSheets.swift`](../../App/tvOS/Screens/Player/PlayerInfoSheets.swift)、[`TVPlayerEpisodesPanel.swift`](../../App/tvOS/Screens/Player/TVPlayerEpisodesPanel.swift)）：系统「章节」+「本集」（去除嵌套磨砂卡片）+「选集」（32pt 薄材质横滑轨、288×162 剧照、>24 话范围胶囊、聚焦白板反色 1.07×）；仅在宿主身份变化时重设 `customInfoViewControllers`，交付固定 frame 宿主避免过渡布局抖动。
-  4. **纯文字角标与跳过菜单实时标题**：`TVPlayerPlaybackInfoHUD` 仅在传输栏可见且开启时显示左上角 21pt 等宽半粗 + 三层黑阴影文字（无卡片）；`skipOutroMenuBucket` / `skipPlanSignature` 低频更新片尾/彩蛋/下一话菜单标题，不把 4 Hz 时钟纳入菜单签名。
-  5. **测试**：重写 `TVPlayerAudioAndPanelsTests` / `PlayerPerformanceTests` / `TVPlayerCinemaPanelsUITests`（6 条 UI 覆盖暗色菜单与 HUD/诊断/本集-选集 Tab、浅色+减少透明度/动态、菜单 Menu 立即关闭、章节-本集-选集无闪烁切换、片尾下一话与彩蛋跳转），并适配 `DirectStandaloneUITests`、`NativePlayerControlsUITests` 与 `PlayerMenuLayoutTests` 的前缀菜单查询。
-- 验证结果：
-  - tvOS 模拟器（Apple TV 4K 3rd gen 1080p，tvOS 27.3）`DokiTVTests/PlayerMenuLayoutTests + TVPlayerAudioAndPanelsTests + PlayerPerformanceTests` **35/35**（`runs/xctest-80740e2a6a5d.json`，`verify-20261218T191146-65243.xcresult`）；`DokiTVUITests/TVPlayerCinemaPanelsUITests` **6/6**（`runs/xctest-98acf5177cd3.json`，`verify-20261218T190634-63911.xcresult`）。
-  - 导出 24 张截图至 `.local/artifacts/TV-PLAYER-NATIVE-MENUS-001/screens/` 并逐张 OCR/坐标核对（暗/浅+减少透明度、7 项工具栏、选集/换源/弹幕/画面比例/倍速/更多菜单、HUD 左上角六行、诊断 List、本集/章节/选集 Tab、片尾下一话/彩蛋前后）；`simctl io recordVideo` 录制 `evidence/tv-player-playback-review.mp4` 并抽帧核对 8s 起播标题、20s 片头片尾菜单「跳至彩蛋 (23:50)」（22:17）、25s 提示「已跳至片尾彩蛋」且时钟推进至 23:52。
-  - 收口门禁：`acceptance.py review TV-PLAYER-NATIVE-MENUS-001 visual passed`、`playback passed`（录屏时间点见 review 记录）；`acceptance.py check TV-PLAYER-NATIVE-MENUS-001` → **verified**；`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`local-cleanup.sh --check` 通过；未提交 Git，未重装实体 Apple TV。
-
-## 2026-12-18 · MAC-LANE-ARM64-001 · mac-lane.sh 固定 ARCHS=arm64
-
-- 需求与背景：Personal 构建 `scripts/mac-lane.sh install-personal` 不带参数时，本地 Swift 包目标未继承项目级 `ARCHS=arm64`，`DokiVideoEnhance` 被同时编译 x86_64，在 `MetalVideoEnhancer.swift` 的 `Float16` 处报 “unavailable in macOS” 并构建失败；此前需手动追加 `ARCHS=arm64 ONLY_ACTIVE_ARCH=YES` 才能安装。
-- 改动（[`scripts/mac-lane.sh`](../../scripts/mac-lane.sh)）：`build_app_only`（`build-app` / `install-personal`）、`build_for_testing`（`build` / `verify`）与 `test_without_building`（`test`）统一显式传入 `ARCHS=arm64`，并注释说明本地 Swift 包架构继承行为与项目仅支持 Apple Silicon 的边界。
-- 验证结果：
-  - `bash -n scripts/mac-lane.sh` 通过；`scripts/mac-lane.sh --task MAC-LANE-ARM64-001 install-personal` **不带任何覆盖参数** 成功（`rc=0`，日志无 x86_64 编译目标，`installed Personal build -> ~/Applications/Doki.app (96M)`）；安装产物为非 fat `arm64`，`codesign --verify --deep --strict` 通过。
-  - `python3 scripts/acceptance.py test MAC-LANE-ARM64-001 --host`：`DokiAppCore` 216/216、`DokiCore` 546/546、`DokiPlayback` 59/59、`DokiUI` 5/5、脚本单测 89/89（`runs/host-c766aedb260b.json` 等）。
-  - 收口门禁：`acceptance.py check MAC-LANE-ARM64-001` → **verified**、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`scripts/local-cleanup.sh --check` 通过；未提交 Git。
-
-## 2026-12-18 · TV-MAC-CATALOG-FILTER-MENUS-001 · TV 与 Mac 片库筛选改为系统原生菜单
-
-- 需求与背景：iPhone 片库改为原生菜单后，用户要求 TV 与 Mac 也改为原生 menu 列表。改造前 Mac [`MacCatalogView`](../../App/macOS/Screens/MacCatalogView.swift) 的题材/时间/口碑使用自绘 `.popover` 药丸网格，tvOS [`CatalogFilterSheet`](../../App/tvOS/Screens/Catalog/CatalogFilterSheet.swift) 为草稿式 `.sheet` + `Form` + `NavigationLink` 子页（带应用/重置按钮）。
-- 核心改动：
-  1. **年代分组下沉共享层（[`CatalogLibrary.swift`](../../Packages/DokiCore/Sources/DokiCore/CatalogLibrary.swift)）**：新增 `CatalogLibraryYearGroup` 与 `CatalogLibraryYears.groups(_:)`；iOS 改用它（移除本地分组实现），Mac/tvOS 复用；`CatalogLibraryTests` 补充分组断言。
-  2. **Mac 原生菜单（[`MacCatalogView.swift`](../../App/macOS/Screens/MacCatalogView.swift)）**：移除 `MacCatalogPopoverKind`、`activePopover`、popover 绑定与全部 popover/药丸代码；排序/形式/题材/时间/口碑全部改为系统 `Menu`，可选项使用原生 `Toggle` 获得系统勾选，时间为「番季 + 年份（按年代分组的二级 Menu）」分区，口碑含最低评分/最少评分人数/隐藏已追番；关闭态 chip 样式与重置按钮不变。
-  3. **tvOS 原生菜单（[`CatalogFilterSheet.swift`](../../App/tvOS/Screens/Catalog/CatalogFilterSheet.swift) 重写为菜单构建器与锚点宿主，[`CatalogView.swift`](../../App/tvOS/Screens/Catalog/CatalogView.swift) 接入）**：移除草稿 Sheet、`CatalogFacet`、`CatalogQuickSortSheet` 等；筛选工具通过隐藏 `UIButton.menu`（`CatalogMenuAnchor`，不参与命中与焦点）弹出系统 `UIMenu`：根菜单含「形式 / 题材 / 番季 / 年份 / 最低评分 / 最少评分人数」子菜单（选中值显示在行标题，子菜单项带系统勾选，年份先选年代再选具体年份）、「隐藏已追番」与条件激活时的「重置全部筛选」；排序工具弹出原生排序菜单（最新在条件冲突时不可选）；选择即应用并回到原工具焦点，条件 chip 仍可单独移除；移除草稿取消/应用/重置语义。
-  4. **测试（[`CatalogLibraryUITests.swift`](../../App/tvOSUITests/CatalogLibraryUITests.swift)）**：新增 native menu 焦点/选择/返回辅助 `focusMenuLabel`/`chooseMenuLabel`/`applyFilter`；改写并覆盖立即应用与回退不改条件、子菜单返回与重置、chip 移除、清空全部、排序菜单不触发侧栏、最新冲突提示、评分/人数/隐藏追番、浅色+降低透明度、空态与窗口底部入口等 12 条用例；新增/调整截图 `catalog-native-{filter,form,tag,season,year,year-decade,rating,votes}-menu`。
-- 验证结果：
-  - 主机：`python3 scripts/acceptance.py test TV-MAC-CATALOG-FILTER-MENUS-001 --host`：`DokiAppCore` **216/216**、`DokiCore` **546/546**、`DokiPlayback` **59/59**、`DokiUI` **5/5**（`runs/host-b127528aa943.json` / `host-66cd6506cfd2.json` / `host-75432cb4f0a0.json` / `host-aa173999aa80.json`）。
-  - tvOS 模拟器：`DokiTVTests/CatalogLibraryModelTests` + `CatalogLibraryUITests` 合并回归 **25/25**（13 单测 + 12 UI，`runs/xctest-f2d063161b86.json`）；实看 `screens/tv-final/catalog-native-filter-menu.png`、`catalog-native-form-submenu.png`、`catalog-native-year-submenu.png`、`catalog-native-year-decade-menu.png`、`screens/tv-smoke/catalog-native-form-submenu.png` 与浅色 `screens/tv-light/catalog-light-filter-menu.png`：原生深/浅色菜单、✓、子菜单层级、年代分组与滚动正常，返回焦点回到「筛选」。
-  - macOS：`DokiMacTests/BrowseModelTests` **12/12**（`runs/xctest-04814e8d5367.json`）、`BrowseRenderingSnapshotTests/testMacCatalogViewRendersLightDarkCompactAndList` **1/1**（`runs/xctest-7fd013235648.json`）；通过 `cua-driver` 后台启动隔离 Debug 实例截图实看 `screens/mac-genre-menu.png`（含 ✓ 全部）、`screens/mac-time-menu.png`（番季/年份分区 + 选择年份二级菜单）、`screens/mac-quality-menu-light.png`（浅色双分区 + 勾选 + 隐藏已追番）、`screens/mac-catalog-new.png`（关闭态 chip 栏）；验证后已结束隔离实例与临时 daemon，未触碰用户正在运行的 `/Applications/Doki.app`。
-  - iOS：`DokiiOSTests/BrowseModelTests` + `IOSDesignSystemTests` **44/44**（`runs/xctest-44f1b122ca30.json`）。
-  - 收口门禁：`acceptance.py review TV-MAC-CATALOG-FILTER-MENUS-001 visual passed`、`acceptance.py check TV-MAC-CATALOG-FILTER-MENUS-001` → **verified**、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`scripts/local-cleanup.sh --check` 通过；未提交 Git，未重装实体设备。
-
-## 2026-12-18 · IOS-CATALOG-FILTER-MENUS-001 · iPhone 片库筛选改为系统原生菜单
-
-- 需求与背景：用户偏好「形式」的系统原生菜单列表，要求把 iPhone 片库的题材、时间、口碑三个自绘药丸玻璃面板改成同款。
-- 核心改动：
-  1. **原生菜单（[`IOSCatalogView.swift`](../../App/iOS/Screens/IOSCatalogView.swift)）**：排序/形式/题材/时间/口碑统一为系统 `Menu`；题材列出「全部」+16 个题材并选中项 ✓；时间菜单分区「番季」（全部季度 + 四季）与「年份」（全部年份 + 按年代分组的年份子菜单，1950–2028），新增 `IOSCatalogLogic.yearGroups(from:)` 分组纯函数；口碑菜单分区「最低评分」「最少评分人数」并保留「隐藏已追番」Toggle；移除自绘面板状态（`activePanel`/`IOSCatalogFilterPanelKind`/`chipBarMaxY`/`chipMetrics`、背景遮罩、`filterPanelCard`/`panelHeader`/`panelChoice`、`CatalogPanelGlassSurfaceModifier` 等）。底层查询与 `apply` 归一化逻辑不变，Mac popover 与 tvOS Sheet 不动。
-  2. **测试**：[`IOSDesignSystemTests.swift`](../../App/iOSTests/IOSDesignSystemTests.swift) `testCatalogChipTitlesTimeCouplingAndListHelpers` 补充年代分组断言；[`BrowseSmokeUITests.swift`](../../App/iOSUITests/BrowseSmokeUITests.swift) 更新 `testCatalogRedesignFilterPopoverGridAndList` 走原生菜单（口碑 8.0+、题材科幻、时间年份子菜单 2024、无 `catalog-filter-panel`）并新增浅色 `testCatalogFilterMenusRenderInLightMode` 覆盖三个菜单 + 年份子菜单截图。
-- 验证结果：
-  - 主机：`python3 scripts/acceptance.py test IOS-CATALOG-FILTER-MENUS-001 --host`：`DokiAppCore` **216/216**、`DokiCore` **546/546**、`DokiPlayback` **59/59**、`DokiUI` **5/5**（`runs/host-7ddd06e35c60.json` / `host-50a3e6a6c9c1.json` / `host-3ad7fba01b8e.json` / `host-bb503432e347.json`）。
-  - iOS：`BrowseModelTests` + `IOSDesignSystemTests` **44/44**（`runs/xctest-45029ca4a867.json`）；`BrowseSmokeUITests` 深/浅色目录筛选用例 **2/2**（`runs/xctest-bafdca29c978.json`）；导出并实看 `screens/ios/ios-catalog-{dark,light}-{quality,genre,time,genre-menu,time-menu,year-submenu}.png`：原生菜单、选中 ✓、番季/年份分区、年代子菜单（2020 年代 / 2028…）、隐藏已追番开关均在浅/深色下正常，长题材列表由系统滚动。
-  - 同工作树既有范围回归：macOS `BrowseModelTests` + 片库快照 **13/13**（`runs/xctest-07044660d4df.json`）；tvOS `CatalogLibraryModelTests` + `CatalogLibraryUITests/testRatingVotesFollowedPickersOpenRealListsAndApplyChips` **14/14**（`runs/xctest-1223c4cc7248.json`）。
-  - 收口门禁：`acceptance.py review IOS-CATALOG-FILTER-MENUS-001 visual passed`、`acceptance.py check IOS-CATALOG-FILTER-MENUS-001` → **verified**、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`scripts/local-cleanup.sh --check` 通过；未提交 Git，未重装实体设备。
-
-## 2026-12-18 · CATALOG-FILTERS-FIX-001 · 片库筛选对齐 Bangumi 公开接口能力
-
-- 需求与背景：用户反馈片库部分筛选不生效（截图显示 iOS 更多菜单的「隐藏已追番 / 分级内容三档 / 重置全部筛选」）。对 Bangumi 公开接口实测与代码排查确认：① `POST /v0/search/subjects` 的布尔 `filter.nsfw` 对无 Authorization 请求被忽略且不返回 R18，`仅限 R18` 会被客户端过滤成空列表、`包含全部内容` 与默认相同；② 最少评分人数未下发上游 `rating_count`（实测 `>=1000` 29,222→3,084 条），只对当前页客户端剔除，热度榜前页普遍过千而看似无效；③ 隐藏已追番只在拉取时过滤一次，`syncAccountFollowStates()` 不重筛，快照回放与脱离 UI 的 warm 快照绕过条件，连续 3 页剔空后 `hasMore` 为真却显示终态空墙；④ iOS/Mac 先调 `selectForm/selectTag/selectMinimumRating` 静默把「最新」改回热度，`apply()` 的提示永不触发。
-- 核心改动（[ADR-283](../architecture/DECISIONS.md)）：
-  1. **查询层（[`CatalogLibrary.swift`](../../Packages/DokiCore/Sources/DokiCore/CatalogLibrary.swift)）**：`Filter` 新增 `rating_count`，`searchRequest` 下发 `[">=\(minimumVotes)"]`；`allowsLatestSort` 排除 `minimumVotes`；新增 `selectMinimumVotes`；`NSFWContentPolicy` 仅 `.hide` 受公开目录支持，`normalized`/`CatalogLibraryPager` 将旧缓存的 `.allow`/`.only` 回落 `.hide`，请求恒发 `filter.nsfw=false`，`matchesClientFilters` 恒拒绝 `nsfw==true`，移除 `selectNSFWPolicy`。
-  2. **模型（[`CatalogLibraryModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/CatalogLibraryModel.swift)）**：原始行存 `loadedSubjects`，`subjects` 按 `query.excludeFollowed` 与 `followOverrides.keys ∪ accountCollectionIDs` 实时过滤（收藏同步/本地追番变化即时生效）；快照仅存可见行、回放复筛，warm 快照走 `query.matchesClientFilters`；单批自动翻页上限 3→10；`apply` 提示覆盖题材/形式/评分/评分人数；fixture 支持 `rating_count`。
-  3. **三端 UI**：iOS [`IOSCatalogView.swift`](../../App/iOS/Screens/IOSCatalogView.swift) 与 Mac [`MacCatalogView.swift`](../../App/macOS/Screens/MacCatalogView.swift) 移除更多菜单的分级内容 Picker，筛选值直接赋值交给 `apply` 归一化以显示最新→热度提示，年份改用 `CatalogLibraryYears.options`，空态新增「继续加载」；tvOS [`CatalogFilterSheet.swift`](../../App/tvOS/Screens/Catalog/CatalogFilterSheet.swift) 移除分级内容行/`.nsfw` facet、分组标题改「评分与追番过滤」、人数选择走 `selectMinimumVotes` 并提示排序变化，[`CatalogView.swift`](../../App/tvOS/Screens/Catalog/CatalogView.swift) 移除分级 chip 并为过滤空态提供「继续加载」；同步更新 tvOS `CatalogLibraryUITests` 与 iOS `BrowseSmokeUITests`。
-  4. **回归测试**：`CatalogLibraryTests` 新增人数上游/安全策略/最新兼容；`OptimizationUpgradesTests` 更新 `rating_count` 与 R18 归一化断言；`GridRowAlignmentTests` 新增响应式隐藏已追番、跨 5 页自动翻页不假空、快照回放复筛三条。
-- 验证结果：
-  - 主机：`python3 scripts/acceptance.py test CATALOG-FILTERS-FIX-001 --host`：`DokiAppCore` **216/216**、`DokiCore` **546/546**、`DokiPlayback` **59/59**、`DokiUI` **5/5**（`runs/host-52e8fd396c3d.json` / `host-c53d4bb3ca13.json` / `host-8b086c5341b2.json` / `host-056cb7da8e8d.json`）。首次单独并行跑 `DokiAppCore` 出现既有时间敏感用例（详情竞速/跳过队列）偶发失败，`--no-parallel` 与 acceptance host 均全绿。
-  - iOS：`DokiiOSTests/BrowseModelTests` + `IOSDesignSystemTests` **44/44**（`runs/xctest-33a405d2a9c8.json`）；`BrowseSmokeUITests/testCatalogRedesignFilterPopoverGridAndList` 加入更多菜单断言（仅剩隐藏已追番、无分级内容/包含全部内容/仅限 R18）后 **1/1** 通过（`runs/xctest-4798eefa2901.json`，截图 `screens/ios-pass/ios-catalog-dark-more-menu.png` 已实看）。首次 UI 运行因筛选条右端「重置筛选」被横向滚动裁切导致 XCTest 点击失败（既有布局行为），测试改为先左滑筛选条后通过。
-  - macOS：`DokiMacTests/BrowseModelTests` **12/12**（`runs/xctest-1dd4c8fc57ce.json`）；`BrowseRenderingSnapshotTests/testMacCatalogViewRendersLightDarkCompactAndList` **1/1**（`runs/xctest-0b7e6e241469.json`，`screens/mac/mac-catalog-{light,dark}.png` 已实看，浅/深色正常）。
-  - tvOS：`DokiTVTests/CatalogLibraryModelTests` + `CatalogLibraryUITests/testRatingVotesFollowedPickersOpenRealListsAndApplyChips` + `testFilterSectionAndSublistInLightAndReducedTransparency` **15/15**（`runs/xctest-c3bf27705939.json`，`screens/tv/catalog-filter-followed-on.png` 已实看，表单无分级行，深色正常；浅色 UI 用例通过）。
-  - 收口门禁：`acceptance.py review CATALOG-FILTERS-FIX-001 visual passed`、`acceptance.py check CATALOG-FILTERS-FIX-001` → **verified**、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`scripts/local-cleanup.sh --check` 通过；未提交 Git，未重装实体设备。

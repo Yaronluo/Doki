@@ -373,12 +373,17 @@ final class AICompanionWalkthroughUITests: XCTestCase {
             snap("34-player-ai-frame-captured")
         }
 
-        // Toggle Watch-Along button
-        let watchAlongBtn = app.buttons["ios-player-ai-watchalong-toggle"].firstMatch
-        if watchAlongBtn.waitForExistence(timeout: 4) {
-            watchAlongBtn.tap()
-            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
-            snap("35-player-ai-watchalong-toggled")
+        // Toggle Watch-Along via native overflow menu
+        let moreMenuBtn = app.buttons["ios-player-ai-more-menu"].firstMatch
+        if moreMenuBtn.waitForExistence(timeout: 4) {
+            moreMenuBtn.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+            let watchAlongBtn = app.buttons["ios-player-ai-watchalong-toggle"].firstMatch
+            if watchAlongBtn.waitForExistence(timeout: 3) {
+                watchAlongBtn.tap()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+                snap("35-player-ai-watchalong-toggled")
+            }
         }
     }
 

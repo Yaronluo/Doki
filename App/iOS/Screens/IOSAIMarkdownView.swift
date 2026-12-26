@@ -237,15 +237,15 @@ struct IOSAIMarkdownView: View {
     // MARK: - Typography & Colors
 
     private var bodyFont: Font {
-        style == .editorial ? .body : .footnote
+        style == .editorial ? .body : .subheadline
     }
 
     private var bodyLineSpacing: CGFloat {
-        style == .editorial ? 5 : 3.5
+        style == .editorial ? 5 : 4
     }
 
     private var primaryTextColor: Color {
-        style == .compact ? Color.white.opacity(0.92) : .primary
+        style == .compact ? Color.white.opacity(0.94) : .primary
     }
 
     private var secondaryTextColor: Color {

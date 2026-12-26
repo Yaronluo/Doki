@@ -2220,10 +2220,28 @@ final class AICompanionIOSTests: XCTestCase {
     ) async throws {
         let windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let host = UIHostingController(rootView: view.environment(\.colorScheme, scheme))
+        host.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
         let window = windowScene.map(UIWindow.init(windowScene:)) ?? UIWindow(frame: CGRect(origin: .zero, size: size))
-        window.frame = CGRect(origin: .zero, size: size)
         window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
-        window.rootViewController = host
+
+        let needsContainerLayout = windowScene != nil && (
+            abs(window.bounds.width - size.width) > 1 || abs(window.bounds.height - size.height) > 1
+        )
+        if needsContainerLayout {
+            host.safeAreaRegions = []
+            let container = UIViewController()
+            container.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+            container.view.clipsToBounds = false
+            container.addChild(host)
+            host.view.frame = CGRect(origin: .zero, size: size)
+            host.view.autoresizingMask = []
+            container.view.addSubview(host.view)
+            host.didMove(toParent: container)
+            window.rootViewController = container
+        } else {
+            window.frame = CGRect(origin: .zero, size: size)
+            window.rootViewController = host
+        }
         window.makeKeyAndVisible()
         defer {
             window.isHidden = true
@@ -2232,11 +2250,15 @@ final class AICompanionIOSTests: XCTestCase {
         host.view.frame = CGRect(origin: .zero, size: size)
         host.view.setNeedsLayout()
         host.view.layoutIfNeeded()
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(for: .milliseconds(320))
 
         let renderer = UIGraphicsImageRenderer(size: size)
         let image = renderer.image { _ in
-            window.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: true)
+            if needsContainerLayout {
+                host.view.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: true)
+            } else {
+                window.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: true)
+            }
         }
         let data = try XCTUnwrap(image.pngData())
         XCTAssertGreaterThan(data.count, 10_000, "Snapshot \(name) appears blank")
@@ -2381,6 +2403,292 @@ final class AICompanionIOSTests: XCTestCase {
             name: "ios-ai-settings-search-light",
             scheme: .light
         )
+    }
+
+    @MainActor
+    func testPlayerAICompanionDrawerRedesignSnapshots() async throws {
+        let suiteName = "com.doki.ios.player-ai-drawer.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let model = AppModel(
+            defaults: defaults,
+            environment: .testing(credentials: InMemoryCredentialStore())
+        )
+        model.usesFixtures = true
+        _ = model.ai.saveAPIKey("sk-player-drawer-snapshot", for: model.ai.activeProfile)
+
+        let persona = AIPersona(
+            id: "persona-char-yui-player",
+            name: "平沢唯",
+            sourceCharacterID: 88889,
+            customAvatarData: Self.makeSnapshotAvatarData(),
+            workTitle: "轻音少女",
+            summary: "天然呆的吉他手。",
+            userAddressing: "你",
+            banterIntensity: .gentle
+        )
+        model.ai.upsertPersona(persona, activate: true)
+        model.ai.watchAlongBubblesEnabled = true
+
+        let subject = Subject(
+            id: "bgm-552001",
+            bgmSubjectId: 552001,
+            title: "学生会也有洞！",
+            originalTitle: "生徒会にも穴はある！",
+            tagline: "藤成学园学生会的日常喜剧",
+            synopsis: "藤成学园学生会的日常喜剧。",
+            year: 2026,
+            season: "2026年春季",
+            genres: ["喜剧", "校园"],
+            posterAsset: nil,
+            backdropAsset: nil,
+            accentHex: "FB7299",
+            rating: 7.9,
+            totalEpisodes: 12,
+            weekday: 6,
+            broadcastTime: "23:30",
+            followState: .watching,
+            updateState: .available,
+            isSeasonPick: true
+        )
+        let episodes = [
+            Episode(
+                id: "ep-1",
+                bgmEpisodeId: 1001,
+                subjectID: subject.id,
+                number: 1,
+                sort: 1,
+                title: "学生会的秘密",
+                synopsis: "第一话简介",
+                durationSeconds: 1440,
+                airDate: Date(),
+                availability: .available
+            ),
+            Episode(
+                id: "ep-2",
+                bgmEpisodeId: 1002,
+                subjectID: subject.id,
+                number: 2,
+                sort: 2,
+                title: "放学后的会议室",
+                synopsis: "第二话简介",
+                durationSeconds: 1440,
+                airDate: Date(),
+                availability: .available
+            )
+        ]
+
+        let landscapeSize = CGSize(width: 874, height: 402)
+        let portraitSize = CGSize(width: 402, height: 740)
+
+        // 1. Landscape Empty Welcome State
+        let emptyConv = AIConversationRecord(title: "陪看空态", personaID: persona.id)
+        model.ai.conversations = [emptyConv]
+        model.ai.activeConversationID = emptyConv.id
+        model.ai.messages = []
+
+        try await attachSnapshot(
+            of: ZStack {
+                PlayerVideoSnapshotBackdrop()
+                IOSPlayerAICompanionDrawer(
+                    model: model,
+                    subject: subject,
+                    episode: episodes[0],
+                    allEpisodes: episodes,
+                    episodeLabel: "第 1 话",
+                    currentTimeSeconds: 325,
+                    isDockedLandscape: true,
+                    containerWidth: landscapeSize.width,
+                    trailingSafeInset: 24,
+                    onCaptureFrame: { nil },
+                    onDismiss: {}
+                )
+            },
+            name: "player-ai-landscape-empty",
+            scheme: .dark,
+            size: landscapeSize
+        )
+
+        // 2. Landscape Populated Chat + Collapsible Process + Integrated Credit & Poster Rail
+        let chatConv = AIConversationRecord(title: "学生会也有洞陪看", personaID: persona.id)
+        model.ai.conversations = [chatConv]
+        model.ai.activeConversationID = chatConv.id
+        model.ai.messages = [
+            AIMessageRecord(
+                conversationID: chatConv.id,
+                role: .user,
+                content: "平冢老师的声优是谁呀？还有什么代表作？",
+                personaID: persona.id,
+                contextSubjectID: subject.id,
+                contextEpisodeLabel: "第 1 话",
+                isPlayerMessage: true
+            ),
+            AIMessageRecord(
+                conversationID: chatConv.id,
+                role: .assistant,
+                content: """
+                是**内山夕实**配的哦！她声线跨度很大，既能配飒爽的大姐姐，也能配少年音。
+
+                看《学生会也有洞！》第 1 话，记得别学平冢老师抽烟哦，唯我连乐谱都看不懂，更别学这个了 (>_<)
+                """,
+                reasoningContent: "用户询问《学生会也有洞！》平冢老师的声优及其代表作。查询人物档案确认是内山夕实，并整理代表作卡片。",
+                modelID: "deepseek-flash",
+                providerKind: .deepseek,
+                personaID: persona.id,
+                toolStatusNotes: ["已查询声优档案 · 内山夕实", "已整理代表作品 · 3 部"],
+                richCards: [
+                    .credit(AICreditCardData(
+                        id: "person-6560",
+                        bangumiID: 6560,
+                        isCharacter: false,
+                        name: "内山夕実",
+                        subtitle: "声优 · 大泽事务所"
+                    )),
+                    .subject(AISubjectCardData(
+                        id: "bgm-552001",
+                        title: "学生会也有洞！",
+                        rating: 7.9,
+                        year: 2026,
+                        section: .credit,
+                        groupLabel: "内山夕実"
+                    )),
+                    .subject(AISubjectCardData(
+                        id: "bgm-277554",
+                        title: "无职转生～到了异世界就拿出真本事～",
+                        rating: 8.0,
+                        year: 2021,
+                        section: .credit,
+                        groupLabel: "内山夕実"
+                    )),
+                    .subject(AISubjectCardData(
+                        id: "bgm-386809",
+                        title: "【我推的孩子】",
+                        rating: 7.4,
+                        year: 2023,
+                        section: .credit,
+                        groupLabel: "内山夕実"
+                    ))
+                ],
+                state: .completed,
+                contextSubjectID: subject.id,
+                contextEpisodeLabel: "第 1 话",
+                isPlayerMessage: true
+            )
+        ]
+
+        try await attachSnapshot(
+            of: ZStack {
+                PlayerVideoSnapshotBackdrop()
+                IOSPlayerAICompanionDrawer(
+                    model: model,
+                    subject: subject,
+                    episode: episodes[0],
+                    allEpisodes: episodes,
+                    episodeLabel: "第 1 话",
+                    currentTimeSeconds: 325,
+                    isDockedLandscape: true,
+                    containerWidth: landscapeSize.width,
+                    trailingSafeInset: 24,
+                    onCaptureFrame: { nil },
+                    onDismiss: {}
+                )
+            },
+            name: "player-ai-landscape-chat-cards",
+            scheme: .dark,
+            size: landscapeSize
+        )
+
+        // 3. Landscape Staged Frame Preview + Failed Retry + Reduce Transparency
+        let stagedDraft = IOSPlayerAICompanionDraftState()
+        stagedDraft.stagedAttachment = AIImageAttachment(
+            base64Data: Self.makeSnapshotAvatarData().base64EncodedString(),
+            caption: "《学生会也有洞！》第 1 话 05:25"
+        )
+        stagedDraft.stagedThumbnail = UIImage(data: Self.makeSnapshotAvatarData())
+        model.ai.messages.append(
+            AIMessageRecord(
+                conversationID: chatConv.id,
+                role: .assistant,
+                content: "",
+                personaID: persona.id,
+                state: .failed("网络连接超时，请点击重试"),
+                contextSubjectID: subject.id,
+                contextEpisodeLabel: "第 1 话",
+                isPlayerMessage: true
+            )
+        )
+
+        try await attachSnapshot(
+            of: ZStack {
+                PlayerVideoSnapshotBackdrop()
+                IOSPlayerAICompanionDrawer(
+                    model: model,
+                    draft: stagedDraft,
+                    subject: subject,
+                    episode: episodes[0],
+                    allEpisodes: episodes,
+                    episodeLabel: "第 1 话",
+                    currentTimeSeconds: 325,
+                    isDockedLandscape: true,
+                    containerWidth: landscapeSize.width,
+                    trailingSafeInset: 24,
+                    onCaptureFrame: { nil },
+                    onDismiss: {}
+                )
+                .environment(\.dokiVisualEffectsLevel, .minimal)
+            },
+            name: "player-ai-landscape-staged-reduce-transparency",
+            scheme: .dark,
+            size: landscapeSize
+        )
+
+        // 4. Portrait Sheet Layout (populated chat + archive card)
+        _ = model.ai.messages.popLast()
+        try await attachSnapshot(
+            of: IOSPlayerAICompanionDrawer(
+                model: model,
+                subject: subject,
+                episode: episodes[0],
+                allEpisodes: episodes,
+                episodeLabel: "第 1 话",
+                currentTimeSeconds: 325,
+                isDockedLandscape: false,
+                containerWidth: portraitSize.width,
+                trailingSafeInset: 0,
+                onCaptureFrame: { nil },
+                onDismiss: {}
+            ),
+            name: "player-ai-portrait-sheet",
+            scheme: .dark,
+            size: portraitSize
+        )
+    }
+}
+
+private struct PlayerVideoSnapshotBackdrop: View {
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [
+                    Color(red: 0.22, green: 0.30, blue: 0.42),
+                    Color(red: 0.72, green: 0.76, blue: 0.80),
+                    Color(red: 0.36, green: 0.48, blue: 0.32)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            // Bright diagonal speed lines + subtitles at bottom to stress glass legibility
+            VStack {
+                Spacer()
+                Text("太好了 能在机器人大赛拿大奖了")
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black, radius: 2, y: 1)
+                    .padding(.bottom, 18)
+            }
+        }
+        .ignoresSafeArea()
     }
 }
 
