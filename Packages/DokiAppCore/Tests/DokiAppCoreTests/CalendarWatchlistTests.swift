@@ -22,7 +22,7 @@ struct CalendarWatchlistTests {
         return (suiteName, defaults, model)
     }
 
-    private func makeSubject(id: Int, title: String, weekday: Int) -> Subject {
+    private func makeSubject(id: Int, title: String, weekday: Int, broadcastTime: String = "20:00") -> Subject {
         Subject(
             id: "bgm-\(id)",
             bgmSubjectId: id,
@@ -39,7 +39,7 @@ struct CalendarWatchlistTests {
             rating: 7.5,
             totalEpisodes: 12,
             weekday: weekday,
-            broadcastTime: "20:00",
+            broadcastTime: broadcastTime,
             followState: .planned,
             updateState: .scheduled,
             isSeasonPick: false
@@ -152,6 +152,56 @@ struct CalendarWatchlistTests {
         #expect(fallback.title == "今日放送时刻")
         #expect(!fallback.items.isEmpty)
         #expect(fallback.items.allSatisfy { !$0.isFollowed })
+    }
+
+    @Test func discoverScheduleConvertsAppleWeekdayForBgmlistAirings() throws {
+        let (suite, defaults, model) = makeModel(fixtures: false)
+        defer {
+            model.contentStore.clear()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let cal = DiscoveryPolicy.calendar
+        let now = Date.now
+        let todayAppleWeekday = cal.component(.weekday, from: now)
+        let todayStart = cal.startOfDay(for: now)
+
+        // Same-day airing at 23:30 Asia/Shanghai and post-midnight next-day airing at 01:00 Asia/Shanghai.
+        let sameDayAnchor = try #require(cal.date(byAdding: .minute, value: 23 * 60 + 30, to: todayStart))
+        let postMidnightAnchor = try #require(cal.date(byAdding: .minute, value: 25 * 60, to: todayStart))
+
+        let sameDayShow = makeSubject(id: 401, title: "当晚新番", weekday: todayAppleWeekday, broadcastTime: "时间未公布")
+        let midnightShow = makeSubject(id: 402, title: "跨午夜新番", weekday: todayAppleWeekday, broadcastTime: "时间未公布")
+        let untimedShow = makeSubject(id: 403, title: "长篇年番", weekday: todayAppleWeekday, broadcastTime: "时间未公布")
+
+        for subject in [sameDayShow, midnightShow, untimedShow] {
+            model.catalogSubjects[subject.id] = subject
+        }
+        model.catalogDays[todayAppleWeekday] = [sameDayShow.id, midnightShow.id, untimedShow.id]
+        model.calendarAirings = [
+            401: BgmlistAiring(anchor: sameDayAnchor, timeZone: DiscoveryPolicy.calendar.timeZone),
+            402: BgmlistAiring(anchor: postMidnightAnchor, timeZone: DiscoveryPolicy.calendar.timeZone),
+        ]
+
+        let schedule = model.discoverSchedule
+        #expect(!schedule.isPersonal)
+
+        let sameDayItem = try #require(schedule.items.first { $0.subject.id == sameDayShow.id })
+        // Must resolve exact "23:30" (not "周X 23:30" misparsed as untimed).
+        #expect(sameDayItem.timeLabel == "23:30")
+        #expect(sameDayItem.hasDistinctTimeBadge)
+
+        let midnightItem = try #require(schedule.items.first { $0.subject.id == midnightShow.id })
+        // Post-midnight slot keeps weekday prefix and stays upcoming (sortMinutes = 1500 > nowMinutes).
+        #expect(midnightItem.timeLabel.hasSuffix("01:00"))
+        #expect(midnightItem.hasDistinctTimeBadge)
+        #expect(midnightItem.statusLabel == "下一部将播" || midnightItem.statusLabel == "今晚待播")
+
+        let untimedItem = try #require(schedule.items.first { $0.subject.id == untimedShow.id })
+        #expect(untimedItem.timeLabel.isEmpty)
+        #expect(!untimedItem.hasDistinctTimeBadge)
+        #expect(untimedItem.statusLabel == "今日更新")
+        #expect(!untimedItem.isNext)
     }
 
     @Test func fixtureCalendarIsFollowedOnlyMatchesWatchingState() {

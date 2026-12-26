@@ -30,28 +30,27 @@ struct IOSScheduleCard: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(
-                                item.isNext ? IOSPalette.accent : IOSPalette.hairline(for: scheme),
-                                lineWidth: item.isNext ? 1.6 : 0.5
-                            )
+                            .strokeBorder(IOSPalette.hairline(for: scheme), lineWidth: 0.5)
                     }
 
                     VStack {
-                        HStack {
-                            HStack(spacing: 4) {
-                                if item.isNext {
-                                    Circle()
-                                        .fill(IOSPalette.accent)
-                                        .frame(width: 6, height: 6)
+                        if item.hasDistinctTimeBadge {
+                            HStack {
+                                HStack(spacing: 4) {
+                                    if item.isNext {
+                                        Circle()
+                                            .fill(IOSPalette.accent)
+                                            .frame(width: 6, height: 6)
+                                    }
+                                    Text(item.timeLabel)
+                                        .font(.caption2.weight(.bold).monospacedDigit())
                                 }
-                                Text(item.timeLabel)
-                                    .font(.caption2.weight(.bold).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(.black.opacity(0.76), in: Capsule())
+                                Spacer()
                             }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(.black.opacity(0.76), in: Capsule())
-                            Spacer()
                         }
                         Spacer()
                         HStack {

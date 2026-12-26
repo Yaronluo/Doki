@@ -615,18 +615,39 @@ public extension AppModel {
         // Personal schedule follows active "在看" entries only; "想看" is
         // surfaced separately via `discoverWishAlerts`.
         let followed = Set(allFollowedSubjects.filter { calendarIsFollowed($0) }.map(\.id))
+        let now = Date.now
+        let cal = DiscoveryPolicy.calendar
+        let todayWeekday = cal.component(.weekday, from: now)
+        let tomorrowDate = cal.date(byAdding: .day, value: 1, to: now) ?? now
+        let tomorrowWeekday = cal.component(.weekday, from: tomorrowDate)
         var times: [String: String] = [:]
-        for (weekday, list) in days {
+        var sortMinutes: [String: Int] = [:]
+
+        // Process tomorrow first so today's slot wins if a subject ever appears in both.
+        let orderedWeekdays = [tomorrowWeekday, todayWeekday]
+        for weekday in orderedWeekdays {
+            guard let list = days[weekday] else { continue }
+            // `catalogDays` uses Apple weekday (1=Sun..7=Sat); `BgmlistAiring` uses ISO (1=Mon..7=Sun).
+            let bgmWeekday = ((weekday + 5) % 7) + 1
             for subject in list {
                 if let airing = calendarAirings[subject.bgmSubjectId] {
-                    let clock = airing.shortLabel(for: weekday)
-                    if !clock.isEmpty { times[subject.id] = clock }
+                    let clock = airing.shortLabel(for: bgmWeekday)
+                    if !clock.isEmpty {
+                        times[subject.id] = clock
+                        sortMinutes[subject.id] = airing.sortMinutes(for: bgmWeekday)
+                    }
                 } else if !subject.broadcastTime.isEmpty && subject.broadcastTime != "时间未公布" {
                     times[subject.id] = subject.broadcastTime
                 }
             }
         }
-        return DiscoveryCuration.buildScheduleItems(days: days, followedIDs: followed, times: times, now: .now)
+        return DiscoveryCuration.buildScheduleItems(
+            days: days,
+            followedIDs: followed,
+            times: times,
+            sortMinutes: sortMinutes,
+            now: now
+        )
     }
 
     var discoverWishAlerts: [DiscoveryWishAlert] {

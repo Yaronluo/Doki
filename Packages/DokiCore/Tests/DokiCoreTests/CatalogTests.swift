@@ -58,6 +58,8 @@ struct CatalogTests {
         #expect(CatalogSubject.approvedImage("https://user:password@lain.bgm.tv/test.jpg") == nil)
         #expect(CatalogSubject.approvedImage("http://127.0.0.1/test.jpg") == nil)
         #expect(CatalogSubject.approvedImage("https://lain.bgm.tv:8888/test.jpg") == nil)
+        #expect(CatalogSubject.approvedImage("https://lain.bgm.tv/img/no_icon_subject.png") == nil)
+        #expect(CatalogSubject.approvedImage("https://lain.bgm.tv/img/info_only.png") == nil)
     }
     @Test("Bangumi episode IDs, fractional ordering and unknown duration stay distinct")
     func episode() throws {

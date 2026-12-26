@@ -388,6 +388,20 @@ public struct SearchEntityResult: Identifiable, Hashable, Sendable {
         self.isCurated = isCurated
     }
 
+    /// Concise 1–2 character monogram for avatarless person fallback badges.
+    public var monogram: String {
+        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = trimmed.first else { return "?" }
+        if !first.isASCII {
+            return String(first)
+        }
+        let words = trimmed.split(whereSeparator: { $0.isWhitespace || $0 == "·" || $0 == "-" })
+        if words.count >= 2, let a = words[0].first, let b = words[1].first {
+            return String([a, b]).uppercased()
+        }
+        return String(trimmed.prefix(2)).uppercased()
+    }
+
     public var isStudio: Bool { kind == .studio }
     public var isCharacter: Bool { kind == .character }
 
@@ -765,12 +779,13 @@ public enum EntitySearchMatcher {
         }
 
         // Prioritize up to 2–3 dynamic studios from current season / popular / followed anime
-        // (shifted by rotationSeed so "换一批" also rotates through seasonal studios).
-        if !activeStudios.isEmpty {
-            let activeQuota = min(max(1, studioLimit / 2), activeStudios.count)
-            let start = positiveModulo(dayIndex + rotationSeed * activeQuota, activeStudios.count)
-            for step in 0..<activeStudios.count where studios.count < activeQuota {
-                appendStudio(activeStudios[(start + step) % activeStudios.count])
+        // that have verified artwork (shifted by rotationSeed so "换一批" also rotates).
+        let eligibleActiveStudios = activeStudios.filter { $0.imageURL != nil }
+        if !eligibleActiveStudios.isEmpty {
+            let activeQuota = min(max(1, studioLimit / 2), eligibleActiveStudios.count)
+            let start = positiveModulo(dayIndex + rotationSeed * activeQuota, eligibleActiveStudios.count)
+            for step in 0..<eligibleActiveStudios.count where studios.count < activeQuota {
+                appendStudio(eligibleActiveStudios[(start + step) % eligibleActiveStudios.count])
             }
         }
 
@@ -824,11 +839,12 @@ public enum EntitySearchMatcher {
             creators.append(entity)
         }
 
-        if !activeCreators.isEmpty {
-            let activeQuota = min(max(1, creatorLimit / 2), activeCreators.count)
-            let start = positiveModulo(dayIndex + rotationSeed * activeQuota, activeCreators.count)
-            for step in 0..<activeCreators.count where creators.count < activeQuota {
-                appendCreator(activeCreators[(start + step) % activeCreators.count])
+        let eligibleActiveCreators = activeCreators.filter { $0.imageURL != nil }
+        if !eligibleActiveCreators.isEmpty {
+            let activeQuota = min(max(1, creatorLimit / 2), eligibleActiveCreators.count)
+            let start = positiveModulo(dayIndex + rotationSeed * activeQuota, eligibleActiveCreators.count)
+            for step in 0..<eligibleActiveCreators.count where creators.count < activeQuota {
+                appendCreator(eligibleActiveCreators[(start + step) % eligibleActiveCreators.count])
             }
         }
 

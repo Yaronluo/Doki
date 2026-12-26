@@ -12,6 +12,7 @@ struct DiscoveryCurationTests {
         airDate: String = "2026-10-05",
         genres: [String] = ["奇幻"],
         watching: Int = 500,
+        broadcastTime: String = "23:00",
         posterURL: String? = nil
     ) -> Subject {
         var subject = Subject(
@@ -30,7 +31,7 @@ struct DiscoveryCurationTests {
             rating: rating,
             totalEpisodes: totalEpisodes,
             weekday: 6,
-            broadcastTime: "23:00",
+            broadcastTime: broadcastTime,
             followState: .planned,
             updateState: .scheduled,
             isSeasonPick: true,
@@ -323,6 +324,63 @@ struct DiscoveryCurationTests {
         #expect(result.items[1].isNext)
         #expect(result.items[1].statusLabel == "下一部将播")
         #expect(result.items[2].dayLabel == "明天")
+    }
+
+    @Test("Schedule strip avoids duplicate badges, false followed labels, and false next highlight for untimed items")
+    func scheduleStripUntimedAndPostMidnightBehavior() {
+        // 2026-12-26 21:48 UTC+8 (Saturday = Apple weekday 7)
+        let now = ISO8601DateFormatter().date(from: "2026-12-26T21:48:00+08:00")!
+        let earlyAired = makeSubject(id: 11, title: "梦境世界", broadcastTime: "时间未公布")
+        let postMidnight = makeSubject(id: 12, title: "深夜新番", broadcastTime: "时间未公布")
+        let untimed = makeSubject(id: 13, title: "名侦探柯南", broadcastTime: "时间未公布")
+
+        // Case 1: Only aired + untimed public shows -> no false isNext highlight, no "今日在追", single badge on untimed.
+        let noUpcoming = DiscoveryCuration.buildScheduleItems(
+            days: [7: [earlyAired, untimed]],
+            followedIDs: [],
+            times: ["bgm-11": "01:00"],
+            sortMinutes: ["bgm-11": 60],
+            now: now
+        )
+        #expect(!noUpcoming.isPersonal)
+        #expect(noUpcoming.items.count == 2)
+        #expect(noUpcoming.items[0].timeLabel == "01:00")
+        #expect(noUpcoming.items[0].hasDistinctTimeBadge)
+        #expect(noUpcoming.items[0].statusLabel == "今日已播")
+        #expect(!noUpcoming.items[0].isNext)
+
+        #expect(noUpcoming.items[1].timeLabel.isEmpty)
+        #expect(!noUpcoming.items[1].hasDistinctTimeBadge)
+        #expect(noUpcoming.items[1].statusLabel == "今日更新")
+        #expect(!noUpcoming.items[1].isNext)
+        #expect(!noUpcoming.items[1].isFollowed)
+
+        // Case 2: Post-midnight show ("周日 01:00" with sortMinutes 1500) is upcoming next-up, not aired.
+        let withMidnight = DiscoveryCuration.buildScheduleItems(
+            days: [7: [earlyAired, postMidnight, untimed]],
+            followedIDs: [],
+            times: ["bgm-11": "01:00", "bgm-12": "周日 01:00"],
+            sortMinutes: ["bgm-11": 60, "bgm-12": 1500],
+            now: now
+        )
+        #expect(withMidnight.items[1].subject.id == "bgm-12")
+        #expect(withMidnight.items[1].timeLabel == "周日 01:00")
+        #expect(withMidnight.items[1].hasDistinctTimeBadge)
+        #expect(withMidnight.items[1].isNext)
+        #expect(withMidnight.items[1].statusLabel == "下一部将播")
+
+        // Case 3: Untimed followed show gets honest "在追 · 今日更新" single badge without false next-up highlight.
+        let followedUntimed = DiscoveryCuration.buildScheduleItems(
+            days: [7: [untimed]],
+            followedIDs: ["bgm-13"],
+            times: [:],
+            now: now
+        )
+        #expect(followedUntimed.isPersonal)
+        #expect(followedUntimed.items[0].timeLabel.isEmpty)
+        #expect(!followedUntimed.items[0].hasDistinctTimeBadge)
+        #expect(followedUntimed.items[0].statusLabel == "在追 · 今日更新")
+        #expect(!followedUntimed.items[0].isNext)
     }
 
     @Test("Genre poster extraction reuses loaded subjects without duplicates")

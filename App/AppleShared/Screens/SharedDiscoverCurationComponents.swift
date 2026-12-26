@@ -35,21 +35,23 @@ struct SharedScheduleStripCard: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                     VStack {
-                        HStack(spacing: 4) {
+                        if item.hasDistinctTimeBadge {
                             HStack(spacing: 4) {
-                                if item.isNext {
-                                    Circle()
-                                        .fill(DokiTheme.accent)
-                                        .frame(width: 6, height: 6)
+                                HStack(spacing: 4) {
+                                    if item.isNext {
+                                        Circle()
+                                            .fill(DokiTheme.accent)
+                                            .frame(width: 6, height: 6)
+                                    }
+                                    Text(item.timeLabel)
+                                        .font(.caption2.weight(.bold).monospacedDigit())
                                 }
-                                Text(item.timeLabel)
-                                    .font(.caption2.weight(.bold).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(item.isNext ? Color.black.opacity(0.84) : Color.black.opacity(0.65), in: Capsule())
+                                Spacer()
                             }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(item.isNext ? Color.black.opacity(0.84) : Color.black.opacity(0.65), in: Capsule())
-                            Spacer()
                         }
                         Spacer()
                         HStack {
@@ -69,12 +71,12 @@ struct SharedScheduleStripCard: View {
                     #if os(macOS)
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .strokeBorder(
-                            item.isNext ? DokiTheme.accent : Color.primary.opacity(hovering ? 0.30 : 0.12),
-                            lineWidth: item.isNext ? 1.5 : (hovering ? 1.15 : 0.5)
+                            Color.primary.opacity(hovering ? 0.30 : 0.12),
+                            lineWidth: hovering ? 1.15 : 0.5
                         )
                     #else
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(item.isNext ? DokiTheme.accent : Color.primary.opacity(0.12), lineWidth: item.isNext ? 1.5 : 0.5)
+                        .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
                     #endif
                 }
                 #if os(macOS)

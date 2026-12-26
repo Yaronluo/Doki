@@ -2102,12 +2102,12 @@ private struct MacSearchEntityAvatar: View {
             .overlay {
                 shape.strokeBorder(accent.opacity(scheme == .dark ? 0.32 : 0.20), lineWidth: 0.75)
             }
-        } else {
+        } else if let imageURL = entity.imageURL {
             DokiArtworkView(
                 assetName: nil,
                 title: entity.displayName,
                 accentHex: entity.accentHex,
-                remoteURL: entity.imageURL,
+                remoteURL: imageURL,
                 retainWhileLoading: true,
                 imageAlignment: .top,
                 pixelLimit: 240,
@@ -2118,6 +2118,28 @@ private struct MacSearchEntityAvatar: View {
             .clipShape(Circle())
             .overlay {
                 Circle().strokeBorder(MacDiscoverPalette.cardStroke(for: scheme, hovering: false), lineWidth: 0.75)
+            }
+        } else {
+            ZStack {
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                accent.opacity(scheme == .dark ? 0.34 : 0.18),
+                                accent.opacity(scheme == .dark ? 0.16 : 0.08)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                Text(entity.monogram)
+                    .font(.system(size: size * 0.40, weight: .bold, design: .rounded))
+                    .foregroundStyle(scheme == .dark ? Color.white.opacity(0.92) : accent)
+                    .lineLimit(1)
+            }
+            .frame(width: size, height: size)
+            .overlay {
+                Circle().strokeBorder(accent.opacity(scheme == .dark ? 0.36 : 0.22), lineWidth: 0.75)
             }
         }
     }

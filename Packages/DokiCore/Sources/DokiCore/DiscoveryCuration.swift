@@ -444,6 +444,12 @@ public struct DiscoveryScheduleItem: Identifiable, Hashable, Sendable {
     public let isNext: Bool
     public let isFollowed: Bool
 
+    /// Whether the top time capsule adds distinct information beyond `statusLabel`.
+    public var hasDistinctTimeBadge: Bool {
+        let trimmed = timeLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && trimmed != statusLabel
+    }
+
     public init(
         subject: Subject,
         dayLabel: String,
@@ -1445,6 +1451,7 @@ public enum DiscoveryCuration {
         days: [Int: [Subject]],
         followedIDs: Set<String>,
         times: [String: String],
+        sortMinutes: [String: Int] = [:],
         now: Date = .now,
         limit: Int = 16
     ) -> (title: String, isPersonal: Bool, items: [DiscoveryScheduleItem]) {
@@ -1455,12 +1462,29 @@ public enum DiscoveryCuration {
         let components = cal.dateComponents([.hour, .minute], from: now)
         let nowMinutes = (components.hour ?? 0) * 60 + (components.minute ?? 0)
 
-        func parsedMinutes(_ clock: String) -> Int? {
+        func parsedClockMinutes(_ clock: String) -> Int? {
             let trimmed = clock.trimmingCharacters(in: .whitespacesAndNewlines)
-            let parts = trimmed.split(separator: ":")
+            guard !trimmed.isEmpty else { return nil }
+            let token = trimmed.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? trimmed
+            let parts = token.split(separator: ":")
             guard parts.count == 2, let hour = Int(parts[0]), let minute = Int(parts[1]),
                   (0...29).contains(hour), (0...59).contains(minute) else { return nil }
             return hour * 60 + minute
+        }
+
+        func resolvedTiming(for subject: Subject, isTomorrow: Bool) -> (clock: String, minutes: Int?) {
+            let raw = (times[subject.id] ?? subject.broadcastTime)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let knownMinutes = sortMinutes[subject.id] ?? parsedClockMinutes(raw)
+            guard let knownMinutes, !raw.isEmpty, raw != "时间未公布" else {
+                return ("", nil)
+            }
+            if isTomorrow {
+                let alreadyPrefixed = raw.contains(where: \.isWhitespace) || raw.hasPrefix("明")
+                let label = alreadyPrefixed ? raw : "明 \(raw)"
+                return (label, knownMinutes + 1440)
+            }
+            return (raw, knownMinutes)
         }
 
         let todaySubjects = days[todayWeekday] ?? []
@@ -1474,23 +1498,17 @@ public enum DiscoveryCuration {
 
         if isPersonal {
             for subject in followedToday where seen.insert(subject.id).inserted {
-                let raw = times[subject.id] ?? subject.broadcastTime
-                let mins = parsedMinutes(raw)
-                let clock = mins != nil ? raw : "今日更新"
-                combined.append((subject, false, clock, mins))
+                let timing = resolvedTiming(for: subject, isTomorrow: false)
+                combined.append((subject, false, timing.clock, timing.minutes))
             }
             for subject in followedTomorrow where seen.insert(subject.id).inserted {
-                let raw = times[subject.id] ?? subject.broadcastTime
-                let mins = parsedMinutes(raw)
-                let clock = mins != nil ? "明 \(raw)" : "明日更新"
-                combined.append((subject, true, clock, mins.map { $0 + 1440 }))
+                let timing = resolvedTiming(for: subject, isTomorrow: true)
+                combined.append((subject, true, timing.clock, timing.minutes))
             }
         } else {
             for subject in todaySubjects where seen.insert(subject.id).inserted {
-                let raw = times[subject.id] ?? subject.broadcastTime
-                let mins = parsedMinutes(raw)
-                let clock = mins != nil ? raw : "今日放送"
-                combined.append((subject, false, clock, mins))
+                let timing = resolvedTiming(for: subject, isTomorrow: false)
+                combined.append((subject, false, timing.clock, timing.minutes))
             }
         }
 
@@ -1508,20 +1526,23 @@ public enum DiscoveryCuration {
             }
         }
 
+        // Only highlight a genuine upcoming today broadcast with a known clock time;
+        // never fabricate a "next up" highlight for untimed or already-aired items.
         let nextIndex = combined.firstIndex { entry in
-            guard let mins = entry.minutes else { return !entry.isTomorrow }
+            guard !entry.isTomorrow, let mins = entry.minutes else { return false }
             return mins >= nowMinutes
-        } ?? (combined.isEmpty ? nil : 0)
+        }
 
         let items = combined.prefix(limit).enumerated().map { index, entry in
             let isNext = index == nextIndex
+            let isFollowed = followedIDs.contains(entry.subject.id)
             let status: String
             if entry.isTomorrow {
                 status = "明日预告"
             } else if let mins = entry.minutes {
                 status = mins < nowMinutes ? "今日已播" : (isNext ? "下一部将播" : "今晚待播")
             } else {
-                status = isNext ? "今日在追" : "今日放送"
+                status = isFollowed ? "在追 · 今日更新" : "今日更新"
             }
             return DiscoveryScheduleItem(
                 subject: entry.subject,
@@ -1529,7 +1550,7 @@ public enum DiscoveryCuration {
                 timeLabel: entry.clock,
                 statusLabel: status,
                 isNext: isNext,
-                isFollowed: followedIDs.contains(entry.subject.id)
+                isFollowed: isFollowed
             )
         }
         return (isPersonal ? "追更时刻表" : "今日放送时刻", isPersonal, items)

@@ -3097,4 +3097,73 @@ extension BrowseSmokeUITests {
             }
         }
     }
+
+    @MainActor
+    func testLiveDiscoverScheduleAndSearchSpotlight() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["DOKI_LIVE_UI"] == "1", "Opt-in real Bangumi + bgmlist schedule & search spotlight visual verification")
+        XCUIDevice.shared.orientation = .portrait
+
+        for (modeArg, label) in [("--demo-light", "light"), ("--demo-dark", "dark")] {
+            let app = XCUIApplication()
+            app.launchArguments = [modeArg, "--demo-skip-auth"]
+            app.launchEnvironment["DOKI_UI_TESTING"] = "1"
+            app.launchEnvironment["DOKI_USE_PROVISIONED_SERVICES"] = "1"
+            app.launch()
+            defer { app.terminate() }
+
+            let skipByID = app.descendants(matching: .any)["auth-skip"]
+            if skipByID.waitForExistence(timeout: 3) {
+                skipByID.tap()
+            }
+            XCTAssertTrue(app.descendants(matching: .any)["discover-root"].waitForExistence(timeout: 15))
+            RunLoop.current.run(until: Date().addingTimeInterval(4.0))
+
+            let scheduleSection = app.descendants(matching: .any)["discover-schedule-section"].firstMatch
+            // Gentle half-screen drag puts 今日放送时刻 right in the middle of the viewport.
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.34))
+            start.press(forDuration: 0.05, thenDragTo: end)
+            RunLoop.current.run(until: Date().addingTimeInterval(1.2))
+            XCTAssertTrue(scheduleSection.waitForExistence(timeout: 6))
+            attachScreenshot(named: "ios-live-discover-schedule-\(label)")
+
+            if label == "dark" {
+                // Swipe horizontally across the schedule rail to inspect evening / post-midnight / untimed cards.
+                let railRight = app.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.48))
+                let railLeft = app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.48))
+                for _ in 0..<2 {
+                    railRight.press(forDuration: 0.05, thenDragTo: railLeft)
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+                }
+                attachScreenshot(named: "ios-live-discover-schedule-tail-dark")
+            }
+
+            // Launch Search tab directly to inspect 热门厂牌与影人 and monogram fallback.
+            app.terminate()
+            let searchApp = XCUIApplication()
+            searchApp.launchArguments = [modeArg, "--demo-skip-auth", "--demo-tab", "search"]
+            searchApp.launchEnvironment["DOKI_UI_TESTING"] = "1"
+            searchApp.launchEnvironment["DOKI_USE_PROVISIONED_SERVICES"] = "1"
+            searchApp.launch()
+            defer { searchApp.terminate() }
+
+            let skipSearch = searchApp.descendants(matching: .any)["auth-skip"]
+            if skipSearch.waitForExistence(timeout: 2) {
+                skipSearch.tap()
+            }
+            XCTAssertTrue(searchApp.descendants(matching: .any)["search-root"].waitForExistence(timeout: 12))
+            RunLoop.current.run(until: Date().addingTimeInterval(2.5))
+            attachScreenshot(named: "ios-live-search-spotlight-\(label)")
+
+            if label == "light" {
+                let searchField = searchApp.searchFields.firstMatch
+                if searchField.waitForExistence(timeout: 6) {
+                    searchField.tap()
+                    searchField.typeText("反田誠二\n")
+                    RunLoop.current.run(until: Date().addingTimeInterval(4.0))
+                    attachScreenshot(named: "ios-live-search-monogram-light")
+                }
+            }
+        }
+    }
 }

@@ -299,6 +299,39 @@ struct EntitySearchModelTests {
         #expect(featured.map(\.id) != shuffled.map(\.id))
     }
 
+    @Test func featuredIdleEntitiesOmitAvatarlessDynamicCreatorsAndLogolessStudios() async throws {
+        let transport = MockEntitySearchTransport { request in
+            Self.jsonResponse(url: request.url!, object: ["total": 0, "data": []])
+        }
+        let (suite, defaults, app) = makeApp(transport: transport)
+        defer {
+            app.catalogDB.clear()
+            app.contentStore.clear()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let sampleSubject = try #require(app.library.subjects.first)
+        app.catalogSubjects[sampleSubject.id] = sampleSubject
+        app.catalogPopular = [sampleSubject.id]
+        app.staffCredits[sampleSubject.id] = [
+            CatalogCredit(id: 90101, name: "反田誠二", type: 1, relation: "监督", images: nil),
+            CatalogCredit(
+                id: 90102,
+                name: "有照监督",
+                type: 1,
+                relation: "监督",
+                images: .init(large: "https://lain.bgm.tv/pic/crt/l/director.jpg")
+            ),
+            CatalogCredit(id: 90201, name: "无标制作委员会", type: 2, relation: "制作", images: nil)
+        ]
+
+        let featured = app.featuredIdleSearchEntities(studioLimit: 6, creatorLimit: 6, rotationSeed: 0)
+        #expect(!featured.contains { $0.bangumiID == 90101 })
+        #expect(!featured.contains { $0.bangumiID == 90201 })
+        #expect(featured.contains { $0.bangumiID == 90102 })
+        #expect(featured.allSatisfy { $0.imageURL != nil })
+    }
+
     @Test func aiSearchExpandsNicknameGroundsRealVoiceActorAndCachesResult() async throws {
         let expandCalls = AttemptCounter()
         let transport = MockEntitySearchTransport { request in

@@ -332,7 +332,11 @@ struct DiscoverView: View {
                         items: schedule.items.map { item in
                             TVWallItem(
                                 id: "discovery-schedule-\(item.subject.id)",
-                                label: "\(item.subject.title)，\(item.timeLabel)，\(item.statusLabel)",
+                                label: [
+                                    item.subject.title,
+                                    item.hasDistinctTimeBadge ? item.timeLabel : nil,
+                                    item.statusLabel
+                                ].compactMap { $0 }.joined(separator: "，"),
                                 poster: true,
                                 previewSubjectID: item.subject.id,
                                 revision: AnyHashable(item),

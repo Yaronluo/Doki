@@ -1035,12 +1035,12 @@ private struct TVSearchEntityCard: View {
                 }
                 .frame(width: 72, height: 72)
                 .clipShape(logoShape)
-            } else {
+            } else if let imageURL = entity.imageURL {
                 DokiArtworkView(
                     assetName: nil,
                     title: entity.displayName,
                     accentHex: entity.accentHex,
-                    remoteURL: entity.imageURL,
+                    remoteURL: imageURL,
                     retainWhileLoading: true,
                     imageAlignment: .top,
                     pixelLimit: 240,
@@ -1048,6 +1048,28 @@ private struct TVSearchEntityCard: View {
                 )
                 .frame(width: 72, height: 72)
                 .clipShape(Circle())
+            } else {
+                ZStack {
+                    Circle()
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    accent.opacity(focused ? 0.26 : (colorScheme == .dark ? 0.34 : 0.18)),
+                                    accent.opacity(focused ? 0.14 : (colorScheme == .dark ? 0.16 : 0.09))
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                    Text(entity.monogram)
+                        .font(.system(size: 28, weight: .bold, design: .rounded))
+                        .foregroundStyle(focused ? primaryText : (colorScheme == .dark ? Color.white.opacity(0.92) : accent))
+                        .lineLimit(1)
+                }
+                .frame(width: 72, height: 72)
+                .overlay {
+                    Circle().strokeBorder(accent.opacity(focused ? 0.36 : 0.24), lineWidth: 1)
+                }
             }
 
             VStack(alignment: .leading, spacing: 5) {

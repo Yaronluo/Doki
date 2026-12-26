@@ -514,10 +514,18 @@ public struct CatalogSubject: Codable, Sendable {
             wish: collection?.wish ?? fallback?.statistics?.wish, collected: collection?.collect ?? fallback?.statistics?.collected)
         return result
     }
+    /// Rejects Bangumi's built-in "TEXT ONLY / no icon" placeholder images so callers
+    /// can cleanly fall back to local monograms or omit artwork-less showcase cards.
+    public static func isBangumiPlaceholderImagePath(_ path: String) -> Bool {
+        let lower = path.lowercased()
+        return lower.contains("/img/no_icon") || lower.contains("/img/info_only")
+    }
+
     public static func approvedImage(_ raw: String?) -> URL? {
         guard let raw, var parts = URLComponents(string: raw), let host = parts.host?.lowercased(),
               ["lain.bgm.tv", "lain.bangumi.tv"].contains(host), parts.user == nil, parts.password == nil,
-              parts.port == nil, ["http", "https"].contains(parts.scheme) else { return nil }
+              parts.port == nil, ["http", "https"].contains(parts.scheme),
+              !isBangumiPlaceholderImagePath(parts.path) else { return nil }
         parts.scheme = "https"
         return parts.url
     }

@@ -170,6 +170,7 @@ public extension AppModel {
                         ?? studioLogoOverrides[credit.id]
                         ?? cachedStudioLogoURL(personID: credit.id)
                         ?? creditRawImage
+                    guard let img else { continue }
                     let entity = SearchEntityResult(
                         id: key,
                         kind: .studio,
@@ -247,10 +248,13 @@ public extension AppModel {
 
         func record(personID: Int, name: String, role: String, kind: SearchEntityResult.Kind, imageURL: URL?, weight: Int) {
             guard personID > 0, !name.isEmpty else { return }
-            let curated = DiscoveryCuration.creators.first { $0.personID == personID }
+            let curated = DiscoveryCuration.searchSpotlightCreators.first { $0.personID == personID }
             let finalName = curated?.name ?? name
             let finalImage = imageURL
+                ?? curatedCreatorAvatars[personID]
                 ?? curated?.defaultAvatarURL.flatMap { bangumiRoutePolicy.imageURL($0) ?? CatalogCredit.approvedCreditImage($0) }
+            // Idle spotlight cards are visual showcase slots: omit creators without a real avatar.
+            guard let finalImage else { return }
             let entity = SearchEntityResult(
                 id: "person-\(personID)",
                 kind: kind,

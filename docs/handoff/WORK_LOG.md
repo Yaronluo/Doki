@@ -2,6 +2,18 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-18）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2026-12-26 · SEARCH-SPOTLIGHT-SCHEDULE-FIX-001 · 治理搜索「热门厂牌与影人」无图占位与首页「今日放送时刻」星期错位/重复角标/伪在追高亮
+
+- 需求与背景：用户截图反馈两项视觉与数据异常：① 搜索页「热门厂牌与影人」中动态抓出的幕后制作人员（如「反田誠二」）因确实无照片显示灰色通用人头剪影，与旁侧透明厂牌 Logo 格格不入；② 首页「今日放送时刻」仅极少数番有时间（如 `01:00`），其余新番缺失时间且上下胶囊重复写着「今日放送」，其中某张卡片还突兀变为全套亮粉色并错标「今日在追」。
+- 根因与核心改动（[`EntitySearch.swift`](../../Packages/DokiCore/Sources/DokiCore/EntitySearch.swift)、[`EntitySearchModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/EntitySearchModel.swift)、[`CatalogClient.swift`](../../Packages/DokiCore/Sources/DokiCore/CatalogClient.swift)、[`BangumiRoute.swift`](../../Packages/DokiCore/Sources/DokiCore/BangumiRoute.swift)、[`DiscoveryCuration.swift`](../../Packages/DokiCore/Sources/DokiCore/DiscoveryCuration.swift)、[`DiscoveryCurationModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/DiscoveryCurationModel.swift)、[`IOSSearchView.swift`](../../App/iOS/Screens/IOSSearchView.swift)、[`MacSearchView.swift`](../../App/macOS/Screens/MacSearchView.swift)、[`SearchView.swift`](../../App/tvOS/Screens/Search/SearchView.swift)、[`IOSDiscoverCurationCards.swift`](../../App/iOS/Screens/IOSDiscoverCurationCards.swift)、[`SharedDiscoverCurationComponents.swift`](../../App/AppleShared/Screens/SharedDiscoverCurationComponents.swift)、[`TVDiscoverCurationCards.swift`](../../App/tvOS/Screens/Discover/TVDiscoverCurationCards.swift)、[`DiscoverView.swift`](../../App/tvOS/Screens/Discover/DiscoverView.swift)）：
+  - **搜索推荐位有图门禁 + Bangumi 占位图过滤 + 语义色首字徽章**：在 `CatalogSubject.approvedImage` 与 `BangumiRoutePolicy.imageURL` 统一过滤 Bangumi 内置占位图路径（`/img/no_icon*`、`/img/info_only*`，实测拦截 `反田誠二` 的粉色小电视 `TEXT ONLY` 图）；`EntitySearchModel` 与 `EntitySearchMatcher.featuredIdleEntities` 仅允许带真实头像/Logo 的动态条目进入「热门厂牌与影人」展示位（同时扩充 `searchSpotlightCreators` 22 人查找与 `curatedCreatorAvatars` 兜底）；新增 `SearchEntityResult.monogram` 并在 iOS/macOS/tvOS 搜索结果中将无头像人物的灰人剪影升级为职业语义色柔和圆形首字徽章。
+  - **首页「今日放送时刻」星期编号修复、跨午夜解析与单/双胶囊治理**：修复 `DiscoveryCurationModel.discoverSchedule` 将 `catalogDays` 的 Apple 星期编号（`1=周日…7=周六`）直接传给期望 ISO 编号（`1=周一…7=周日`）的 `BgmlistAiring.shortLabel(for:)` 导致绝大多数当日新番退化为无时间、而跨午夜番反而撞号错判「今日已播」的 Bug，并显式传入 `sortMinutes`；收紧 `DiscoveryCuration.buildScheduleItems` 仅允许今日有明确时刻且未播出的条目成为 `isNext`（`下一部将播`），公共未追条目绝不显示「今日在追」；新增 `DiscoveryScheduleItem.hasDistinctTimeBadge`，无精确时刻卡片隐藏重复的顶部胶囊仅保留单一左下胶囊（`今日更新` / `在追 · 今日更新`），三端卡片移除未聚焦状态的突兀粗粉边框。
+- 验证：
+  - 主机单测（`acceptance.py test SEARCH-SPOTLIGHT-SCHEDULE-FIX-001 --host`）：`DokiAppCore` **284/284**、`DokiCore` **561/561**、`DokiPlayback` **59/59**、`DokiUI` **8/8**、`DokiDanmaku` **102/102**，合计 **1,014/1,014** 全绿（新增占位图过滤、推荐位无图门禁、中英文首字徽章、Apple→ISO 星期换算、跨午夜待播与无时间单胶囊单测）。
+  - iOS 单元与真实联网视觉验收：`DokiiOSTests/IOSDesignSystemTests` **26/26**（`runs/xctest-9bc533f8627c.json`）；新增实网 opt-in 用例 `BrowseSmokeUITests/testLiveDiscoverScheduleAndSearchSpotlight`（`DOKI_LIVE_UI=1`，`runs/xctest-57e1a1bfb160.json`）**1/1** 通过，并实看 6 张真实联网终图（浅/深色首页「今日放送时刻」前段与晚间段恢复 `08:30`/`15:29`/`21:30`/`22:00`/`22:25` 真实时刻且无重复/伪在追/粗粉框；浅/深色搜索「热门厂牌与影人」全员真实 Logo/人像；搜索「反田誠二」渲染为柔和淡紫圆形「反」徽章）。
+  - macOS 与 tvOS 复验：`DokiMacTests/BrowseModelTests` + `BrowseRenderingSnapshotTests` **30/30**（`runs/xctest-e46a960764d4.json`，含离屏快照实看，fixture 数据）；`DokiTVTests/CalendarTimesModelTests` **3/3**（`runs/xctest-6600b7326378.json`）。
+  - 收口门禁：`acceptance.py check SEARCH-SPOTLIGHT-SCHEDULE-FIX-001`（`verified`）、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check` 全绿；已裁剪本任务旧 `.xcresult` 保留最新 2 份；未执行 Git commit/push，未重装实体机。
+
 ## 2026-12-26 · IOS-PLAYER-AI-DRAWER-REDESIGN-001 · 重设计 iPhone 播放器看板娘陪看抽屉（原生 Liquid Glass、单层顶栏、悬浮胶囊输入与一体横滑实体卡）
 
 - 需求与背景：用户截图反馈横屏 iPhone 播放器内的看板娘陪看弹窗不好看，存在双层顶栏+红配绿快捷胶囊条占高过重、两条硬分割线腰斩滚动文字、材质发闷且不支持右滑关闭、以及附带实体卡片被拍扁为 4 根等宽无图纯文字灰条（占满半屏且不可交互）等问题。

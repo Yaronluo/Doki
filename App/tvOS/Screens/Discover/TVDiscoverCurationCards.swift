@@ -173,21 +173,23 @@ struct TVScheduleCard: View {
                 .clipShape(RoundedRectangle(cornerRadius: DokiTheme.cardRadius, style: .continuous))
 
                 VStack {
-                    HStack {
-                        HStack(spacing: 6) {
-                            if item.isNext {
-                                Circle().fill(TVDesignTokens.accent(for: .dark)).frame(width: 8, height: 8)
+                    if item.hasDistinctTimeBadge {
+                        HStack {
+                            HStack(spacing: 6) {
+                                if item.isNext {
+                                    Circle().fill(TVDesignTokens.accent(for: .dark)).frame(width: 8, height: 8)
+                                }
+                                Text(item.timeLabel)
+                                    .font(.system(size: 17, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
                             }
-                            Text(item.timeLabel)
-                                .font(.system(size: 17, weight: .bold, design: .rounded))
-                                .monospacedDigit()
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color.black.opacity(0.78), in: Capsule())
+                            .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 1))
+                            Spacer()
                         }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color.black.opacity(0.78), in: Capsule())
-                        .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 1))
-                        Spacer()
                     }
                     Spacer()
                     HStack {
@@ -211,9 +213,6 @@ struct TVScheduleCard: View {
                 if focused {
                     RoundedRectangle(cornerRadius: DokiTheme.cardRadius, style: .continuous)
                         .strokeBorder(ring, lineWidth: 3.5)
-                } else if item.isNext {
-                    RoundedRectangle(cornerRadius: DokiTheme.cardRadius, style: .continuous)
-                        .strokeBorder(TVDesignTokens.accent(for: scheme).opacity(0.78), lineWidth: 2)
                 } else {
                     RoundedRectangle(cornerRadius: DokiTheme.cardRadius, style: .continuous)
                         .strokeBorder(TVDesignTokens.specularRim(for: scheme), lineWidth: 1)

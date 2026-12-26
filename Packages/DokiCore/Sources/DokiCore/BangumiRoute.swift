@@ -468,12 +468,13 @@ public final class BangumiRoutePolicy: @unchecked Sendable {
         return parts.url
     }
 
-    /// 把图床地址映射到当前线路。只接受已知的 `lain.*` 域名。
+    /// 把图床地址映射到当前线路。只接受已知的 `lain.*` 域名，并过滤 Bangumi 默认占位图。
     public func imageURL(_ raw: String?) -> URL? {
         guard let raw, var parts = URLComponents(string: raw),
               let host = parts.host?.lowercased(),
               parts.user == nil, parts.password == nil, parts.port == nil,
-              let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return nil }
+              let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              !CatalogSubject.isBangumiPlaceholderImagePath(parts.path) else { return nil }
         let (hosts, target) = withLock { (knownImageHostsLocked(), currentImageHostLocked()) }
         guard hosts.contains(host) else { return nil }
         parts.scheme = "https"

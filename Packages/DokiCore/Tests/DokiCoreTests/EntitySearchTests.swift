@@ -175,6 +175,59 @@ struct EntitySearchTests {
         #expect(batchA.map(\.id) != batchB.map(\.id))
         #expect(batchA.map(\.id) != batchShuffled.map(\.id))
         #expect(batchA.filter(\.isStudio).allSatisfy { $0.imageURL != nil })
+        #expect(batchA.allSatisfy { $0.imageURL != nil })
+    }
+
+    @Test func featuredIdleEntitiesSkipActiveEntriesWithoutArtwork() {
+        let missingCreator = SearchEntityResult(
+            id: "person-99901",
+            kind: .staff,
+            bangumiID: 99901,
+            displayName: "无图监督",
+            subtitle: "监督 · 热播参演",
+            imageURL: nil
+        )
+        let validCreator = SearchEntityResult(
+            id: "person-99902",
+            kind: .staff,
+            bangumiID: 99902,
+            displayName: "有图监督",
+            subtitle: "监督 · 热播参演",
+            imageURL: URL(string: "https://lain.bgm.tv/pic/crt/l/valid.jpg")
+        )
+        let missingStudio = SearchEntityResult(
+            id: "person-88801",
+            kind: .studio,
+            bangumiID: 88801,
+            displayName: "无标出版社",
+            subtitle: "本季热播厂牌",
+            imageURL: nil
+        )
+        let featured = EntitySearchMatcher.featuredIdleEntities(
+            studioLimit: 6,
+            creatorLimit: 6,
+            at: Date(timeIntervalSince1970: 1_760_000_000),
+            rotationSeed: 0,
+            activeStudios: [missingStudio],
+            activeCreators: [missingCreator, validCreator]
+        )
+        #expect(!featured.contains { $0.id == missingCreator.id })
+        #expect(!featured.contains { $0.id == missingStudio.id })
+        #expect(featured.contains { $0.id == validCreator.id })
+        #expect(featured.allSatisfy { $0.imageURL != nil })
+    }
+
+    @Test func entityMonogramFormatsCJKAndLatinNames() {
+        let cjk = SearchEntityResult(id: "p-1", kind: .staff, bangumiID: 1, displayName: "反田誠二", subtitle: "监督")
+        let kana = SearchEntityResult(id: "p-2", kind: .staff, bangumiID: 2, displayName: "ヨルシカ", subtitle: "音乐")
+        let latinTwo = SearchEntityResult(id: "p-3", kind: .staff, bangumiID: 3, displayName: "Yoko Kanno", subtitle: "音乐")
+        let latinOne = SearchEntityResult(id: "p-4", kind: .voiceActor, bangumiID: 4, displayName: "Aimer", subtitle: "歌手")
+        let empty = SearchEntityResult(id: "p-5", kind: .staff, bangumiID: 5, displayName: "   ", subtitle: "")
+        #expect(cjk.monogram == "反")
+        #expect(kana.monogram == "ヨ")
+        #expect(latinTwo.monogram == "YK")
+        #expect(latinOne.monogram == "AI")
+        #expect(empty.monogram == "?")
     }
 
     @Test func japaneseKanjiQueryVariantCoversCommonVoiceActors() {
