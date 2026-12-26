@@ -9,7 +9,7 @@ import DokiAppCore
 
 @MainActor
 private final class ChatScrollTracker {
-    var distanceFromBottom: CGFloat = 0
+    var isNearBottom: Bool = true
     var isScrollable: Bool = false
     var isOverscrolledPastBottom: Bool = false
     var anchoredSessionID: String?
@@ -34,6 +34,8 @@ struct IOSAIChatView: View {
     /// Defers mounting a non-empty message list to the next frame so the glass stage,
     /// floating top chrome, and composer appear instantaneously when tapping the avatar.
     var deferInitialStream: Bool = false
+    /// Optional test/preview hook to start a specific message's reasoning panel expanded.
+    var initiallyExpandedReasoningMessageID: String? = nil
     var onClose: () -> Void
     var onOpenSettings: () -> Void
     var onNavigateRoute: ((AppRoute) -> Void)? = nil
@@ -99,6 +101,7 @@ struct IOSAIChatView: View {
         zoomCoordinator: IOSZoomCoordinator? = nil,
         canPullToDismiss: Bool = false,
         deferInitialStream: Bool = false,
+        initiallyExpandedReasoningMessageID: String? = nil,
         onClose: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void,
         onNavigateRoute: ((AppRoute) -> Void)? = nil,
@@ -114,6 +117,7 @@ struct IOSAIChatView: View {
         self.zoomCoordinator = zoomCoordinator
         self.canPullToDismiss = canPullToDismiss
         self.deferInitialStream = deferInitialStream
+        self.initiallyExpandedReasoningMessageID = initiallyExpandedReasoningMessageID
         self.onClose = onClose
         self.onOpenSettings = onOpenSettings
         self.onNavigateRoute = onNavigateRoute
@@ -1046,8 +1050,8 @@ struct IOSAIChatView: View {
     // MARK: - Message Stream (Soft Bubble Conversation + Rich Cards)
 
     private struct ChatScrollSnapshot: Equatable {
-        let offsetY: Int
-        let distanceFromBottom: Int
+        let isNearBottom: Bool
+        let isAwayFromBottom: Bool
         let isScrollable: Bool
         let isOverscrolledPastBottom: Bool
     }
@@ -1125,43 +1129,38 @@ struct IOSAIChatView: View {
                     if newPhase == .interacting {
                         // Immediately yield control to the user's finger: cancel any
                         // queued auto-follow or settle scroll so we never fight gestures.
+                        isAutoFollowEnabled = false
                         pendingAutoScrollTask?.cancel()
                         pendingAutoScrollTask = nil
                         pendingOverscrollClampTask?.cancel()
                         pendingOverscrollClampTask = nil
-                    } else if newPhase == .idle && scrollTracker.distanceFromBottom <= Self.reengageAutoFollowThreshold {
+                    } else if newPhase == .idle && scrollTracker.isNearBottom {
                         isAutoFollowEnabled = true
                     }
                 }
                 .onScrollGeometryChange(for: ChatScrollSnapshot.self) { geo in
-                    ChatScrollSnapshot(
-                        offsetY: Int(geo.contentOffset.y.rounded()),
-                        distanceFromBottom: Int(Self.bottomDistance(geometry: geo).rounded()),
+                    let dist = Self.bottomDistance(geometry: geo)
+                    return ChatScrollSnapshot(
+                        isNearBottom: dist <= Self.reengageAutoFollowThreshold,
+                        isAwayFromBottom: dist > 120,
                         isScrollable: Self.isScrollableContent(geometry: geo),
                         isOverscrolledPastBottom: Self.isOverscrolledPastBottom(geometry: geo)
                     )
-                } action: { oldSnap, newSnap in
-                    scrollTracker.distanceFromBottom = CGFloat(newSnap.distanceFromBottom)
+                } action: { _, newSnap in
+                    scrollTracker.isNearBottom = newSnap.isNearBottom
                     scrollTracker.isScrollable = newSnap.isScrollable
                     scrollTracker.isOverscrolledPastBottom = newSnap.isOverscrolledPastBottom
-                    let away = newSnap.distanceFromBottom > 120
-                    if away != isAwayFromBottom {
-                        isAwayFromBottom = away
+                    if newSnap.isAwayFromBottom != isAwayFromBottom {
+                        isAwayFromBottom = newSnap.isAwayFromBottom
                     }
-                    if scrollPhase == .interacting {
-                        // Detach auto-follow as soon as the user drags upward or moves
-                        // off the bottom edge—never wait for a 96pt drag threshold.
-                        if newSnap.offsetY < oldSnap.offsetY - 1 || newSnap.distanceFromBottom > Int(Self.reengageAutoFollowThreshold) {
+                    if scrollPhase == .interacting || scrollPhase == .decelerating {
+                        if !newSnap.isNearBottom {
                             isAutoFollowEnabled = false
                             pendingAutoScrollTask?.cancel()
                             pendingAutoScrollTask = nil
                         }
-                    } else if scrollPhase == .decelerating {
-                        if newSnap.distanceFromBottom > Int(Self.reengageAutoFollowThreshold) {
-                            isAutoFollowEnabled = false
-                        }
                     } else if scrollPhase == .idle {
-                        if newSnap.distanceFromBottom <= Int(Self.reengageAutoFollowThreshold) {
+                        if newSnap.isNearBottom {
                             isAutoFollowEnabled = true
                         }
                         if scrollTracker.anchoredSessionID != sessionID {
@@ -1169,7 +1168,7 @@ struct IOSAIChatView: View {
                             lastScrolledConversationID = sessionID
                             if newSnap.isOverscrolledPastBottom {
                                 scheduleOverscrollClamp(proxy, isScrollable: newSnap.isScrollable)
-                            } else if isAutoFollowEnabled && newSnap.isScrollable && newSnap.distanceFromBottom > 12 {
+                            } else if isAutoFollowEnabled && newSnap.isScrollable && !newSnap.isNearBottom {
                                 scheduleInitialBottomAnchor(proxy)
                             }
                         } else if newSnap.isOverscrolledPastBottom {
@@ -1194,24 +1193,18 @@ struct IOSAIChatView: View {
                         scrollToBottom(proxy, animated: !ai.isStreaming)
                     }
                 }
-                .onChange(of: ai.messages.last?.content.count ?? 0) { _, _ in
-                    if ai.isStreaming {
-                        scheduleAutoFollowScroll(proxy)
-                    }
-                }
-                .onChange(of: ai.messages.last?.reasoningContent?.count ?? 0) { _, _ in
-                    if ai.isStreaming {
-                        scheduleAutoFollowScroll(proxy)
-                    }
-                }
                 .onChange(of: ai.messages.last?.richCards.count ?? 0) { _, count in
                     if count > 0 && isAutoFollowEnabled && scrollPhase == .idle {
                         scheduleAutoFollowScroll(proxy, immediate: true, animated: true)
                     }
                 }
-                .onChange(of: ai.activeToolStatus) { _, _ in
-                    if ai.isStreaming {
-                        scheduleAutoFollowScroll(proxy)
+                .background {
+                    // Isolated observer so per-delta ticks only schedule scroll follow
+                    // without subscribing the whole `IOSAIChatView` body to `activeStream`.
+                    IOSAIStreamAutoFollowObserver(activeStream: ai.activeStream) {
+                        if ai.isStreaming {
+                            scheduleAutoFollowScroll(proxy)
+                        }
                     }
                 }
 
@@ -1281,17 +1274,25 @@ struct IOSAIChatView: View {
         IOSAIMessageRow(
             model: model,
             message: message,
+            activeStream: (isLastMessage && message.state == .streaming) ? ai.activeStream : nil,
             persona: rowPersona,
             showSpeakerHeader: showSpeakerHeader,
-            activeToolStatus: isLastMessage ? ai.activeToolStatus : nil,
+            fallbackActiveToolStatus: (isLastMessage && message.state == .streaming) ? ai.activeToolStatus : nil,
             scheme: scheme,
             isCopied: copiedMessageID == message.id,
             animateEntrance: isNewlyAdded,
+            initiallyExpandedReasoning: initiallyExpandedReasoningMessageID == message.id,
             zoomNamespace: zoomNamespace,
             zoomCoordinator: zoomCoordinator,
             imageZoomNamespace: aiSheetZoom,
             onCopy: {
-                UIPasteboard.general.string = message.visibleText
+                let copyText: String = {
+                    if isLastMessage && message.state == .streaming && ai.activeStream.messageID == message.id {
+                        return ai.activeStream.content
+                    }
+                    return message.visibleText
+                }()
+                UIPasteboard.general.string = copyText
                 withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
                     copiedMessageID = message.id
                 }
@@ -1743,17 +1744,44 @@ struct IOSAIChatView: View {
 
 }
 
+// MARK: - Isolated Streaming Auto-Follow Observer
+
+/// Subscribes only to `activeStream.textUpdateTick` and `activeStream.activeToolStatus`
+/// so high-frequency streaming deltas trigger throttled bottom follow without invalidating
+/// the outer `IOSAIChatView` body or any historical message rows.
+private struct IOSAIStreamAutoFollowObserver: View {
+    let activeStream: AIActiveStreamState
+    let onContentAdvanced: () -> Void
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: activeStream.textUpdateTick) { _, _ in
+                onContentAdvanced()
+            }
+            .onChange(of: activeStream.activeToolStatus) { _, _ in
+                onContentAdvanced()
+            }
+    }
+}
+
 // MARK: - Bubble Message Row
 
 private struct IOSAIMessageRow: View {
     @Bindable var model: AppModel
     let message: AIMessageRecord
+    /// Non-nil only for the single actively streaming assistant row, isolating all
+    /// high-frequency token updates from historical rows and the parent chat view.
+    let activeStream: AIActiveStreamState?
     let persona: AIPersona
     let showSpeakerHeader: Bool
-    let activeToolStatus: String?
+    let fallbackActiveToolStatus: String?
     let scheme: ColorScheme
     let isCopied: Bool
     let animateEntrance: Bool
+    var initiallyExpandedReasoning: Bool = false
     var zoomNamespace: Namespace.ID? = nil
     var zoomCoordinator: IOSZoomCoordinator? = nil
     let imageZoomNamespace: Namespace.ID
@@ -1767,12 +1795,94 @@ private struct IOSAIMessageRow: View {
     let onRequestSourceSearch: (String) -> Void
     let onApplyReviewDraft: (AIReviewDraftCardData) -> Void
 
-    @State private var isReasoningExpanded = false
+    @State private var isReasoningExpanded: Bool
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @Environment(\.dokiReduceMotion) private var reduceMotion
 
+    init(
+        model: AppModel,
+        message: AIMessageRecord,
+        activeStream: AIActiveStreamState?,
+        persona: AIPersona,
+        showSpeakerHeader: Bool,
+        fallbackActiveToolStatus: String?,
+        scheme: ColorScheme,
+        isCopied: Bool,
+        animateEntrance: Bool,
+        initiallyExpandedReasoning: Bool = false,
+        zoomNamespace: Namespace.ID? = nil,
+        zoomCoordinator: IOSZoomCoordinator? = nil,
+        imageZoomNamespace: Namespace.ID,
+        onCopy: @escaping () -> Void,
+        onOpenImage: @escaping (AIImageAttachment, String) -> Void,
+        onRetry: (() -> Void)?,
+        onNavigate: @escaping (AppRoute) -> Void,
+        onPlaySubject: @escaping (Subject) -> Void,
+        onPreviewSubscriptions: @escaping ([AISourceCandidateCardData]) -> Void,
+        onRetrySourceKeyword: @escaping (String, String) -> Void,
+        onRequestSourceSearch: @escaping (String) -> Void,
+        onApplyReviewDraft: @escaping (AIReviewDraftCardData) -> Void
+    ) {
+        self._model = Bindable(model)
+        self.message = message
+        self.activeStream = activeStream
+        self.persona = persona
+        self.showSpeakerHeader = showSpeakerHeader
+        self.fallbackActiveToolStatus = fallbackActiveToolStatus
+        self.scheme = scheme
+        self.isCopied = isCopied
+        self.animateEntrance = animateEntrance
+        self.initiallyExpandedReasoning = initiallyExpandedReasoning
+        self.zoomNamespace = zoomNamespace
+        self.zoomCoordinator = zoomCoordinator
+        self.imageZoomNamespace = imageZoomNamespace
+        self.onCopy = onCopy
+        self.onOpenImage = onOpenImage
+        self.onRetry = onRetry
+        self.onNavigate = onNavigate
+        self.onPlaySubject = onPlaySubject
+        self.onPreviewSubscriptions = onPreviewSubscriptions
+        self.onRetrySourceKeyword = onRetrySourceKeyword
+        self.onRequestSourceSearch = onRequestSourceSearch
+        self.onApplyReviewDraft = onApplyReviewDraft
+        self._isReasoningExpanded = State(initialValue: initiallyExpandedReasoning)
+    }
+
+    private var isLiveStreamBound: Bool {
+        message.state == .streaming && activeStream?.messageID == message.id
+    }
+
+    private var liveVisibleText: String {
+        if isLiveStreamBound, let stream = activeStream {
+            return stream.content
+        }
+        return message.visibleText
+    }
+
+    private var liveReasoningContent: String {
+        if isLiveStreamBound, let stream = activeStream {
+            return stream.reasoningContent
+        }
+        return message.reasoningContent ?? ""
+    }
+
+    private var liveActiveToolStatus: String? {
+        guard message.state == .streaming else { return nil }
+        if isLiveStreamBound, let stream = activeStream {
+            return stream.activeToolStatus ?? fallbackActiveToolStatus
+        }
+        return fallbackActiveToolStatus
+    }
+
+    private var liveToolStatusNotes: [String] {
+        if isLiveStreamBound, let stream = activeStream, !stream.toolStatusNotes.isEmpty {
+            return stream.toolStatusNotes
+        }
+        return message.toolStatusNotes
+    }
+
     private var hasWideMarkdownContent: Bool {
-        let text = message.visibleText
+        let text = liveVisibleText
         return text.contains("\n|") || text.hasPrefix("|") || text.contains("```")
     }
 
@@ -1847,12 +1957,19 @@ private struct IOSAIMessageRow: View {
     }
 
     private var assistantBubbleBlock: some View {
+        let visibleText = liveVisibleText
+        let reasoning = liveReasoningContent
+        let activeTool = liveActiveToolStatus
+        let toolNotes = liveToolStatusNotes
+        let isStreaming = (message.state == .streaming)
+        let showProcessSection = !reasoning.isEmpty
+            || !toolNotes.isEmpty
+            || activeTool != nil
+            || (isStreaming && visibleText.isEmpty)
         let trailingBreathingRoom: CGFloat = hasWideMarkdownContent ? 10 : 34
-        let hasBubbleBody = (message.reasoningContent?.isEmpty == false)
-            || (activeToolStatus != nil && message.state == .streaming)
-            || !message.toolStatusNotes.isEmpty
-            || !message.visibleText.isEmpty
-            || message.state == .streaming
+        let shouldExpandBubbleWidth = isReasoningExpanded
+            || (showProcessSection && !visibleText.isEmpty)
+        let hasBubbleBody = showProcessSection || !visibleText.isEmpty
 
         return VStack(alignment: .leading, spacing: 8) {
             if showSpeakerHeader || message.state == .cancelled {
@@ -1875,27 +1992,35 @@ private struct IOSAIMessageRow: View {
             if hasBubbleBody {
                 HStack(alignment: .top, spacing: 0) {
                     VStack(alignment: .leading, spacing: 10) {
-                        if let activeToolStatus, message.state == .streaming {
-                            IOSAIAnimatedToolStatusLabel(status: activeToolStatus)
-                                .transition(.opacity)
-                        } else if hasProcessMetadata {
-                            processDisclosure
+                        if showProcessSection {
+                            IOSAIProcessSection(
+                                reasoning: reasoning,
+                                toolStatusNotes: toolNotes,
+                                activeToolStatus: activeTool,
+                                isStreaming: isStreaming,
+                                hasVisibleReply: !visibleText.isEmpty,
+                                isExpanded: $isReasoningExpanded,
+                                scheme: scheme,
+                                reduceMotion: reduceMotion
+                            )
                         }
 
-                        if !message.visibleText.isEmpty {
+                        if showProcessSection && !visibleText.isEmpty {
+                            Rectangle()
+                                .fill(scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
+                                .frame(height: 0.5)
+                        }
+
+                        if !visibleText.isEmpty {
                             IOSAIMarkdownView(
-                                text: message.visibleText,
+                                text: visibleText,
                                 scheme: scheme,
                                 style: .editorial,
-                                expandsToFullWidth: false
-                            )
-                        } else if message.state == .streaming && activeToolStatus == nil {
-                            IOSAIAnimatedToolStatusLabel(
-                                status: message.reasoningContent == nil ? "正在思考…" : "正在生成回复…",
-                                font: .subheadline
+                                expandsToFullWidth: shouldExpandBubbleWidth
                             )
                         }
                     }
+                    .frame(maxWidth: shouldExpandBubbleWidth ? .infinity : nil, alignment: .leading)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 13)
                     .background(
@@ -1910,7 +2035,7 @@ private struct IOSAIMessageRow: View {
                             )
                     )
                     .contextMenu {
-                        if !message.visibleText.isEmpty {
+                        if !visibleText.isEmpty {
                             Button("复制", systemImage: "doc.on.doc", action: onCopy)
                         }
                         if let onRetry {
@@ -1995,106 +2120,308 @@ private struct IOSAIMessageRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+}
 
-    private var hasProcessMetadata: Bool {
-        (message.reasoningContent?.isEmpty == false) || !message.toolStatusNotes.isEmpty
+// MARK: - Unified Agent Process & Reasoning Section
+
+/// Unified single-header thinking & tool-execution panel modeled after modern AI
+/// chat clients (Claude / ChatGPT / DeepSeek):
+/// 1. Tool execution and reasoning share ONE persistent disclosure block so expanded
+///    reasoning never vanishes and reappears across multi-round tool calls.
+/// 2. Only one calm status line is ever shown while thinking or querying (never stacked
+///    duplicate pulse dots or contradictory "正在生成回复…" placeholders).
+/// 3. Expanded reasoning lives inside a height-capped, paragraph-segmented nested
+///    `ScrollView` that yields immediately on touch so reading never fights the outer
+///    chat stream or triggers whole-text CoreText re-layout jank.
+private struct IOSAIProcessSection: View {
+    let reasoning: String
+    let toolStatusNotes: [String]
+    let activeToolStatus: String?
+    let isStreaming: Bool
+    let hasVisibleReply: Bool
+    @Binding var isExpanded: Bool
+    let scheme: ColorScheme
+    let reduceMotion: Bool
+
+    private var hasReasoning: Bool { !reasoning.isEmpty }
+    private var hasExpandableDetails: Bool {
+        hasReasoning || !toolStatusNotes.isEmpty
+    }
+    private var isActivelyRunningProcess: Bool {
+        isStreaming && (activeToolStatus != nil || !hasVisibleReply)
     }
 
-    private var processDisclosureSummary: String {
-        let hasReasoning = (message.reasoningContent?.isEmpty == false)
-        let toolCount = message.toolStatusNotes.count
-        if message.state == .streaming && message.content.isEmpty && hasReasoning {
-            return toolCount > 0 ? "深度思考中 · 已完成 \(toolCount) 项查询" : "深度思考中"
+    private var summaryTitle: String {
+        let toolCount = toolStatusNotes.count
+        if let activeToolStatus, !activeToolStatus.isEmpty {
+            if isExpanded && hasExpandableDetails {
+                return hasReasoning ? "深度思考与查询中" : "查询资料中"
+            }
+            if toolCount > 0 {
+                return "\(activeToolStatus)（已完成 \(toolCount) 项）"
+            }
+            return activeToolStatus
+        }
+        if isStreaming && !hasVisibleReply {
+            if hasReasoning {
+                return toolCount > 0 ? "深度思考中 · 已完成 \(toolCount) 项查询" : "深度思考中"
+            }
+            if toolCount > 0 {
+                return "正在整理回复 · 已完成 \(toolCount) 项查询"
+            }
+            return "思考中…"
         }
         if hasReasoning && toolCount > 0 {
-            return "已思考 · 完成 \(toolCount) 项查询"
+            return "已深度思考 · 完成 \(toolCount) 项查询"
         }
-        if let reasoning = message.reasoningContent, !reasoning.isEmpty {
-            return "已深度思考 · \(reasoning.count) 字"
+        if hasReasoning {
+            return "已深度思考"
         }
         return "已完成 \(toolCount) 项查询"
     }
 
-    private var processDisclosure: some View {
-        let hasReasoning = (message.reasoningContent?.isEmpty == false)
-        let isThinkingLive = message.state == .streaming && message.content.isEmpty && hasReasoning
-
-        return VStack(alignment: .leading, spacing: 8) {
-            Button {
-                withAnimation(IOSAIMotion.animation(.smooth, reduceMotion: reduceMotion)) {
-                    isReasoningExpanded.toggle()
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    if isThinkingLive {
-                        IOSAIThinkingPulseDots(dotSize: 4)
-                    } else {
-                        Image(systemName: hasReasoning ? "brain.head.profile" : "checkmark.circle")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(hasReasoning ? Color.secondary : IOSPalette.accent)
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if hasExpandableDetails {
+                Button {
+                    withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
+                        isExpanded.toggle()
                     }
-                    if isThinkingLive {
-                        IOSAIShimmerText(text: processDisclosureSummary, font: .footnote, baseColor: .secondary)
-                            .lineLimit(1)
-                    } else {
-                        Text(processDisclosureSummary)
-                            .font(.footnote)
-                            .lineLimit(1)
-                    }
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(isReasoningExpanded ? 180 : 0))
+                } label: {
+                    headerLabel(showChevron: true)
                 }
-                .foregroundStyle(.secondary)
-                .padding(.vertical, 2)
-                .contentShape(Rectangle())
+                .buttonStyle(IOSAIPressableStyle(pressedScale: 0.98))
+                .accessibilityIdentifier("ios-ai-reasoning-toggle")
+            } else {
+                headerLabel(showChevron: false)
             }
-            .buttonStyle(IOSAIPressableStyle(pressedScale: 0.97))
-            .accessibilityIdentifier("ios-ai-reasoning-toggle")
 
-            if isReasoningExpanded {
-                HStack(alignment: .top, spacing: 10) {
-                    RoundedRectangle(cornerRadius: 1.5)
-                        .fill(Color.secondary.opacity(0.28))
-                        .frame(width: 2.5)
-                    VStack(alignment: .leading, spacing: 8) {
-                        if !message.toolStatusNotes.isEmpty {
-                            VStack(alignment: .leading, spacing: 5) {
-                                ForEach(message.toolStatusNotes, id: \.self) { note in
-                                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 9, weight: .bold))
-                                            .foregroundStyle(IOSPalette.accent)
-                                        Text(note)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                    }
-                                }
-                            }
-                        }
+            if isExpanded && hasExpandableDetails {
+                expandedBody
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .opacity.combined(with: .move(edge: .top))
+                    )
+            }
+        }
+    }
 
-                        if let reasoning = message.reasoningContent, !reasoning.isEmpty {
-                            Text(reasoning)
-                                .font(.footnote)
-                                .lineSpacing(3.5)
+    private func headerLabel(showChevron: Bool) -> some View {
+        HStack(spacing: 8) {
+            if isActivelyRunningProcess {
+                IOSAIProcessPulseDot(tint: IOSPalette.accent, size: 6.5)
+            } else {
+                Image(systemName: hasReasoning ? "sparkles" : "checkmark.circle")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(hasReasoning ? Color.secondary : IOSPalette.accent)
+                    .frame(width: 13)
+            }
+
+            if isActivelyRunningProcess {
+                IOSAIShimmerText(
+                    text: summaryTitle,
+                    font: .subheadline.weight(.medium),
+                    baseColor: .secondary
+                )
+                .lineLimit(1)
+            } else {
+                Text(summaryTitle)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            if showChevron {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .rotationEffect(.degrees(isExpanded ? 180 : 0))
+            }
+        }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+    }
+
+    private var expandedBody: some View {
+        let hasSteps = !toolStatusNotes.isEmpty || activeToolStatus != nil
+
+        return VStack(alignment: .leading, spacing: 10) {
+            if hasSteps {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(toolStatusNotes.enumerated()), id: \.offset) { _, note in
+                        HStack(alignment: .firstTextBaseline, spacing: 7) {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(IOSPalette.accent)
+                                .frame(width: 12)
+                            Text(note)
+                                .font(.caption)
                                 .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
+                    if let activeToolStatus, !activeToolStatus.isEmpty {
+                        HStack(alignment: .center, spacing: 7) {
+                            IOSAIProcessPulseDot(tint: IOSPalette.accent, size: 5.5)
+                                .frame(width: 12)
+                            Text(activeToolStatus)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.primary.opacity(0.75))
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
-                .padding(.leading, 4)
-                .padding(.vertical, 2)
-                .transition(
-                    reduceMotion
-                        ? .opacity
-                        : .opacity.combined(with: .move(edge: .top))
+            }
+
+            if hasSteps && hasReasoning {
+                Rectangle()
+                    .fill(scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
+                    .frame(height: 0.5)
+            }
+
+            if hasReasoning {
+                IOSAIReasoningScrollBox(
+                    reasoning: reasoning,
+                    isStreaming: isStreaming && !hasVisibleReply,
+                    scheme: scheme
                 )
             }
         }
-        .clipped()
+        .padding(.leading, 11)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill(scheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.12))
+                .frame(width: 2)
+        }
+    }
+}
+
+/// Height-capped, paragraph-segmented reasoning viewer that smoothly fits short thoughts
+/// inline and switches seamlessly to bounded independent scrolling for long thoughts.
+///
+/// Uses a single stable `ScrollView` whose height is clamped via `onGeometryChange`:
+/// once content exceeds `maxHeight`, the clamped height stays constant so further
+/// streaming tokens never re-layout the outer chat bubble or fight the outer `ScrollView`.
+private struct IOSAIReasoningScrollBox: View {
+    let reasoning: String
+    let isStreaming: Bool
+    let scheme: ColorScheme
+
+    private struct ClampedMetrics: Equatable {
+        let clampedHeight: CGFloat
+        let isOverflowing: Bool
+    }
+
+    @State private var metrics = ClampedMetrics(clampedHeight: 0, isOverflowing: false)
+    @State private var userTookScrollControl = false
+    @State private var scrollPhase: ScrollPhase = .idle
+
+    private var maxHeight: CGFloat {
+        isStreaming ? 210 : 260
+    }
+
+    private var paragraphs: [String] {
+        reasoning
+            .components(separatedBy: "\n\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    private var resolvedHeight: CGFloat {
+        if metrics.clampedHeight > 0 {
+            return metrics.clampedHeight
+        }
+        // Conservative first-frame estimate before onGeometryChange reports exact height.
+        let approxLines = max(1, (reasoning.count + 22) / 24 + paragraphs.count - 1)
+        return min(maxHeight, max(24, CGFloat(approxLines) * 20))
+    }
+
+    var body: some View {
+        let items = paragraphs
+        let cap = maxHeight
+
+        ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: metrics.isOverflowing) {
+                VStack(alignment: .leading, spacing: 0) {
+                    paragraphStack(items)
+                        .padding(.top, metrics.isOverflowing ? 8 : 0)
+                        .padding(.bottom, metrics.isOverflowing ? 6 : 0)
+                        .padding(.trailing, metrics.isOverflowing ? 6 : 0)
+                    Color.clear
+                        .frame(height: 2)
+                        .id("reasoning-tail")
+                }
+                .onGeometryChange(for: ClampedMetrics.self) { geo in
+                    let natural = ceil(geo.size.height)
+                    return ClampedMetrics(
+                        clampedHeight: min(natural, cap),
+                        isOverflowing: natural > cap + 1
+                    )
+                } action: { _, newMetrics in
+                    metrics = newMetrics
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: resolvedHeight)
+            .mask {
+                if metrics.isOverflowing {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: .black, location: 0.09),
+                            .init(color: .black, location: 0.94),
+                            .init(color: .black.opacity(0.85), location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                } else {
+                    Rectangle()
+                }
+            }
+            .onScrollPhaseChange { _, newPhase in
+                scrollPhase = newPhase
+                if newPhase == .interacting {
+                    userTookScrollControl = true
+                }
+            }
+            .onAppear {
+                if isStreaming && !userTookScrollControl {
+                    proxy.scrollTo("reasoning-tail", anchor: .bottom)
+                }
+            }
+            .onChange(of: reasoning.count) { _, _ in
+                if isStreaming && !userTookScrollControl && scrollPhase == .idle {
+                    proxy.scrollTo("reasoning-tail", anchor: .bottom)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func paragraphStack(_ items: [String]) -> some View {
+        let stack = VStack(alignment: .leading, spacing: 7) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, paragraph in
+                Text(paragraph)
+                    .font(.footnote)
+                    .lineSpacing(3.5)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+
+        // Avoid rebuilding UIKit text-selection layers on every streaming chunk;
+        // enable selection once the thought stream settles.
+        if isStreaming {
+            stack
+        } else {
+            stack.textSelection(.enabled)
+        }
     }
 }
 

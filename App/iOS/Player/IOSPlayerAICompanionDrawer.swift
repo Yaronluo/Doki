@@ -78,7 +78,8 @@ struct IOSPlayerAICompanionDrawer: View {
     @State private var captureHapticTrigger = 0
     @State private var isAutoFollowEnabled = true
     @State private var scrollPhase: ScrollPhase = .idle
-    @State private var distanceFromBottom: CGFloat = 0
+    @State private var isNearBottom = true
+    @State private var isAwayFromBottom = false
     @State private var pendingAutoScrollTask: Task<Void, Never>?
     @State private var lastAutoScrollAt: ContinuousClock.Instant = .now
     @FocusState private var inputFocused: Bool
@@ -361,8 +362,8 @@ struct IOSPlayerAICompanionDrawer: View {
     // MARK: - Compact Message Stream
 
     private struct DrawerScrollSnapshot: Equatable {
-        let offsetY: Int
-        let distanceFromBottom: Int
+        let isNearBottom: Bool
+        let isAwayFromBottom: Bool
     }
 
     private var compactMessageList: some View {
@@ -403,9 +404,25 @@ struct IOSPlayerAICompanionDrawer: View {
                                 }
                             }
                         } else {
+                            let lastID = ai.messages.last?.id
+                            let hasRecentUserImage = ai.messages.last(where: { $0.role == .user })?.imageAttachment != nil
                             ForEach(ai.messages) { msg in
-                                compactMessageRow(msg)
-                                    .id(msg.id)
+                                IOSPlayerCompactMessageRow(
+                                    message: msg,
+                                    speakerName: ai.persona(for: msg.personaID).name,
+                                    activeStream: (msg.id == lastID && msg.state == .streaming) ? ai.activeStream : nil,
+                                    fallbackActiveToolStatus: (msg.id == lastID && msg.state == .streaming) ? ai.activeToolStatus : nil,
+                                    hasRecentUserImage: hasRecentUserImage,
+                                    canRetry: msg.id == lastID && !ai.isStreaming,
+                                    onRetry: {
+                                        isAutoFollowEnabled = true
+                                        ai.retryLastMessage()
+                                    },
+                                    compactRichCardSummary: { cards in
+                                        compactRichCardSummary(cards)
+                                    }
+                                )
+                                .id(msg.id)
                             }
                         }
                         Color.clear.frame(height: 8).id("player-ai-bottom")
@@ -421,9 +438,10 @@ struct IOSPlayerAICompanionDrawer: View {
                 .onScrollPhaseChange { _, newPhase in
                     scrollPhase = newPhase
                     if newPhase == .interacting {
+                        isAutoFollowEnabled = false
                         pendingAutoScrollTask?.cancel()
                         pendingAutoScrollTask = nil
-                    } else if newPhase == .idle && distanceFromBottom <= 24 {
+                    } else if newPhase == .idle && isNearBottom {
                         isAutoFollowEnabled = true
                     }
                 }
@@ -433,22 +451,21 @@ struct IOSPlayerAICompanionDrawer: View {
                     let adjustedOffset = geo.contentOffset.y + geo.contentInsets.top
                     let dist = max(0, maxOffset - adjustedOffset)
                     return DrawerScrollSnapshot(
-                        offsetY: Int(geo.contentOffset.y.rounded()),
-                        distanceFromBottom: Int(dist.rounded())
+                        isNearBottom: dist <= 24,
+                        isAwayFromBottom: dist > 120
                     )
-                } action: { oldSnap, newSnap in
-                    distanceFromBottom = CGFloat(newSnap.distanceFromBottom)
-                    if scrollPhase == .interacting {
-                        if newSnap.offsetY < oldSnap.offsetY - 1 || newSnap.distanceFromBottom > 24 {
+                } action: { _, newSnap in
+                    isNearBottom = newSnap.isNearBottom
+                    if newSnap.isAwayFromBottom != isAwayFromBottom {
+                        isAwayFromBottom = newSnap.isAwayFromBottom
+                    }
+                    if scrollPhase == .interacting || scrollPhase == .decelerating {
+                        if !newSnap.isNearBottom {
                             isAutoFollowEnabled = false
                             pendingAutoScrollTask?.cancel()
                             pendingAutoScrollTask = nil
                         }
-                    } else if scrollPhase == .decelerating {
-                        if newSnap.distanceFromBottom > 24 {
-                            isAutoFollowEnabled = false
-                        }
-                    } else if scrollPhase == .idle && newSnap.distanceFromBottom <= 24 {
+                    } else if scrollPhase == .idle && newSnap.isNearBottom {
                         isAutoFollowEnabled = true
                     }
                 }
@@ -461,13 +478,15 @@ struct IOSPlayerAICompanionDrawer: View {
                         proxy.scrollTo("player-ai-bottom", anchor: .bottom)
                     }
                 }
-                .onChange(of: ai.messages.last?.content.count ?? 0) { _, _ in
-                    if ai.isStreaming {
-                        scheduleDrawerAutoFollowScroll(proxy)
+                .background {
+                    IOSPlayerStreamFollowObserver(activeStream: ai.activeStream) {
+                        if ai.isStreaming {
+                            scheduleDrawerAutoFollowScroll(proxy)
+                        }
                     }
                 }
 
-                if distanceFromBottom > 120 && (!isAutoFollowEnabled || scrollPhase == .idle) {
+                if isAwayFromBottom && (!isAutoFollowEnabled || scrollPhase == .idle) {
                     Button {
                         isAutoFollowEnabled = true
                         withAnimation(.easeOut(duration: 0.2)) {
@@ -512,83 +531,6 @@ struct IOSPlayerAICompanionDrawer: View {
                       scrollPhase != .decelerating else { return }
                 lastAutoScrollAt = .now
                 proxy.scrollTo("player-ai-bottom", anchor: .bottom)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func compactMessageRow(_ msg: AIMessageRecord) -> some View {
-        if msg.role == .user {
-            HStack {
-                Spacer(minLength: 36)
-                VStack(alignment: .trailing, spacing: 6) {
-                    if let att = msg.imageAttachment,
-                       let img = IOSPlayerAttachmentImageCache.image(for: msg.id, base64Data: att.base64Data) {
-                        Image(uiImage: img)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: 156, height: 88)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    Text(msg.visibleText)
-                        .font(.footnote)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(
-                            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                .fill(IOSPalette.accent)
-                        )
-                }
-            }
-        } else {
-            let speaker = ai.persona(for: msg.personaID)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 5) {
-                    Text(speaker.name)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.75))
-                    if let tool = ai.activeToolStatus, msg.id == ai.messages.last?.id, msg.state == .streaming {
-                        Text("· \(tool)")
-                            .font(.caption2)
-                            .foregroundStyle(IOSPalette.accent)
-                            .lineLimit(1)
-                    }
-                }
-
-                if !msg.visibleText.isEmpty {
-                    IOSAIMarkdownView(text: msg.visibleText, scheme: .dark, style: .compact)
-                } else if msg.state == .streaming {
-                    let hasRecentImage = ai.messages.last(where: { $0.role == .user })?.imageAttachment != nil
-                    IOSAIAnimatedToolStatusLabel(
-                        status: hasRecentImage ? "正在看图分析…" : "正在思考…",
-                        font: .caption2,
-                        dotTint: IOSPalette.accent,
-                        textColor: .white.opacity(0.72)
-                    )
-                }
-
-                if msg.state != .streaming && !msg.richCards.isEmpty {
-                    compactRichCardSummary(msg.richCards)
-                        .iosAIRichCardsEntrance()
-                }
-
-                if case .failed(let err) = msg.state {
-                    HStack(spacing: 8) {
-                        Text(err)
-                            .font(.caption2)
-                            .foregroundStyle(.red)
-                        if msg.id == ai.messages.last?.id && !ai.isStreaming {
-                            Button("重试") {
-                                isAutoFollowEnabled = true
-                                ai.retryLastMessage()
-                            }
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(IOSPalette.accent)
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
             }
         }
     }
@@ -800,6 +742,125 @@ struct IOSPlayerAICompanionDrawer: View {
                 pageContext: playerContext,
                 imageAttachment: attachment
             )
+        }
+    }
+}
+
+private struct IOSPlayerStreamFollowObserver: View {
+    let activeStream: AIActiveStreamState
+    let onAdvance: () -> Void
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: activeStream.textUpdateTick) { _, _ in
+                onAdvance()
+            }
+    }
+}
+
+private struct IOSPlayerCompactMessageRow<CardSummary: View>: View {
+    let message: AIMessageRecord
+    let speakerName: String
+    let activeStream: AIActiveStreamState?
+    let fallbackActiveToolStatus: String?
+    let hasRecentUserImage: Bool
+    let canRetry: Bool
+    let onRetry: () -> Void
+    let compactRichCardSummary: ([AIRichCard]) -> CardSummary
+
+    private var isLiveStreamBound: Bool {
+        message.state == .streaming && activeStream?.messageID == message.id
+    }
+
+    private var liveVisibleText: String {
+        if isLiveStreamBound, let stream = activeStream {
+            return stream.content
+        }
+        return message.visibleText
+    }
+
+    private var liveActiveToolStatus: String? {
+        guard message.state == .streaming else { return nil }
+        if isLiveStreamBound, let stream = activeStream {
+            return stream.activeToolStatus ?? fallbackActiveToolStatus
+        }
+        return fallbackActiveToolStatus
+    }
+
+    var body: some View {
+        if message.role == .user {
+            HStack {
+                Spacer(minLength: 36)
+                VStack(alignment: .trailing, spacing: 6) {
+                    if let att = message.imageAttachment,
+                       let img = IOSPlayerAttachmentImageCache.image(for: message.id, base64Data: att.base64Data) {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 156, height: 88)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    Text(message.visibleText)
+                        .font(.footnote)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(
+                            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                .fill(IOSPalette.accent)
+                        )
+                }
+            }
+        } else {
+            let visibleText = liveVisibleText
+            let activeTool = liveActiveToolStatus
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 5) {
+                    Text(speakerName)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+                    if let tool = activeTool {
+                        Text("· \(tool)")
+                            .font(.caption2)
+                            .foregroundStyle(IOSPalette.accent)
+                            .lineLimit(1)
+                    }
+                }
+
+                if !visibleText.isEmpty {
+                    IOSAIMarkdownView(text: visibleText, scheme: .dark, style: .compact)
+                } else if message.state == .streaming {
+                    IOSAIAnimatedToolStatusLabel(
+                        status: activeTool ?? (hasRecentUserImage ? "正在看图分析…" : "正在思考…"),
+                        font: .caption2,
+                        dotTint: IOSPalette.accent,
+                        textColor: .white.opacity(0.72)
+                    )
+                }
+
+                if message.state != .streaming && !message.richCards.isEmpty {
+                    compactRichCardSummary(message.richCards)
+                        .iosAIRichCardsEntrance()
+                }
+
+                if case .failed(let err) = message.state {
+                    HStack(spacing: 8) {
+                        Text(err)
+                            .font(.caption2)
+                            .foregroundStyle(.red)
+                        if canRetry {
+                            Button("重试", action: onRetry)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(IOSPalette.accent)
+                                .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
         }
     }
 }

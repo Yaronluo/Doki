@@ -3041,4 +3041,104 @@ struct AICompanionModelTests {
         #expect(promptWithCtx.contains("only_user_watched"))
         #expect(promptWithCtx.contains("必须完全忽略此上下文"))
     }
+
+    @Test("activeStream isolates hot deltas, preserves reasoning across tool calls, separates multi-round thoughts, and resets cleanly")
+    @MainActor
+    func activeStreamHotChannelAndMultiRoundReasoning() async throws {
+        final class TurnCounter: @unchecked Sendable {
+            let lock = NSLock()
+            var n = 0
+            func next() -> Int { lock.withLock { n += 1; return n } }
+        }
+        let turns = TurnCounter()
+        let transport = StubAIHTTPTransport(streamHandler: { _ in
+            let t = turns.next()
+            if t == 1 {
+                let chunks = [
+                    Data("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"第一轮思考：先查一下角色档案。\"}}]}\n\n".utf8),
+                    Data("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"search_anime_entities\",\"arguments\":\"{\\\"query\\\":\\\"御坂美琴\\\",\\\"scope\\\":\\\"character\\\"}\"}}]}}]}\n\n".utf8),
+                    Data("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n".utf8),
+                    Data("data: [DONE]\n\n".utf8)
+                ]
+                return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                    for chunk in chunks { c.yield(chunk) }
+                    c.finish()
+                })
+            } else {
+                let chunks = [
+                    Data("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"第二轮思考：资料已齐，整理简洁介绍。\"}}]}\n\n".utf8),
+                    Data("data: {\"choices\":[{\"delta\":{\"content\":\"御坂美琴是《某科学的超电磁炮》的主角，\"}}]}\n\n".utf8),
+                    Data("data: {\"choices\":[{\"delta\":{\"content\":\"学园都市仅有的七名 Level 5 超能力者之一。\"}}]}\n\n".utf8),
+                    Data("data: [DONE]\n\n".utf8)
+                ]
+                return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                    for chunk in chunks { c.yield(chunk) }
+                    c.finish()
+                })
+            }
+        })
+
+        @MainActor
+        final class InspectingExecutor: AICompanionToolExecuting {
+            weak var model: AICompanionModel?
+            var observedReasoningDuringTool: String?
+            var observedToolStatusDuringTool: String?
+
+            func availableTools() -> [AIToolDefinition] {
+                [AIToolDefinition(name: "search_anime_entities", description: "search", parametersSchemaJSON: #"{"type":"object","properties":{"query":{"type":"string"}}}"#)]
+            }
+
+            func execute(_ call: AIToolCall, allowLibrary: Bool, allowProgress: Bool) async -> AIToolExecutionOutput {
+                observedReasoningDuringTool = model?.activeStream.reasoningContent
+                observedToolStatusDuringTool = model?.activeStream.activeToolStatus
+                return AIToolExecutionOutput(
+                    toolCallID: call.id,
+                    toolName: call.name,
+                    content: #"{"characters":[{"id":1,"name":"御坂美琴"}]}"#,
+                    summaryNote: "已查询站内「御坂美琴」角色档案",
+                    cards: []
+                )
+            }
+
+            func searchCharacters(query: String) async throws -> [SearchEntityResult] { [] }
+            func contractCharacter(_ entity: SearchEntityResult) async -> AIPersona {
+                AIPersona(name: entity.displayName, sourceCharacterID: entity.bangumiID)
+            }
+        }
+
+        let executor = InspectingExecutor()
+        let dbURL = FileManager.default.temporaryDirectory.appendingPathComponent("doki-ai-hotstream-\(UUID().uuidString).sqlite")
+        let db = DokiUserDB(fileURL: dbURL)
+        let model = AICompanionModel(
+            defaults: UserDefaults(suiteName: "doki.ai.hotstream.\(UUID().uuidString)")!,
+            credentialStore: InMemoryCredentialStore(),
+            userDBProvider: { db },
+            scopeProvider: { "device" },
+            client: AIProviderClient(transport: transport),
+            toolExecutor: executor
+        )
+        executor.model = model
+        _ = model.saveAPIKey("sk-hotstream", for: model.activeProfile)
+
+        model.sendMessage("介绍下御坂美琴")
+        for _ in 0..<100 where model.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        db.flush()
+
+        #expect(!model.isStreaming)
+        // During tool execution, prior round reasoning stayed intact inside activeStream alongside activeToolStatus.
+        #expect(executor.observedReasoningDuringTool == "第一轮思考：先查一下角色档案。")
+        #expect(executor.observedToolStatusDuringTool?.isEmpty == false)
+        // After completion, activeStream is reset and full multi-round reasoning (paragraph-separated) + content committed to messages.
+        #expect(model.activeStream.messageID == nil)
+        #expect(model.activeStream.content.isEmpty)
+        #expect(model.activeStream.reasoningContent.isEmpty)
+
+        let reply = try #require(model.messages.last)
+        #expect(reply.state == .completed)
+        #expect(reply.reasoningContent == "第一轮思考：先查一下角色档案。\n\n第二轮思考：资料已齐，整理简洁介绍。")
+        #expect(reply.content == "御坂美琴是《某科学的超电磁炮》的主角，学园都市仅有的七名 Level 5 超能力者之一。")
+        #expect(reply.toolStatusNotes == ["已查询站内「御坂美琴」角色档案"])
+    }
 }

@@ -3,6 +3,52 @@ import Observation
 import DokiCore
 import DokiAI
 
+/// Isolated observable hot-channel for the single currently streaming assistant message.
+///
+/// Mutating `messages[idx]` on every batched token delta invalidates the entire chat screen
+/// and forces SwiftUI to re-evaluate all historical message rows. Streaming deltas therefore
+/// write into this dedicated object so only the active streaming row re-renders, while
+/// low-frequency lifecycle boundaries (first reasoning/content token, round end, tool updates,
+/// stop, failure, completion) sync cleanly back into `messages`.
+@MainActor
+@Observable
+public final class AIActiveStreamState {
+    public var messageID: String?
+    public var content: String = ""
+    public var reasoningContent: String = ""
+    public var activeToolStatus: String?
+    public var toolStatusNotes: [String] = []
+    public var textUpdateTick: Int = 0
+    public var reasoningUpdateTick: Int = 0
+
+    public init() {}
+
+    public func begin(messageID: String) {
+        self.messageID = messageID
+        self.content = ""
+        self.reasoningContent = ""
+        self.activeToolStatus = nil
+        self.toolStatusNotes = []
+        self.textUpdateTick = 0
+        self.reasoningUpdateTick = 0
+    }
+
+    public func reset() {
+        guard messageID != nil
+            || !content.isEmpty
+            || !reasoningContent.isEmpty
+            || activeToolStatus != nil
+            || !toolStatusNotes.isEmpty else { return }
+        messageID = nil
+        content = ""
+        reasoningContent = ""
+        activeToolStatus = nil
+        toolStatusNotes = []
+        textUpdateTick = 0
+        reasoningUpdateTick = 0
+    }
+}
+
 /// Standalone observable sub-model owning AI provider profiles, Keychain secret
 /// access, Bangumi persona contracts, privacy preferences,
 /// multi-conversation SQLite persistence, and multi-turn Function Calling streaming.
@@ -107,6 +153,7 @@ public final class AICompanionModel {
     public var activeToolStatus: String?
     public var lastChatError: String?
     public var activePageContext: AIPageContext?
+    public let activeStream = AIActiveStreamState()
 
     // MARK: - Dependencies
 
@@ -129,6 +176,7 @@ public final class AICompanionModel {
     @ObservationIgnored private var pendingStreamText: String = ""
     @ObservationIgnored private var pendingStreamReasoning: String = ""
     @ObservationIgnored private var pendingStreamNeedsSeparator: Bool = false
+    @ObservationIgnored private var pendingStreamNeedsReasoningSeparator: Bool = false
     @ObservationIgnored private var pendingStreamLastFlush: ContinuousClock.Instant = .now
     @ObservationIgnored private var pendingStreamFlushTask: Task<Void, Never>?
     @ObservationIgnored private var pendingCollectedCards: [(round: Int, card: AIRichCard)] = []
@@ -1616,7 +1664,16 @@ public final class AICompanionModel {
         pendingStreamText.removeAll(keepingCapacity: false)
         pendingStreamReasoning.removeAll(keepingCapacity: false)
         pendingStreamNeedsSeparator = false
+        pendingStreamNeedsReasoningSeparator = false
         pendingCollectedCards.removeAll(keepingCapacity: false)
+        activeStream.reset()
+    }
+
+    private func resetPendingDeltaStrings() {
+        pendingStreamText.removeAll(keepingCapacity: true)
+        pendingStreamReasoning.removeAll(keepingCapacity: true)
+        pendingStreamNeedsSeparator = false
+        pendingStreamNeedsReasoningSeparator = false
     }
 
     private func enqueueStreamDelta(
@@ -1625,17 +1682,20 @@ public final class AICompanionModel {
         generation: Int,
         textDelta: String? = nil,
         reasoningDelta: String? = nil,
-        needsRoundSeparator: Bool = false
+        needsRoundSeparator: Bool = false,
+        needsReasoningSeparator: Bool = false
     ) {
         if pendingStreamMessageID != messageID {
-            flushPendingStreamBuffers()
+            flushPendingStreamBuffers(commitToMessages: true)
             pendingStreamMessageID = messageID
+            activeStream.begin(messageID: messageID)
         }
         var shouldFlushImmediately = false
         if let reasoningDelta, !reasoningDelta.isEmpty {
-            if let idx = messages.firstIndex(where: { $0.id == messageID }),
-               (messages[idx].reasoningContent?.isEmpty ?? true),
-               pendingStreamReasoning.isEmpty {
+            if needsReasoningSeparator && pendingStreamReasoning.isEmpty {
+                pendingStreamNeedsReasoningSeparator = true
+            }
+            if activeStream.reasoningContent.isEmpty && pendingStreamReasoning.isEmpty {
                 shouldFlushImmediately = true
             }
             pendingStreamReasoning += reasoningDelta
@@ -1644,75 +1704,112 @@ public final class AICompanionModel {
             if needsRoundSeparator && pendingStreamText.isEmpty {
                 pendingStreamNeedsSeparator = true
             }
-            if let idx = messages.firstIndex(where: { $0.id == messageID }),
-               messages[idx].content.isEmpty,
-               pendingStreamText.isEmpty {
+            if activeStream.content.isEmpty && pendingStreamText.isEmpty {
                 shouldFlushImmediately = true
             }
             pendingStreamText += textDelta
         }
 
         let elapsed = ContinuousClock.now - pendingStreamLastFlush
-        if shouldFlushImmediately || elapsed >= .milliseconds(50) {
-            flushPendingStreamBuffers(expectedGeneration: generation, expectedConversationID: conversationID)
+        if shouldFlushImmediately || elapsed >= .milliseconds(66) {
+            flushPendingStreamBuffers(
+                expectedGeneration: generation,
+                expectedConversationID: conversationID,
+                commitToMessages: false
+            )
             return
         }
 
         if pendingStreamFlushTask == nil {
             pendingStreamFlushTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(50))
+                try? await Task.sleep(for: .milliseconds(66))
                 guard let self, !Task.isCancelled else { return }
-                self.flushPendingStreamBuffers(expectedGeneration: generation, expectedConversationID: conversationID)
+                self.flushPendingStreamBuffers(
+                    expectedGeneration: generation,
+                    expectedConversationID: conversationID,
+                    commitToMessages: false
+                )
             }
         }
     }
 
     private func flushPendingStreamBuffers(
         expectedGeneration: Int? = nil,
-        expectedConversationID: String? = nil
+        expectedConversationID: String? = nil,
+        commitToMessages: Bool = true
     ) {
         pendingStreamFlushTask?.cancel()
         pendingStreamFlushTask = nil
         guard let messageID = pendingStreamMessageID else {
-            pendingStreamText.removeAll(keepingCapacity: true)
-            pendingStreamReasoning.removeAll(keepingCapacity: true)
-            pendingStreamNeedsSeparator = false
+            resetPendingDeltaStrings()
             return
         }
         if let expectedGeneration, expectedGeneration != streamingGeneration {
-            pendingStreamText.removeAll(keepingCapacity: true)
-            pendingStreamReasoning.removeAll(keepingCapacity: true)
-            pendingStreamNeedsSeparator = false
+            resetPendingDeltaStrings()
             return
         }
         if let expectedConversationID, expectedConversationID != activeConversationID {
-            pendingStreamText.removeAll(keepingCapacity: true)
-            pendingStreamReasoning.removeAll(keepingCapacity: true)
-            pendingStreamNeedsSeparator = false
-            return
-        }
-        guard !pendingStreamText.isEmpty || !pendingStreamReasoning.isEmpty else { return }
-        guard let idx = messages.firstIndex(where: { $0.id == messageID }) else {
-            pendingStreamText.removeAll(keepingCapacity: true)
-            pendingStreamReasoning.removeAll(keepingCapacity: true)
-            pendingStreamNeedsSeparator = false
+            resetPendingDeltaStrings()
             return
         }
 
-        if !pendingStreamReasoning.isEmpty {
-            let current = messages[idx].reasoningContent ?? ""
-            messages[idx].reasoningContent = current + pendingStreamReasoning
-            pendingStreamReasoning.removeAll(keepingCapacity: true)
+        let hasPendingReasoning = !pendingStreamReasoning.isEmpty
+        let hasPendingText = !pendingStreamText.isEmpty
+        if !hasPendingReasoning && !hasPendingText && !commitToMessages {
+            return
         }
-        if !pendingStreamText.isEmpty {
+
+        if activeStream.messageID != messageID {
+            activeStream.begin(messageID: messageID)
+            if let idx = messages.firstIndex(where: { $0.id == messageID }) {
+                activeStream.content = messages[idx].content
+                activeStream.reasoningContent = messages[idx].reasoningContent ?? ""
+                activeStream.toolStatusNotes = messages[idx].toolStatusNotes
+            }
+        }
+
+        let wasReasoningEmpty = activeStream.reasoningContent.isEmpty
+        let wasTextEmpty = activeStream.content.isEmpty
+
+        if hasPendingReasoning {
+            if pendingStreamNeedsReasoningSeparator {
+                activeStream.reasoningContent += "\n\n"
+                pendingStreamNeedsReasoningSeparator = false
+            }
+            activeStream.reasoningContent += pendingStreamReasoning
+            pendingStreamReasoning.removeAll(keepingCapacity: true)
+            activeStream.reasoningUpdateTick &+= 1
+        }
+        if hasPendingText {
             if pendingStreamNeedsSeparator {
-                messages[idx].content += "\n\n"
+                activeStream.content += "\n\n"
                 pendingStreamNeedsSeparator = false
             }
-            messages[idx].content += pendingStreamText
+            activeStream.content += pendingStreamText
             pendingStreamText.removeAll(keepingCapacity: true)
+            activeStream.textUpdateTick &+= 1
         }
-        pendingStreamLastFlush = .now
+        if hasPendingReasoning || hasPendingText {
+            pendingStreamLastFlush = .now
+        }
+
+        // Sync back into `messages` only on first appearance of reasoning/content or explicit
+        // lifecycle commit boundaries (round end, stop, error, completion) so SwiftUI never
+        // re-diffs all historical rows at 15-20Hz during streaming.
+        let shouldSyncFirstAppearance = (hasPendingReasoning && wasReasoningEmpty) || (hasPendingText && wasTextEmpty)
+        guard commitToMessages || shouldSyncFirstAppearance else { return }
+        guard let idx = messages.firstIndex(where: { $0.id == messageID }) else {
+            resetPendingDeltaStrings()
+            return
+        }
+
+        if !activeStream.reasoningContent.isEmpty,
+           messages[idx].reasoningContent != activeStream.reasoningContent {
+            messages[idx].reasoningContent = activeStream.reasoningContent
+        }
+        if messages[idx].content != activeStream.content {
+            messages[idx].content = activeStream.content
+        }
     }
 
     private func startAssistantTurn(
@@ -1765,6 +1862,7 @@ public final class AICompanionModel {
         clearPendingStreamState()
         pendingStreamMessageID = assistantID
         pendingStreamLastFlush = .now
+        activeStream.begin(messageID: assistantID)
         streamingScope = scope
         streamingConversationID = conversationID
         isStreaming = true
@@ -1810,10 +1908,18 @@ public final class AICompanionModel {
                     var roundReasoningSignature: String?
                     var roundRedactedReasoning: [String] = []
                     var roundToolCalls: [AIToolCall] = []
-                    let previousDisplayed = self.messages.first(where: { $0.id == assistantID })?.content ?? ""
+                    let previousDisplayed = self.activeStream.messageID == assistantID
+                        ? self.activeStream.content
+                        : (self.messages.first(where: { $0.id == assistantID })?.content ?? "")
+                    let previousReasoning = self.activeStream.messageID == assistantID
+                        ? self.activeStream.reasoningContent
+                        : (self.messages.first(where: { $0.id == assistantID })?.reasoningContent ?? "")
                     var needsRoundSeparator = round > 0
                         && !previousDisplayed.isEmpty
                         && !previousDisplayed.hasSuffix("\n")
+                    var needsReasoningSeparator = round > 0
+                        && !previousReasoning.isEmpty
+                        && !previousReasoning.hasSuffix("\n")
 
                     for try await event in self.client.streamCompletion(request) {
                         guard gen == self.streamingGeneration,
@@ -1822,13 +1928,18 @@ public final class AICompanionModel {
 
                         switch event {
                         case .reasoningDelta(let delta):
-                            roundReasoning += delta
-                            self.enqueueStreamDelta(
-                                messageID: assistantID,
-                                conversationID: conversationID,
-                                generation: gen,
-                                reasoningDelta: delta
-                            )
+                            if !delta.isEmpty {
+                                let sep = needsReasoningSeparator
+                                needsReasoningSeparator = false
+                                roundReasoning += delta
+                                self.enqueueStreamDelta(
+                                    messageID: assistantID,
+                                    conversationID: conversationID,
+                                    generation: gen,
+                                    reasoningDelta: delta,
+                                    needsReasoningSeparator: sep
+                                )
+                            }
                         case .reasoningSignature(let sig):
                             roundReasoningSignature = (roundReasoningSignature ?? "") + sig
                         case .redactedReasoning(let data):
@@ -1869,7 +1980,12 @@ public final class AICompanionModel {
                             let existing = self.messages[idx].content
                             if !existing.isEmpty, existing.hasSuffix(roundText) {
                                 clearedFillerText = roundText
-                                self.messages[idx].content = String(existing.dropLast(roundText.count))
+                                let trimmed = String(existing.dropLast(roundText.count))
+                                self.messages[idx].content = trimmed
+                                if self.activeStream.messageID == assistantID {
+                                    self.activeStream.content = trimmed
+                                    self.activeStream.textUpdateTick &+= 1
+                                }
                             }
                         }
                     }
@@ -1889,10 +2005,15 @@ public final class AICompanionModel {
                     )
 
                     let uniqueToolNames = Set(roundToolCalls.map(\.name))
+                    let toolStatus: String
                     if uniqueToolNames.count == 1, let toolName = uniqueToolNames.first {
-                        self.activeToolStatus = Self.friendlyToolStatus(for: toolName)
+                        toolStatus = Self.friendlyToolStatus(for: toolName)
                     } else {
-                        self.activeToolStatus = "正在查阅站内相关资料…"
+                        toolStatus = "正在查阅站内相关资料…"
+                    }
+                    self.activeToolStatus = toolStatus
+                    if self.activeStream.messageID == assistantID {
+                        self.activeStream.activeToolStatus = toolStatus
                     }
 
                     // Execute parallel tool calls under structured concurrency so cancelling
@@ -1959,6 +2080,9 @@ public final class AICompanionModel {
                     }
 
                     self.activeToolStatus = nil
+                    if self.activeStream.messageID == assistantID {
+                        self.activeStream.activeToolStatus = nil
+                    }
                     for output in outputs {
                         if let note = output.summaryNote, !note.isEmpty {
                             toolNotes.append(note)
@@ -1979,6 +2103,9 @@ public final class AICompanionModel {
                         )
                     }
                     self.pendingCollectedCards = collectedCards
+                    if self.activeStream.messageID == assistantID {
+                        self.activeStream.toolStatusNotes = toolNotes
+                    }
                     if let idx = self.messages.firstIndex(where: { $0.id == assistantID }) {
                         // Stage rich cards until the written reply finishes so anime cards never
                         // pop in ahead of the assistant's text or jump while text streams above them.
@@ -2036,6 +2163,7 @@ public final class AICompanionModel {
                     currentTargetMsgID = partnerMsgID
                     self.pendingStreamMessageID = partnerMsgID
                     self.pendingStreamLastFlush = .now
+                    self.activeStream.begin(messageID: partnerMsgID)
                     let partnerPlaceholder = AIMessageRecord(
                         id: partnerMsgID,
                         conversationID: conversationID,

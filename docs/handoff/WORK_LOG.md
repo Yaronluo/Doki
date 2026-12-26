@@ -2,6 +2,25 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-17）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2026-12-26 · IOS-AI-STREAMING-UX-PERF-001 · 重构 iOS 看板娘流式思考/工具面板并根治掉帧与思考区消失跳动
+
+- 需求与背景：用户截图反馈 iOS 看板娘生成阶段气泡内上下叠放两排三点与矛盾文案（「深度思考中 · 已完成 1 项查询」+「正在生成回复…」），且 Agent 页面普遍卡顿掉帧，尤其展开思考内容上下滑动时非常卡，思考内容还会不断消失重现。
+- 根因定位：
+  1. **双排三点与矛盾文案**：[IOSAIChatView.swift](../../App/iOS/Screens/IOSAIChatView.swift) 中思考过程披露区与正文空态占位分支同时命中，思考阶段同时渲染两套 `IOSAIThinkingPulseDots` + `IOSAIShimmerText`。
+  2. **思考内容反复消失重现**：工具查询状态与 `processDisclosure` 互斥（`if let activeToolStatus ... else if hasProcessMetadata`），多轮工具调用期间每进一次工具就销毁整个思考区，返回后又瞬间重新展开，并因高度骤降误触发 `isOverscrolledPastBottom` 强拽滚动条。
+  3. **页面掉帧与展开滑动卡顿**：流式期间 `IOSAIGlassStage` 在 `.thinMaterial` 底层持续跑 `repeatForever` 全屏渐变动画强迫每帧重算全屏高斯模糊；叠加 `IOSAIAvatarAuraRing` 离屏模糊、`IOSAIShimmerText` 双份排版遮罩；`AICompanionModel` 每 50ms 改写 `messages` 数组导致非懒加载 `VStack` 内 30 条历史行全量重算；展开思考区直接把巨型 `Text(reasoning).textSelection(.enabled)` 放进主 `ScrollView`，且 `onScrollGeometryChange` 以 1pt `offsetY` 逐像素触发并与 `reasoningContent.count` 自动追底抢滚动。
+- 核心改动：
+  - **独立流式热通道与多轮分段（[`AICompanionModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AICompanionModel.swift)）**：新增独立 `@Observable` 对象 `AIActiveStreamState`，高频 66ms token 增量仅写入 `activeStream` 而不修改 `messages` 数组，仅在首段思考/正文、工具步进、每轮结束、停止/失败/完成等低频边界同步回写 `messages`（零丢字）；多轮思考间自动插入 `\n\n` 段落分隔。
+  - **消除 GPU 过载与逐像素重绘（[`IOSAIComponents.swift`](../../App/iOS/Screens/IOSAIComponents.swift)、[`IOSAIChatView.swift`](../../App/iOS/Screens/IOSAIChatView.swift)、[`IOSPlayerAICompanionDrawer.swift`](../../App/iOS/Player/IOSPlayerAICompanionDrawer.swift)）**：移除 `IOSAIGlassStage` 流式全屏模糊渐变动画与 `IOSAIAvatarAuraRing` 离屏模糊，将 `IOSAIShimmerText` 简化为轻量呼吸透明度、三连点收敛为克制的单脉冲指示点 `IOSAIProcessPulseDot`；聊天页与播放器陪看抽屉将 `onScrollGeometryChange` 改为离散桶（去除 `offsetY: Int`），流式行与自动追底观察者独立订阅 `ai.activeStream`，历史消息零重算。
+  - **统一过程面板与独立丝滑思考滚动区（[`IOSAIChatView.swift`](../../App/iOS/Screens/IOSAIChatView.swift)）**：合并为单一持久挂载的 `IOSAIProcessSection`（顶部永远仅一行克制状态头，正文未出前不重复画「正在生成回复…」，工具调用期间已展开的思考内容原地保留、步骤时间线追加活跃查询项）；展开思考区改为 `IOSAIReasoningScrollBox`（单 `ScrollView` + `onGeometryChange` 钳位最大高度 `210pt/260pt` + 按段落拆分渲染 + 流式期暂闭 `.textSelection` + 溢出顶部渐隐羽化，手指触碰立即交出滚动权且不扰动外层主列表）。
+  - **回归测试与终图打磨（[`AICompanionModelTests.swift`](../../Packages/DokiAppCore/Tests/DokiAppCoreTests/AICompanionModelTests.swift)、[`AICompanionIOSTests.swift`](../../App/iOSTests/AICompanionIOSTests.swift)）**：新增 `activeStreamHotChannelAndMultiRoundReasoning` 与 `testStreamingThinkingAndExpandedProcessSnapshots`（浅/深色覆盖思考折叠、展开思考+正在调工具、正文流式衔接三态）；首轮看图后补齐步骤与思考分隔线、溢出顶部渐隐羽化与纯工具态去冗余箭头并复验。
+- 验证：
+  - 主机共享包（`python3 scripts/acceptance.py test IOS-AI-STREAMING-UX-PERF-001 --host`）：`DokiAppCore` **270/270** 全绿。
+  - iOS 模拟器（`scripts/ios-lane.sh --task IOS-AI-STREAMING-UX-PERF-001 verify --skip-opt-in -- -only-testing:DokiiOSTests/AICompanionIOSTests`）：**12/12** 全绿（含 8 组几何/像素滚动回归 + 6 张新增流式过程浅/深色快照，`runs/xctest-5c7acc7298e0.json`）。
+  - macOS 构建（`scripts/mac-lane.sh build-app`）：**BUILD SUCCEEDED**。
+  - 终图实看：实看 `ai-process-thinking-collapsed-{light,dark}`、`ai-process-thinking-expanded-with-tool-{light,dark}`、`ai-process-reply-streaming-{light,dark}`、`ai-motion-streaming-tea-party-light`、`ai-motion-reduce-motion-dark`、`ai-player-companion-drawer-dark`（夹具快照），确认单行状态头、步骤时间线+思考区并存、顶部羽化无刀切、浅/深色与减动态效果均清晰稳定。
+  - 收口门禁：`acceptance.py review` / `acceptance.py check IOS-AI-STREAMING-UX-PERF-001`（`verified`）、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`local-cleanup.sh --check` 全绿。
+
 ## 2026-12-26 · AI-AGENT-SYSTEM-OVERHAUL-001 · 看板娘工具路由、全量已看交集与一体档案卡系统治理
 
 - 需求与背景：用户实测 DeepSeek 询问「丰崎爱生有哪些作品我看过」时，发现人物档案卡消失且同时出现「相关代表作」「相关作品」「追番清单」三个碎裂面板，要求对整个 AI 工具调用与输出/卡片链路做系统性审计与彻底重构，并用真实 DeepSeek 端到端验证多类场景。

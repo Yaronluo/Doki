@@ -1264,6 +1264,140 @@ final class AICompanionIOSTests: XCTestCase {
         )
     }
 
+    func testStreamingThinkingAndExpandedProcessSnapshots() async throws {
+        let suite = "doki.ios.ai.process.ux.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let model = AppModel(defaults: defaults, environment: .testing(credentials: InMemoryCredentialStore()))
+        _ = model.ai.saveAPIKey("sk-process-preview", for: model.ai.activeProfile)
+
+        let avatarData = Self.makeSnapshotAvatarData()
+        let persona = AIPersona(
+            id: "persona-process-yui",
+            name: "平沢唯",
+            customAvatarData: avatarData,
+            workTitle: "轻音少女"
+        )
+        model.ai.upsertPersona(persona, activate: true)
+
+        let conv = AIConversationRecord(title: "介绍下御坂美琴", personaID: persona.id)
+        model.ai.conversations = [conv]
+        model.ai.activeConversationID = conv.id
+
+        let longReasoning = """
+        用户想了解御坂美琴，先检索 Bangumi 角色档案确认她的核心定位、所属作品《某科学的超电磁炮》与《魔法禁书目录》，以及声优佐藤利奈的代表性特点。
+
+        已拿到第一轮站内角色档案，需要再核对一下她在超电磁炮系列中的主线出场与口碑评价，避免把剧透信息混进基础介绍里。
+
+        整理输出结构：第一段先给出角色身份与性格反差（学园都市排名第三的 Level 5、表面帅气实则傲娇又喜欢呱太），第二段梳理入坑观看顺序，第三段补上声优与标志性名场面。
+
+        最后检查语气温柔自然，不要堆砌冗长条目，保持手机端一屏内清晰可读。
+        """
+
+        // 1. Live deep thinking with 1 completed tool query (collapsed — directly replaces old ugly stacked dual-dots bubble)
+        let streamingID = "msg-streaming-thinking"
+        model.ai.isStreaming = true
+        model.ai.activeToolStatus = nil
+        model.ai.messages = [
+            AIMessageRecord(
+                conversationID: conv.id,
+                role: .user,
+                content: "介绍下御坂美琴",
+                personaID: persona.id
+            ),
+            AIMessageRecord(
+                id: streamingID,
+                conversationID: conv.id,
+                role: .assistant,
+                content: "",
+                reasoningContent: longReasoning,
+                modelID: "deepseek-reasoner",
+                providerKind: .deepseek,
+                personaID: persona.id,
+                toolStatusNotes: ["已查询站内「御坂美琴」角色档案"],
+                state: .streaming
+            )
+        ]
+
+        try await attachSnapshot(
+            of: ZStack {
+                AIChatSnapshotBackdrop()
+                IOSAIChatView(model: model, onClose: {}, onOpenSettings: {})
+            },
+            name: "ai-process-thinking-collapsed-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: ZStack {
+                AIChatSnapshotBackdrop()
+                IOSAIChatView(model: model, onClose: {}, onOpenSettings: {})
+            },
+            name: "ai-process-thinking-collapsed-dark",
+            scheme: .dark
+        )
+
+        // 2. Expanded reasoning WHILE a second tool query is actively running (reasoning stays visible, bounded height, zero vanishing!)
+        model.ai.activeToolStatus = "正在检索《某科学的超电磁炮》剧集资料…"
+        try await attachSnapshot(
+            of: ZStack {
+                AIChatSnapshotBackdrop()
+                IOSAIChatView(
+                    model: model,
+                    initiallyExpandedReasoningMessageID: streamingID,
+                    onClose: {},
+                    onOpenSettings: {}
+                )
+            },
+            name: "ai-process-thinking-expanded-with-tool-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: ZStack {
+                AIChatSnapshotBackdrop()
+                IOSAIChatView(
+                    model: model,
+                    initiallyExpandedReasoningMessageID: streamingID,
+                    onClose: {},
+                    onOpenSettings: {}
+                )
+            },
+            name: "ai-process-thinking-expanded-with-tool-dark",
+            scheme: .dark
+        )
+
+        // 3. Streaming reply after thinking settles: calm single-line completed header + crisp hairline + live Markdown reply
+        model.ai.activeToolStatus = nil
+        model.ai.messages[1].toolStatusNotes = [
+            "已查询站内「御坂美琴」角色档案",
+            "已读取《某科学的超电磁炮》作品信息"
+        ]
+        model.ai.messages[1].content = """
+        **御坂美琴**是《某科学的超电磁炮》的主角（也在《魔法禁书目录》中作为核心角色登场），由**佐藤利奈**配音。
+
+        - **角色定位**：常盘台中学二年级生，学园都市仅有的七位 Level 5 超能力者中排名第三的「电击使」，外号「超电磁炮（Railgun）」。
+        - **性格反差**：战斗时果断帅气、正义感极强，私下却是个有点傲娇、超级喜欢青蛙周边「呱太」的普通少女。
+        """
+        try await attachSnapshot(
+            of: ZStack {
+                AIChatSnapshotBackdrop()
+                IOSAIChatView(model: model, onClose: {}, onOpenSettings: {})
+            },
+            name: "ai-process-reply-streaming-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: ZStack {
+                AIChatSnapshotBackdrop()
+                IOSAIChatView(model: model, onClose: {}, onOpenSettings: {})
+            },
+            name: "ai-process-reply-streaming-dark",
+            scheme: .dark
+        )
+
+        model.ai.isStreaming = false
+    }
+
     func testCreditCardLeadsRepresentativeWorksWithSeeAllFooterSnapshots() async throws {
         let suite = "doki.ios.ai.creditcards.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!

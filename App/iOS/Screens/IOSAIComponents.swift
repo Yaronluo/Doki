@@ -111,27 +111,22 @@ struct IOSAIGlassStage: View {
     let reduceTransparency: Bool
     var isStreamingActive: Bool = false
 
-    @Environment(\.dokiReduceMotion) private var reduceMotion
-    @State private var breathePhase = false
-
-    private var shouldBreathe: Bool {
-        isStreamingActive && !reduceMotion && !reduceTransparency && !(scheme == .dark && pureBlack)
-    }
-
     var body: some View {
         if reduceTransparency || (scheme == .dark && pureBlack) {
             IOSPalette.background(for: scheme, pureBlack: pureBlack)
                 .ignoresSafeArea()
         } else {
-            let activeBoost: Double = shouldBreathe && breathePhase ? 0.05 : 0
+            // Keep the backing gradient static even while streaming: animating the layer
+            // beneath a full-screen `.thinMaterial` forces the GPU to recompute a
+            // full-screen Gaussian blur on every frame, causing visible scroll jank.
             ZStack {
                 LinearGradient(
                     colors: [
-                        IOSPalette.accent.opacity((scheme == .dark ? 0.16 : 0.10) + activeBoost),
-                        Color(dokiHex: "5A7CF8").opacity((scheme == .dark ? 0.10 : 0.07) + activeBoost * 0.6),
-                        Color(dokiHex: "8B6BE8").opacity((scheme == .dark ? 0.08 : 0.05) + activeBoost * 0.5)
+                        IOSPalette.accent.opacity(scheme == .dark ? 0.16 : 0.10),
+                        Color(dokiHex: "5A7CF8").opacity(scheme == .dark ? 0.10 : 0.07),
+                        Color(dokiHex: "8B6BE8").opacity(scheme == .dark ? 0.08 : 0.05)
                     ],
-                    startPoint: shouldBreathe && breathePhase ? .topLeading : .topTrailing,
+                    startPoint: .topTrailing,
                     endPoint: .bottomLeading
                 )
                 Rectangle()
@@ -145,24 +140,6 @@ struct IOSAIGlassStage: View {
                 )
             }
             .ignoresSafeArea()
-            .onAppear {
-                updateBreathing(active: shouldBreathe)
-            }
-            .onChange(of: shouldBreathe) { _, active in
-                updateBreathing(active: active)
-            }
-        }
-    }
-
-    private func updateBreathing(active: Bool) {
-        if active {
-            withAnimation(.easeInOut(duration: 2.8).repeatForever(autoreverses: true)) {
-                breathePhase = true
-            }
-        } else {
-            withAnimation(.easeOut(duration: 0.35)) {
-                breathePhase = false
-            }
         }
     }
 }
@@ -248,7 +225,6 @@ struct IOSAIAvatarAuraRing: View {
     @Environment(\.dokiReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @State private var rotationAngle: Double = 0
-    @State private var pulseExpanded = false
 
     private var shouldAnimate: Bool {
         isActive && !reduceMotion
@@ -261,27 +237,25 @@ struct IOSAIAvatarAuraRing: View {
                     .strokeBorder(
                         AngularGradient(
                             gradient: Gradient(stops: [
-                                .init(color: Color(dokiHex: "FF5C93").opacity(0.92), location: 0.0),
-                                .init(color: IOSPalette.accent.opacity(0.85), location: 0.28),
-                                .init(color: Color(dokiHex: "8B7CFF").opacity(0.88), location: 0.56),
-                                .init(color: Color(dokiHex: "5A7CF8").opacity(0.30), location: 0.80),
-                                .init(color: Color(dokiHex: "FF5C93").opacity(0.92), location: 1.0)
+                                .init(color: Color(dokiHex: "FF5C93").opacity(0.88), location: 0.0),
+                                .init(color: IOSPalette.accent.opacity(0.80), location: 0.28),
+                                .init(color: Color(dokiHex: "8B7CFF").opacity(0.82), location: 0.56),
+                                .init(color: Color(dokiHex: "5A7CF8").opacity(0.22), location: 0.80),
+                                .init(color: Color(dokiHex: "FF5C93").opacity(0.88), location: 1.0)
                             ]),
                             center: .center
                         ),
-                        lineWidth: 2.5
+                        lineWidth: 2
                     )
-                    .frame(width: size + 8, height: size + 8)
+                    .frame(width: size + 7, height: size + 7)
                     .rotationEffect(.degrees(shouldAnimate ? rotationAngle : 0))
-                    .blur(radius: 1.4)
-                    .opacity(scheme == .dark ? 0.92 : 0.78)
-                    .scaleEffect(shouldAnimate && pulseExpanded ? 1.04 : 0.99)
-                    .transition(.opacity.combined(with: .scale(scale: 0.90)))
+                    .opacity(scheme == .dark ? 0.88 : 0.72)
+                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
             }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .animation(.easeInOut(duration: 0.30), value: isActive)
+        .animation(.easeInOut(duration: 0.28), value: isActive)
         .onAppear {
             syncAnimation(active: shouldAnimate)
         }
@@ -293,118 +267,87 @@ struct IOSAIAvatarAuraRing: View {
     private func syncAnimation(active: Bool) {
         if active {
             rotationAngle = 0
-            pulseExpanded = false
-            withAnimation(.linear(duration: 2.6).repeatForever(autoreverses: false)) {
+            withAnimation(.linear(duration: 2.8).repeatForever(autoreverses: false)) {
                 rotationAngle = 360
             }
-            withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) {
-                pulseExpanded = true
-            }
         } else {
-            withAnimation(.easeOut(duration: 0.25)) {
-                pulseExpanded = false
-            }
             rotationAngle = 0
         }
     }
 }
 
-/// Three delicate pulsing dots replacing rigid system spinners inside AI thinking/tool states.
-struct IOSAIThinkingPulseDots: View {
+/// Restrained single breathing indicator dot used for live thinking/tool progress.
+/// Much calmer and cleaner than triple bouncing dots, with zero offscreen blur cost.
+struct IOSAIProcessPulseDot: View {
     var tint: Color = IOSPalette.accent
-    var dotSize: CGFloat = 5
+    var size: CGFloat = 7
 
     @Environment(\.dokiReduceMotion) private var reduceMotion
-    @State private var isAnimating = false
+    @State private var isExpanded = false
 
     var body: some View {
-        HStack(spacing: 3.5) {
-            ForEach(0..<3, id: \.self) { index in
-                Circle()
-                    .fill(tint)
-                    .frame(width: dotSize, height: dotSize)
-                    .scaleEffect(!reduceMotion && isAnimating ? 1.0 : 0.62)
-                    .opacity(!reduceMotion && isAnimating ? 0.95 : 0.38)
-                    .animation(
-                        reduceMotion
-                            ? nil
-                            : .easeInOut(duration: 0.62)
-                                .repeatForever(autoreverses: true)
-                                .delay(Double(index) * 0.16),
-                        value: isAnimating
-                    )
-            }
+        ZStack {
+            Circle()
+                .fill(tint.opacity(0.26))
+                .frame(width: size + 6, height: size + 6)
+                .scaleEffect(!reduceMotion && isExpanded ? 1.15 : 0.75)
+                .opacity(!reduceMotion && isExpanded ? 0.9 : 0.25)
+
+            Circle()
+                .fill(tint)
+                .frame(width: size, height: size)
         }
+        .frame(width: size + 6, height: size + 6)
         .onAppear {
-            if !reduceMotion {
-                isAnimating = true
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 1.05).repeatForever(autoreverses: true)) {
+                isExpanded = true
             }
         }
         .onDisappear {
-            isAnimating = false
+            isExpanded = false
         }
         .accessibilityHidden(true)
     }
 }
 
-/// Subtle Apple-Intelligence-style luminance sweep across live status copy.
+/// Legacy alias kept for compatibility; renders the calm single pulse dot.
+struct IOSAIThinkingPulseDots: View {
+    var tint: Color = IOSPalette.accent
+    var dotSize: CGFloat = 6
+
+    var body: some View {
+        IOSAIProcessPulseDot(tint: tint, size: max(6, dotSize))
+    }
+}
+
+/// Lightweight breathing status copy without `GeometryReader` + `Text.mask` double-layout cost.
 struct IOSAIShimmerText: View {
     let text: String
     var font: Font = .footnote
     var baseColor: Color = .secondary
 
     @Environment(\.dokiReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var scheme
-    @State private var sweepProgress: CGFloat = -0.75
+    @State private var dimmed = false
 
     var body: some View {
         Text(text)
             .font(font)
             .foregroundStyle(baseColor)
-            .overlay {
-                if !reduceMotion {
-                    GeometryReader { geo in
-                        let width = max(geo.size.width, 60)
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0.0),
-                                .init(
-                                    color: scheme == .dark
-                                        ? Color.white.opacity(0.68)
-                                        : IOSPalette.accent.opacity(0.52),
-                                    location: 0.5
-                                ),
-                                .init(color: .clear, location: 1.0)
-                            ],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                        .frame(width: width * 0.65)
-                        .offset(x: sweepProgress * width)
-                    }
-                    .mask(
-                        Text(text)
-                            .font(font)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    )
-                    .allowsHitTesting(false)
-                }
-            }
+            .opacity(!reduceMotion && dimmed ? 0.56 : 1.0)
             .onAppear {
                 guard !reduceMotion else { return }
-                sweepProgress = -0.75
-                withAnimation(.linear(duration: 1.55).repeatForever(autoreverses: false)) {
-                    sweepProgress = 1.35
+                withAnimation(.easeInOut(duration: 1.15).repeatForever(autoreverses: true)) {
+                    dimmed = true
                 }
             }
             .onDisappear {
-                sweepProgress = -0.75
+                dimmed = false
             }
     }
 }
 
-/// Vertical-rolling live tool status label so multi-step agent searches glide cleanly
-/// from one step to the next without jarring layout jumps.
+/// Clean live status label with a single calm pulse dot and smooth text crossfade.
 struct IOSAIAnimatedToolStatusLabel: View {
     let status: String
     var font: Font = .footnote
@@ -415,22 +358,12 @@ struct IOSAIAnimatedToolStatusLabel: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            IOSAIThinkingPulseDots(tint: dotTint)
-            ZStack(alignment: .leading) {
-                IOSAIShimmerText(text: status, font: font, baseColor: textColor)
-                    .lineLimit(2)
-                    .id(status)
-                    .transition(
-                        reduceMotion
-                            ? .opacity
-                            : .asymmetric(
-                                insertion: .move(edge: .bottom).combined(with: .opacity),
-                                removal: .move(edge: .top).combined(with: .opacity)
-                            )
-                    )
-            }
-            .clipped()
-            .animation(IOSAIMotion.animation(.smooth, reduceMotion: reduceMotion), value: status)
+            IOSAIProcessPulseDot(tint: dotTint, size: 6.5)
+            IOSAIShimmerText(text: status, font: font, baseColor: textColor)
+                .lineLimit(2)
+                .id(status)
+                .transition(.opacity)
+                .animation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion), value: status)
         }
     }
 }
