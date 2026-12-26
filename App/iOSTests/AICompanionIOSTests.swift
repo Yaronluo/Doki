@@ -1,6 +1,7 @@
 import XCTest
 import SwiftUI
 import UIKit
+import Observation
 @testable import DokiiOS
 import DokiCore
 import DokiAI
@@ -1354,6 +1355,461 @@ final class AICompanionIOSTests: XCTestCase {
         )
     }
 
+    func testConvergedAnimeSearchAndCharacterCardSnapshots() async throws {
+        let suite = "doki.ios.ai.converged.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let model = AppModel(defaults: defaults, environment: .testing(credentials: InMemoryCredentialStore()))
+        model.usesFixtures = true
+        _ = model.ai.saveAPIKey("sk-test-converged", for: model.ai.activeProfile)
+        let subject = try XCTUnwrap(model.library.subjects.first)
+
+        // Simulate multi-round trial-and-error search pruned via selectRelevantCards:
+        // Round 0 noisy hits are dropped; only the confirmed anime + enriched character remain.
+        let reply = "这个组合一搜就中了：《\(subject.title)》！里面最核心的登场角色是小日向微笑。"
+        let rawEntries: [(round: Int, card: AIRichCard)] = [
+            (0, .subject(AISubjectCardData(id: "bgm-noise-1", title: "无关试错番剧 A", section: .search, groupLabel: "「樱大」"))),
+            (0, .subject(AISubjectCardData(id: "bgm-noise-2", title: "无关试错番剧 B", section: .search, groupLabel: "「樱大」"))),
+            (0, .credit(AICreditCardData(id: "character-noise", bangumiID: 9991, isCharacter: true, name: "大门山贯", subtitle: "动画角色", isExploratory: true))),
+            (1, .subject(AISubjectCardData(
+                id: subject.id,
+                title: subject.title,
+                subtitle: subject.genres.prefix(2).joined(separator: " · "),
+                posterURL: subject.preferredCardPosterURL?.absoluteString,
+                rating: subject.rating,
+                year: subject.year > 0 ? subject.year : 2026,
+                totalEpisodes: subject.totalEpisodes > 0 ? subject.totalEpisodes : 12,
+                section: .search,
+                groupLabel: "「内部搜索词」"
+            ))),
+            (1, .credit(AICreditCardData(
+                id: "character-9002",
+                bangumiID: 9002,
+                isCharacter: true,
+                name: "小日向微笑",
+                subtitle: "《\(subject.title)》 · CV 明智璃子",
+                totalWorkCount: 1
+            )))
+        ]
+        let curated = AICompanionModel.selectRelevantCards(rawEntries, replyText: reply, limit: 10)
+        XCTAssertEqual(curated.count, 2)
+
+        let conv = AIConversationRecord(title: "按角色找番")
+        model.ai.conversations = [conv]
+        model.ai.activeConversationID = conv.id
+        model.ai.messages = [
+            AIMessageRecord(
+                conversationID: conv.id,
+                role: .user,
+                content: "不是，人物的名字是樱大门和小什么"
+            ),
+            AIMessageRecord(
+                conversationID: conv.id,
+                role: .assistant,
+                content: reply,
+                modelID: "deepseek-flash",
+                providerKind: .deepseek,
+                toolStatusNotes: ["已联网核实并锁定目标作品与角色档案"],
+                richCards: curated,
+                state: .completed
+            )
+        ]
+
+        try await attachSnapshot(
+            of: ZStack {
+                AIChatSnapshotBackdrop()
+                IOSAIChatView(model: model, onClose: {}, onOpenSettings: {})
+            },
+            name: "ai-converged-search-cards-light",
+            scheme: .light,
+            size: CGSize(width: 402, height: 874)
+        )
+        try await attachSnapshot(
+            of: ZStack {
+                AIChatSnapshotBackdrop()
+                IOSAIChatView(model: model, onClose: {}, onOpenSettings: {})
+            },
+            name: "ai-converged-search-cards-dark",
+            scheme: .dark,
+            size: CGSize(width: 402, height: 874)
+        )
+    }
+
+    func testFirstEntryScrollPositionAcrossConversationLengths() async throws {
+        func findMessageScrollView(in view: UIView) -> UIScrollView? {
+            var candidates: [UIScrollView] = []
+            func walk(_ v: UIView) {
+                if let sv = v as? UIScrollView, sv.bounds.height > 200 {
+                    candidates.append(sv)
+                }
+                for sub in v.subviews { walk(sub) }
+            }
+            walk(view)
+            return candidates.max(by: { $0.bounds.height < $1.bounds.height })
+        }
+
+        @discardableResult
+        func inspectHost<V: View>(
+            name: String,
+            rootView: V,
+            scheme: ColorScheme = .light,
+            expectAnchoredAtBottom: Bool,
+            maxExpectedContentHeight: CGFloat? = nil,
+            afterMount: (@MainActor () async throws -> Void)? = nil
+        ) async throws -> UIScrollView {
+            let size = CGSize(width: 402, height: 874)
+            let windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let host = UIHostingController(rootView: rootView.environment(\.colorScheme, scheme))
+            let window = windowScene.map(UIWindow.init(windowScene:)) ?? UIWindow(frame: CGRect(origin: .zero, size: size))
+            window.frame = CGRect(origin: .zero, size: size)
+            window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+            host.view.frame = CGRect(origin: .zero, size: size)
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+
+            if let afterMount {
+                try await afterMount()
+            }
+
+            try await Task.sleep(for: .milliseconds(550))
+            host.view.layoutIfNeeded()
+
+            let sv = try XCTUnwrap(findMessageScrollView(in: window), "\(name): message ScrollView should exist")
+            let minY = -sv.adjustedContentInset.top
+            let maxY = max(minY, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+
+            // Never stranded past the bottom of the scroll view (which pushes messages upward into blank space).
+            XCTAssertLessThanOrEqual(
+                sv.contentOffset.y,
+                maxY + 2,
+                "\(name): contentOffset.y (\(sv.contentOffset.y)) overshot maxY (\(maxY))"
+            )
+            XCTAssertGreaterThanOrEqual(
+                sv.contentOffset.y,
+                minY - 2,
+                "\(name): contentOffset.y (\(sv.contentOffset.y)) undershot minY (\(minY))"
+            )
+            if expectAnchoredAtBottom {
+                XCTAssertEqual(
+                    sv.contentOffset.y,
+                    maxY,
+                    accuracy: 16,
+                    "\(name): scrollable chat should anchor near bottom (offset=\(sv.contentOffset.y), maxY=\(maxY))"
+                )
+            } else {
+                XCTAssertEqual(
+                    sv.contentOffset.y,
+                    minY,
+                    accuracy: 2,
+                    "\(name): short chat should remain top-aligned (offset=\(sv.contentOffset.y), minY=\(minY))"
+                )
+            }
+            if let maxExpectedContentHeight {
+                XCTAssertLessThanOrEqual(
+                    sv.contentSize.height,
+                    maxExpectedContentHeight,
+                    "\(name): contentSize.height (\(sv.contentSize.height)) looks inflated by stale LazyVStack estimates"
+                )
+            }
+
+            let renderer = UIGraphicsImageRenderer(size: size)
+            let image = renderer.image { _ in
+                window.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: true)
+            }
+            // Verify visible rendered message/card contrast in the middle viewport band
+            // (a blank frosted stage like the LazyVStack estimation bug has near-zero edge density).
+            if let cgImage = image.cgImage {
+                let w = cgImage.width
+                let h = cgImage.height
+                let y0 = Int(Double(h) * 0.22)
+                let y1 = Int(Double(h) * 0.80)
+                let bytesPerPixel = 4
+                let bytesPerRow = w * bytesPerPixel
+                var pixels = [UInt8](repeating: 0, count: h * bytesPerRow)
+                let colorSpace = CGColorSpaceCreateDeviceRGB()
+                if let ctx = CGContext(
+                    data: &pixels,
+                    width: w,
+                    height: h,
+                    bitsPerComponent: 8,
+                    bytesPerRow: bytesPerRow,
+                    space: colorSpace,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ) {
+                    ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+                    var highContrastEdges = 0
+                    for y in stride(from: y0, to: y1, by: 3) {
+                        for x in stride(from: 24, to: w - 24, by: 3) {
+                            let i = y * bytesPerRow + x * 4
+                            let j = y * bytesPerRow + (x + 2) * 4
+                            let diff = abs(Int(pixels[i]) - Int(pixels[j]))
+                                + abs(Int(pixels[i + 1]) - Int(pixels[j + 1]))
+                                + abs(Int(pixels[i + 2]) - Int(pixels[j + 2]))
+                            if diff > 45 {
+                                highContrastEdges += 1
+                            }
+                        }
+                    }
+                    XCTAssertGreaterThan(
+                        highContrastEdges,
+                        80,
+                        "\(name): middle viewport appears visually blank (edges=\(highContrastEdges), offset=\(sv.contentOffset.y), contentSize=\(sv.contentSize.height))"
+                    )
+                }
+            }
+            let data = try XCTUnwrap(image.pngData())
+            let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
+            attachment.name = "verify-\(name)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            return sv
+        }
+
+        let convID = "conv-verify"
+        let shortMessages = [
+            AIMessageRecord(conversationID: convID, role: .user, content: "你好，今天有什么新番？"),
+            AIMessageRecord(conversationID: convID, role: .assistant, content: "你好呀！今晚有几部不错的新番更新，想先看哪一部呢？", state: .completed)
+        ]
+
+        let richCards: [AIRichCard] = [
+            .credit(AICreditCardData(id: "person-1", bangumiID: 1, isCharacter: false, name: "高桥李依", subtitle: "声优 · 81 Produce", totalWorkCount: 120)),
+            .subject(AISubjectCardData(id: "bgm-1", title: "为美好的世界献上祝福！", subtitle: "惠惠 · 2016", rating: 8.1, year: 2016, totalEpisodes: 10, section: .detail, groupLabel: "高桥李依 · 代表作")),
+            .subject(AISubjectCardData(id: "bgm-2", title: "Re:从零开始的异世界生活", subtitle: "爱蜜莉雅 · 2016", rating: 7.9, year: 2016, totalEpisodes: 25, section: .detail, groupLabel: "高桥李依 · 代表作")),
+            .subject(AISubjectCardData(id: "bgm-3", title: "擅长捉弄的高木同学", subtitle: "高木 · 2018", rating: 7.8, year: 2018, totalEpisodes: 12, section: .detail, groupLabel: "高桥李依 · 代表作")),
+            .subject(AISubjectCardData(id: "bgm-4", title: "【我推的孩子】", subtitle: "星野爱 · 2023", rating: 7.7, year: 2023, totalEpisodes: 11, section: .detail, groupLabel: "高桥李依 · 代表作")),
+            .subject(AISubjectCardData(id: "bgm-5", title: "摇曳露营△", subtitle: "齐藤惠那 · 2018", rating: 8.2, year: 2018, totalEpisodes: 12, section: .detail, groupLabel: "高桥李依 · 代表作"))
+        ]
+
+        var rich12Messages: [AIMessageRecord] = []
+        for i in 1...12 {
+            rich12Messages.append(AIMessageRecord(conversationID: convID, role: .user, content: "第 \(i) 轮：帮我查一下高桥李依的代表作和角色！"))
+            rich12Messages.append(AIMessageRecord(
+                conversationID: convID,
+                role: .assistant,
+                content: "第 \(i) 轮回复：高桥李依是非常活跃的声优，代表角色包括惠惠、爱蜜莉雅、高木同学和星野爱等。",
+                modelID: "deepseek-flash",
+                providerKind: .deepseek,
+                toolStatusNotes: ["已查询声优档案"],
+                richCards: i <= 11 ? richCards : [],
+                state: .completed
+            ))
+        }
+
+        // 1. Switch from huge 12-turn rich conversation (~9000pt) to 3-turn medium conversation (~700pt).
+        // Previously reused LazyVStack height estimates inflated contentSize to ~1946pt & pushed all rows off-screen!
+        do {
+            let suite = "doki.ios.ai.scroll.1.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let model = AppModel(defaults: defaults, environment: .testing(credentials: InMemoryCredentialStore()))
+            _ = model.ai.saveAPIKey("sk-scroll-test", for: model.ai.activeProfile)
+            let convA = AIConversationRecord(id: "conv-big", title: "大对话")
+            let convB = AIConversationRecord(id: "conv-med", title: "中对话")
+            model.ai.conversations = [convA, convB]
+            model.ai.activeConversationID = convA.id
+            model.ai.messages = rich12Messages
+            var medMsgs: [AIMessageRecord] = []
+            for i in 1...3 {
+                medMsgs.append(AIMessageRecord(conversationID: convB.id, role: .user, content: "中对话第 \(i) 轮提问"))
+                medMsgs.append(AIMessageRecord(conversationID: convB.id, role: .assistant, content: "中对话第 \(i) 轮回复：这里是一段中等长度的番剧介绍文字，大约占三行高度。", state: .completed))
+            }
+            let toggle = AIChatDiagToggleState()
+            toggle.isPresented = true
+            try await inspectHost(
+                name: "switch-big-to-med",
+                rootView: AIChatDiagOverlayHarness(model: model, toggle: toggle, deferInitialStream: true),
+                expectAnchoredAtBottom: true,
+                maxExpectedContentHeight: 1100
+            ) {
+                try await Task.sleep(for: .milliseconds(450))
+                model.ai.activeConversationID = convB.id
+                model.ai.messages = medMsgs
+            }
+        }
+
+        // 2. First entry into 12-turn rich conversation with deferInitialStream = false (previously overshot maxY by +106pt)
+        do {
+            let suite = "doki.ios.ai.scroll.2.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let model = AppModel(defaults: defaults, environment: .testing(credentials: InMemoryCredentialStore()))
+            _ = model.ai.saveAPIKey("sk-scroll-test", for: model.ai.activeProfile)
+            let conv = AIConversationRecord(id: "conv-12-nodefer", title: "12轮无延迟")
+            model.ai.conversations = [conv]
+            model.ai.activeConversationID = conv.id
+            model.ai.messages = rich12Messages
+            let toggle = AIChatDiagToggleState()
+            try await inspectHost(
+                name: "first-entry-12rich-defer-false",
+                rootView: AIChatDiagOverlayHarness(model: model, toggle: toggle, deferInitialStream: false),
+                expectAnchoredAtBottom: true
+            ) {
+                try await Task.sleep(for: .milliseconds(80))
+                toggle.isPresented = true
+            }
+        }
+
+        // 3. First entry into 6-turn rich conversation with short tail & deferInitialStream = true (previously +456pt gap)
+        do {
+            let suite = "doki.ios.ai.scroll.3.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let model = AppModel(defaults: defaults, environment: .testing(credentials: InMemoryCredentialStore()))
+            _ = model.ai.saveAPIKey("sk-scroll-test", for: model.ai.activeProfile)
+            let conv = AIConversationRecord(id: "conv-6-shorttail", title: "6轮短尾")
+            model.ai.conversations = [conv]
+            model.ai.activeConversationID = conv.id
+            var sixTurns = Array(rich12Messages.prefix(10))
+            sixTurns.append(contentsOf: rich12Messages.suffix(2))
+            model.ai.messages = sixTurns
+            let toggle = AIChatDiagToggleState()
+            try await inspectHost(
+                name: "first-entry-6rich-short-tail",
+                rootView: AIChatDiagOverlayHarness(model: model, toggle: toggle, deferInitialStream: true),
+                expectAnchoredAtBottom: true
+            ) {
+                try await Task.sleep(for: .milliseconds(80))
+                toggle.isPresented = true
+            }
+        }
+
+        // 4. First entry into short 2-message conversation stays cleanly top-aligned
+        do {
+            let suite = "doki.ios.ai.scroll.4.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let model = AppModel(defaults: defaults, environment: .testing(credentials: InMemoryCredentialStore()))
+            _ = model.ai.saveAPIKey("sk-scroll-test", for: model.ai.activeProfile)
+            let conv = AIConversationRecord(id: "conv-short", title: "短对话")
+            model.ai.conversations = [conv]
+            model.ai.activeConversationID = conv.id
+            model.ai.messages = shortMessages
+            let toggle = AIChatDiagToggleState()
+            try await inspectHost(
+                name: "first-entry-short",
+                rootView: AIChatDiagOverlayHarness(model: model, toggle: toggle, deferInitialStream: true),
+                expectAnchoredAtBottom: false
+            ) {
+                try await Task.sleep(for: .milliseconds(80))
+                toggle.isPresented = true
+            }
+        }
+
+        // 5. Cold transition from empty state -> 12-turn rich conversation (first launch / >200KB async decode)
+        do {
+            let suite = "doki.ios.ai.scroll.5.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let model = AppModel(defaults: defaults, environment: .testing(credentials: InMemoryCredentialStore()))
+            _ = model.ai.saveAPIKey("sk-scroll-test", for: model.ai.activeProfile)
+            let conv = AIConversationRecord(id: "conv-async", title: "异步加载长对话")
+            model.ai.conversations = [conv]
+            model.ai.activeConversationID = nil
+            model.ai.messages = []
+            let toggle = AIChatDiagToggleState()
+            toggle.isPresented = true
+            try await inspectHost(
+                name: "empty-to-12rich-dark",
+                rootView: AIChatDiagOverlayHarness(model: model, toggle: toggle, deferInitialStream: true),
+                scheme: .dark,
+                expectAnchoredAtBottom: true
+            ) {
+                try await Task.sleep(for: .milliseconds(250))
+                model.ai.activeConversationID = conv.id
+                model.ai.messages = rich12Messages
+            }
+        }
+
+        // 6. Half-screen context sheet (.medium detent) with 12-turn rich conversation
+        do {
+            let suite = "doki.ios.ai.scroll.6.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let model = AppModel(defaults: defaults, environment: .testing(credentials: InMemoryCredentialStore()))
+            _ = model.ai.saveAPIKey("sk-scroll-test", for: model.ai.activeProfile)
+            let conv = AIConversationRecord(id: "conv-sheet", title: "半屏长对话")
+            model.ai.conversations = [conv]
+            model.ai.activeConversationID = conv.id
+            model.ai.messages = rich12Messages
+            let toggle = AIChatDiagToggleState()
+            try await inspectHost(
+                name: "sheet-medium-12rich-dark",
+                rootView: AIChatDiagSheetHarness(model: model, toggle: toggle),
+                scheme: .dark,
+                expectAnchoredAtBottom: true
+            ) {
+                try await Task.sleep(for: .milliseconds(80))
+                toggle.isPresented = true
+                try await Task.sleep(for: .milliseconds(450))
+            }
+        }
+
+        // 7. Exact shape of real 4-message conversation with huge 6-card & 8-card assistant turns
+        do {
+            let suite = "doki.ios.ai.scroll.7.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let model = AppModel(defaults: defaults, environment: .testing(credentials: InMemoryCredentialStore()))
+            _ = model.ai.saveAPIKey("sk-scroll-test", for: model.ai.activeProfile)
+            let convA = AIConversationRecord(id: "conv-401", title: "短失败")
+            let convB = AIConversationRecord(id: "conv-huge-4", title: "4条巨卡")
+            model.ai.conversations = [convA, convB]
+            let cards6: [AIRichCard] = (1...6).map { i in
+                .subject(AISubjectCardData(id: "bgm-a-\(i)", title: "测试新番作品名称第 \(i) 部", subtitle: "奇幻 · 冒险", rating: 7.5, year: 2026, totalEpisodes: 12, section: .search, groupLabel: "2026 新番"))
+            }
+            let cards8: [AIRichCard] = (1...8).map { i in
+                .subject(AISubjectCardData(id: "bgm-b-\(i)", title: "测试续作动画作品标题第 \(i) 季", subtitle: "战斗 · 科幻", rating: 6.8, year: 2026, totalEpisodes: 12, section: .search, groupLabel: "更多推荐"))
+            }
+            let longText1 = String(repeating: "这是一段详细的番剧介绍与推荐理由，包含制作信息与亮点点评。\n\n", count: 16)
+            let longText2 = String(repeating: "第二轮更详细的番剧分析与对比清单，帮助你挑选今晚要追的新番。\n\n", count: 22)
+            let huge4: [AIMessageRecord] = [
+                AIMessageRecord(conversationID: convB.id, role: .user, content: "帮我查一下今年有哪些好看的新番推荐一下吧"),
+                AIMessageRecord(conversationID: convB.id, role: .assistant, content: longText1, reasoningContent: String(repeating: "思考过程。", count: 120), modelID: "deepseek-flash", providerKind: .deepseek, toolStatusNotes: ["查询1", "查询2"], richCards: cards6, state: .completed),
+                AIMessageRecord(conversationID: convB.id, role: .user, content: "还有更多类似的吗"),
+                AIMessageRecord(conversationID: convB.id, role: .assistant, content: longText2, reasoningContent: String(repeating: "深度思考。", count: 180), modelID: "deepseek-flash", providerKind: .deepseek, toolStatusNotes: (1...14).map { "查询步骤 \($0)" }, richCards: cards8, state: .completed)
+            ]
+            let failed2: [AIMessageRecord] = [
+                AIMessageRecord(conversationID: convA.id, role: .user, content: "测试一下对话内容"),
+                AIMessageRecord(conversationID: convA.id, role: .assistant, content: "", modelID: "deepseek-flash", providerKind: .deepseek, state: .failed("身份验证失败（401），请检查 API Key 是否正确或已过期。"))
+            ]
+
+            // 7a: Direct first entry into huge 4-message conversation
+            model.ai.activeConversationID = convB.id
+            model.ai.messages = huge4
+            let toggleA = AIChatDiagToggleState()
+            _ = try await inspectHost(
+                name: "real-4msg-huge-direct",
+                rootView: AIChatDiagOverlayHarness(model: model, toggle: toggleA, deferInitialStream: true),
+                expectAnchoredAtBottom: true
+            ) {
+                try await Task.sleep(for: .milliseconds(80))
+                toggleA.isPresented = true
+            }
+
+            // 7b: Open failed 2-msg conversation then switch to huge 4-msg conversation
+            model.ai.activeConversationID = convA.id
+            model.ai.messages = failed2
+            let toggleB = AIChatDiagToggleState()
+            toggleB.isPresented = true
+            _ = try await inspectHost(
+                name: "real-2failed-to-4huge",
+                rootView: AIChatDiagOverlayHarness(model: model, toggle: toggleB, deferInitialStream: true),
+                expectAnchoredAtBottom: true
+            ) {
+                try await Task.sleep(for: .milliseconds(350))
+                model.ai.activeConversationID = convB.id
+                model.ai.messages = huge4
+            }
+        }
+    }
+
     /// Synthetic avatar image to verify the circular crop + custom upload preference in snapshots.
     private static func makeSnapshotAvatarData() -> Data {
         let size = CGSize(width: 180, height: 180)
@@ -1437,5 +1893,61 @@ private struct AIChatSnapshotBackdrop: View {
             .padding(.top, 44)
         }
         .ignoresSafeArea()
+    }
+}
+
+@MainActor
+@Observable
+private final class AIChatDiagToggleState {
+    var isPresented = false
+}
+
+private struct AIChatDiagOverlayHarness: View {
+    @Bindable var model: AppModel
+    @Bindable var toggle: AIChatDiagToggleState
+    var deferInitialStream: Bool = true
+    var body: some View {
+        ZStack {
+            AIChatSnapshotBackdrop()
+            ZStack {
+                if toggle.isPresented {
+                    NavigationStack {
+                        IOSAIChatView(
+                            model: model,
+                            deferInitialStream: deferInitialStream,
+                            onClose: { toggle.isPresented = false },
+                            onOpenSettings: {}
+                        )
+                        .toolbar(.hidden, for: .navigationBar)
+                    }
+                    .transition(.opacity)
+                }
+            }
+            .animation(IOSAIMotion.animation(.stage, reduceMotion: false), value: toggle.isPresented)
+        }
+    }
+}
+
+private struct AIChatDiagSheetHarness: View {
+    @Bindable var model: AppModel
+    @Bindable var toggle: AIChatDiagToggleState
+    @State private var detent: PresentationDetent = .medium
+    var body: some View {
+        AIChatSnapshotBackdrop()
+            .sheet(isPresented: $toggle.isPresented) {
+                NavigationStack {
+                    IOSAIChatView(
+                        model: model,
+                        isContextSheet: detent == .medium,
+                        isPresentedInSheet: true,
+                        onClose: { toggle.isPresented = false },
+                        onOpenSettings: {}
+                    )
+                    .toolbar(.hidden, for: .navigationBar)
+                }
+                .presentationDetents([.medium, .large], selection: $detent)
+                .presentationDragIndicator(.visible)
+                .presentationBackground(.clear)
+            }
     }
 }

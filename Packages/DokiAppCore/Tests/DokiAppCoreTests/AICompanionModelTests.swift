@@ -649,13 +649,15 @@ struct AICompanionModelTests {
             defaults: UserDefaults(suiteName: "doki.ai.review.\(UUID().uuidString)")!,
             environment: .testing(credentials: InMemoryCredentialStore())
         )
+        app.usesFixtures = true
+        let sampleTitle = app.library.subjects.first?.title ?? "星海邮差"
         let executor = AppModelAIToolExecutor(model: app)
         let longText = String(repeating: "神作", count: 250) // 500 chars
         let reviewOut = await executor.execute(
             AIToolCall(
                 id: "call_rev",
                 name: "draft_bangumi_review",
-                argumentsJSON: #"{"query":"葬送的芙莉莲","draft_text":"\#(longText)","suggested_rate":9,"tags":["奇幻","治愈"]}"#
+                argumentsJSON: #"{"query":"\#(sampleTitle)","draft_text":"\#(longText)","suggested_rate":9,"tags":["奇幻","治愈"]}"#
             ),
             allowLibrary: true,
             allowProgress: true
@@ -2490,5 +2492,266 @@ struct AICompanionModelTests {
         ai.clearAPIKey(for: ai.activeProfile)
         #expect(ai.isActiveProviderReady == false)
         #expect(store.readCount == 1)
+    }
+
+    @Test("Multi-round trial search noise is pruned against replyText while confirmed hits and upgrades survive")
+    @MainActor
+    func exploratorySearchPruningAndCardUpgrades() {
+        // Exact user-reported scenario: Round 0 wrongly searched "樱大" (6 unrelated anime + wrong character)
+        // and Round 2 found 《木头风纪委员和迷你裙JK的故事》 + 小日向微笑.
+        let entries: [(round: Int, card: AIRichCard)] = [
+            (0, .subject(AISubjectCardData(id: "bgm-1", title: "夜樱家的大作战", section: .search, groupLabel: "「樱大」"))),
+            (0, .subject(AISubjectCardData(id: "bgm-2", title: "夜樱家的大作战 第二季", section: .search, groupLabel: "「樱大」"))),
+            (0, .subject(AISubjectCardData(id: "bgm-3", title: "樱花大战 樱华绚烂", section: .search, groupLabel: "「樱大」"))),
+            (0, .subject(AISubjectCardData(id: "bgm-4", title: "樱（春之幻想）", section: .search, groupLabel: "「樱大」"))),
+            (0, .subject(AISubjectCardData(id: "bgm-5", title: "樱花通信", section: .search, groupLabel: "「樱大」"))),
+            (0, .credit(AICreditCardData(id: "character-9001", bangumiID: 9001, isCharacter: true, name: "大门山贯", subtitle: "动画角色", isExploratory: true))),
+            (2, .subject(AISubjectCardData(id: "bgm-500", title: "木头风纪委员和迷你裙JK的故事", originalTitle: "ポンコツ風紀委員とスカート丈が不適切なJKの話", section: .search, groupLabel: "「风纪委员 JK」"))),
+            (2, .credit(AICreditCardData(id: "character-9002", bangumiID: 9002, isCharacter: true, name: "小日向微笑", subtitle: "动画角色", isExploratory: true)))
+        ]
+
+        // Notice reply text inserts spaces around "JK" (`迷你裙 JK 的故事`); SubjectSearch.key must still match!
+        let reply = """
+        不过「樱大门 + 小什么」这个组合一搜就中了：《木头风纪委员和迷你裙 JK 的故事》！
+        - 樱大门统悟：风纪委员
+        - 小日向微笑：就是你说的“小什么”！
+        """
+        let selected = AICompanionModel.selectRelevantCards(entries, replyText: reply, limit: 10)
+        #expect(selected.map(\.id) == ["subject:bgm-500", "credit:character-9002"])
+
+        // When a later round upgrades a `.search` subject to `.detail` and an exploratory credit
+        // to a full profile, the upgraded metadata replaces the exploratory card in place.
+        let upgradedEntries = entries + [
+            (3, .subject(AISubjectCardData(id: "bgm-500", title: "木头风纪委员和迷你裙JK的故事", section: .detail))),
+            (3, .credit(AICreditCardData(
+                id: "character-9002",
+                bangumiID: 9002,
+                isCharacter: true,
+                name: "小日向微笑",
+                subtitle: "《木头风纪委员和迷你裙JK的故事》 · CV 明智璃子",
+                avatarURL: "https://lain.bgm.tv/pic/crt/l/12/34/9002.jpg",
+                totalWorkCount: 1
+            )))
+        ]
+        let upgraded = AICompanionModel.selectRelevantCards(upgradedEntries, replyText: reply, limit: 10)
+        #expect(upgraded.count == 2)
+        if case .subject(let s) = upgraded[0] {
+            #expect(s.section == .detail)
+            #expect(s.groupLabel == nil)
+        } else {
+            Issue.record("Expected upgraded .detail subject first")
+        }
+        if case .credit(let c) = upgraded[1] {
+            #expect(c.isExploratory == nil)
+            #expect(c.subtitle == "《木头风纪委员和迷你裙JK的故事》 · CV 明智璃子")
+            #expect(c.avatarURL == "https://lain.bgm.tv/pic/crt/l/12/34/9002.jpg")
+        } else {
+            Issue.record("Expected upgraded credit second")
+        }
+
+        // Wrong early-round non-exploratory credit lookup (plus its attached works) is dropped
+        // when a later round finds the actual mentioned answer.
+        let wrongCreditEntries: [(round: Int, card: AIRichCard)] = [
+            (0, .credit(AICreditCardData(id: "character-9001", bangumiID: 9001, isCharacter: true, name: "大门山贯", totalWorkCount: 1))),
+            (0, .subject(AISubjectCardData(id: "bgm-99", title: "无关旧作", section: .credit, groupLabel: "大门山贯"))),
+            (2, .subject(AISubjectCardData(id: "bgm-500", title: "木头风纪委员和迷你裙JK的故事", section: .detail)))
+        ]
+        let cleanedWrong = AICompanionModel.selectRelevantCards(wrongCreditEntries, replyText: reply, limit: 10)
+        #expect(cleanedWrong.map(\.id) == ["subject:bgm-500"])
+
+        // Pure search reply that does not echo specific titles keeps only the latest search round.
+        let genericSearch = AICompanionModel.selectRelevantCards(
+            [
+                (0, .subject(AISubjectCardData(id: "bgm-1", title: "旧轮次结果", section: .search, groupLabel: "「旧词」"))),
+                (1, .subject(AISubjectCardData(id: "bgm-2", title: "新轮次结果A", section: .search, groupLabel: "「新词」"))),
+                (1, .subject(AISubjectCardData(id: "bgm-3", title: "新轮次结果B", section: .search, groupLabel: "「新词」")))
+            ],
+            replyText: "帮你找到了下面两部相关作品，可以点进去看看。",
+            limit: 10
+        )
+        #expect(genericSearch.map(\.id) == ["subject:bgm-2", "subject:bgm-3"])
+    }
+
+    @Test("Tools harden search scope, normalize HTTP credit avatars, expose character IDs, and deduplicate repeated tool calls")
+    @MainActor
+    func toolSchemaAvatarNormalizationAndDuplicateCallCache() async throws {
+        actor AgentAuditTransport: BangumiTransport {
+            func send(_ request: URLRequest) async throws -> BangumiHTTPResult {
+                let path = request.url?.path ?? ""
+                let body: String
+                if path.contains("/v0/search/subjects") {
+                    // Weak fuzzy noise subject that does NOT literally contain "小日向微笑"
+                    body = #"{"total":1,"data":[{"id":777,"type":2,"name":"无关模糊番","name_cn":"无关模糊番","date":"2024-01-01"}]}"#
+                } else if path.contains("/v0/search/characters") {
+                    // Exact character match with http:// image and empty large string to test HTTPS upgrade + fallback
+                    body = #"{"total":1,"data":[{"id":9002,"name":"小日向微笑","type":1,"images":{"large":"","medium":"http://lain.bgm.tv/pic/crt/m/12/34/9002.jpg"},"stat":{"collects":150}}]}"#
+                } else if path.contains("/v0/search/persons") {
+                    body = #"{"total":0,"data":[]}"#
+                } else if path == "/v0/subjects/500" {
+                    body = #"{"id":500,"type":2,"name":"ポンコツ風紀委員とスカート丈が不適切なJKの話","name_cn":"木头风纪委员和迷你裙JK的故事","summary":"青春恋爱喜剧","eps":12,"date":"2026-10-01"}"#
+                } else if path == "/v0/subjects/500/characters" {
+                    body = #"[{"id":9002,"name":"小日向微笑","type":1,"relation":"主角","actors":[{"id":45001,"name":"明智璃子"}]}]"#
+                } else if path == "/v0/subjects/500/persons" {
+                    body = #"[{"id":123,"name":"ZERO-G","type":2,"relation":"动画制作"}]"#
+                } else if path == "/v0/characters/9002" {
+                    body = #"{"id":9002,"name":"小日向微笑","summary":"JK女主","type":1,"images":{"large":"","medium":"","small":"http://lain.bgm.tv/pic/crt/s/12/34/9002.jpg"}}"#
+                } else if path == "/v0/characters/9002/subjects" {
+                    body = #"[{"id":500,"type":2,"name":"ポンコツ風紀委員とスカート丈が不適切なJKの話","name_cn":"木头风纪委员和迷你裙JK的故事","staff":"主角"}]"#
+                } else if path == "/v0/characters/9002/persons" {
+                    body = #"[{"id":45001,"name":"明智璃子","subject_id":500,"subject_type":2,"subject_name":"木头风纪委员和迷你裙JK的故事","staff":"主角"}]"#
+                } else {
+                    body = #"{"total":0,"data":[]}"#
+                }
+                return BangumiHTTPResult(data: Data(body.utf8), statusCode: 200, headers: ["content-type": "application/json"])
+            }
+        }
+
+        let app = AppModel(
+            defaults: UserDefaults(suiteName: "doki.ai.agent.hardening.\(UUID().uuidString)")!,
+            environment: .testing(credentials: InMemoryCredentialStore())
+        )
+        app.usesFixtures = false
+        app.cachedCatalogClient = (
+            "direct|\(app.bangumiRouteMode.rawValue)|\(app.bangumiCustomRoot)",
+            CatalogClient(
+                routePolicy: .init(configuration: .init(mode: .official), transport: AgentAuditTransport()),
+                cacheIdentity: UUID().uuidString
+            )
+        )
+        let executor = AppModelAIToolExecutor(model: app)
+
+        // 1. `search_anime_entities` requires `scope` in JSON schema.
+        let searchTool = try #require(executor.availableTools().first(where: { $0.name == "search_anime_entities" }))
+        let requiredFields = (searchTool.parametersObject()["required"] as? [String]) ?? []
+        #expect(requiredFields.contains("query"))
+        #expect(requiredFields.contains("scope"))
+
+        // 2. When `scope == "all"` exact-matches a character, entity card leads, fuzzy `.none` subject is omitted,
+        //    and `http://lain.bgm.tv/...` avatar is upgraded to HTTPS.
+        let searchOut = await executor.execute(
+            AIToolCall(id: "s1", name: "search_anime_entities", argumentsJSON: #"{"query":"小日向微笑","scope":"all"}"#),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        #expect(searchOut.cards.count == 1)
+        if case .credit(let c) = searchOut.cards.first {
+            #expect(c.name == "小日向微笑")
+            #expect(c.isExploratory == true)
+            #expect(c.avatarURL == "https://lain.bgm.tv/pic/crt/m/12/34/9002.jpg")
+        } else {
+            Issue.record("Expected promoted credit card with HTTPS avatar")
+        }
+
+        // 3. `get_subject_detail` includes `character_id` and `voice_actor_id` in `main_characters`.
+        let detailOut = await executor.execute(
+            AIToolCall(id: "d1", name: "get_subject_detail", argumentsJSON: #"{"subject_id":"bgm-500","include_credits":true}"#),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        let detailJSON = try #require(JSONSerialization.jsonObject(with: Data(detailOut.content.utf8)) as? [String: Any])
+        let cast = try #require(detailJSON["main_characters"] as? [[String: Any]])
+        #expect(cast.first?["character_id"] as? Int == 9002)
+        #expect(cast.first?["voice_actor_id"] as? Int == 45001)
+
+        // 4. `get_character_or_person` normalizes empty large/medium to HTTPS small avatar and enriches subtitle.
+        let charOut = await executor.execute(
+            AIToolCall(id: "c1", name: "get_character_or_person", argumentsJSON: #"{"bangumi_id":9002,"is_character":true}"#),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        if case .credit(let c) = charOut.cards.first {
+            #expect(c.avatarURL == "https://lain.bgm.tv/pic/crt/s/12/34/9002.jpg")
+            #expect(c.subtitle?.contains("木头风纪委员和迷你裙JK的故事") == true)
+            #expect(c.subtitle?.contains("明智璃子") == true)
+        } else {
+            Issue.record("Expected enriched character credit card")
+        }
+
+        // 5. End-to-end tool loop deduplicates identical calls across rounds AND lets later `.detail`
+        //    upgrade an earlier `.search` card with the same ID.
+        final class CountingUpgradeExecutor: AICompanionToolExecuting {
+            var callsByName: [String: Int] = [:]
+            func availableTools() -> [AIToolDefinition] {
+                [
+                    AIToolDefinition(name: "search_anime_entities", description: "s", parametersSchemaJSON: #"{"type":"object","properties":{}}"#),
+                    AIToolDefinition(name: "get_subject_detail", description: "d", parametersSchemaJSON: #"{"type":"object","properties":{}}"#)
+                ]
+            }
+            func execute(_ call: AIToolCall, allowLibrary: Bool, allowProgress: Bool) async -> AIToolExecutionOutput {
+                callsByName[call.name, default: 0] += 1
+                if call.name == "search_anime_entities" {
+                    return AIToolExecutionOutput(
+                        toolCallID: call.id,
+                        toolName: call.name,
+                        content: #"{"subjects":[{"id":"bgm-500","title":"木头风纪委员和迷你裙JK的故事"}]}"#,
+                        summaryNote: "搜索一次",
+                        cards: [
+                            .subject(AISubjectCardData(id: "bgm-500", title: "木头风纪委员和迷你裙JK的故事", section: .search, groupLabel: "「风纪委员」")),
+                            .subject(AISubjectCardData(id: "bgm-999", title: "完全无关番", section: .search, groupLabel: "「风纪委员」"))
+                        ]
+                    )
+                }
+                return AIToolExecutionOutput(
+                    toolCallID: call.id,
+                    toolName: call.name,
+                    content: #"{"id":"bgm-500","title":"木头风纪委员和迷你裙JK的故事"}"#,
+                    summaryNote: "读取详情",
+                    cards: [
+                        .subject(AISubjectCardData(id: "bgm-500", title: "木头风纪委员和迷你裙JK的故事", section: .detail))
+                    ]
+                )
+            }
+            func searchCharacters(query: String) async throws -> [SearchEntityResult] { [] }
+            func contractCharacter(_ entity: SearchEntityResult) async -> AIPersona { .dokiDefault }
+        }
+
+        final class RoundTracker: @unchecked Sendable {
+            let lock = NSLock()
+            var turn = 0
+            func next() -> Int { lock.withLock { turn += 1; return turn } }
+        }
+        let roundTracker = RoundTracker()
+        let loopTransport = StubAIHTTPTransport(streamHandler: { _ in
+            let r = roundTracker.next()
+            let sse: String
+            if r == 1 {
+                sse = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"tc1\",\"type\":\"function\",\"function\":{\"name\":\"search_anime_entities\",\"arguments\":\"{\\\"scope\\\":\\\"subjects\\\",\\\"query\\\":\\\"风纪委员\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"
+            } else if r == 2 {
+                // Re-emits identical search call with swapped JSON key order + calls get_subject_detail.
+                sse = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"tc2\",\"type\":\"function\",\"function\":{\"name\":\"search_anime_entities\",\"arguments\":\"{\\\"query\\\":\\\"风纪委员\\\",\\\"scope\\\":\\\"subjects\\\"}\"}},{\"index\":1,\"id\":\"tc3\",\"type\":\"function\",\"function\":{\"name\":\"get_subject_detail\",\"arguments\":\"{\\\"subject_id\\\":\\\"bgm-500\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"
+            } else {
+                sse = "data: {\"choices\":[{\"delta\":{\"content\":\"答案是《木头风纪委员和迷你裙 JK 的故事》！\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+            }
+            return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                c.yield(Data(sse.utf8)); c.finish()
+            })
+        })
+        let countingExec = CountingUpgradeExecutor()
+        let loopModel = AICompanionModel(
+            defaults: UserDefaults(suiteName: "doki.ai.loop.dedup.\(UUID().uuidString)")!,
+            credentialStore: InMemoryCredentialStore(),
+            userDBProvider: { DokiUserDB(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("doki-ai-dedup-\(UUID().uuidString).sqlite")) },
+            scopeProvider: { "device" },
+            client: AIProviderClient(transport: loopTransport),
+            toolExecutor: countingExec
+        )
+        _ = loopModel.saveAPIKey("sk-key", for: loopModel.activeProfile)
+        loopModel.sendMessage("帮我找番")
+        for _ in 0..<150 where loopModel.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        // Duplicate search call in round 2 was served from cache without hitting executor twice.
+        #expect(countingExec.callsByName["search_anime_entities"] == 1)
+        #expect(countingExec.callsByName["get_subject_detail"] == 1)
+        // Final cards contain ONLY the upgraded `.detail` subject (noise dropped, `.search` upgraded!).
+        let finalCards = loopModel.messages.last?.richCards ?? []
+        #expect(finalCards.count == 1)
+        if case .subject(let s) = finalCards.first {
+            #expect(s.id == "bgm-500")
+            #expect(s.section == .detail)
+            #expect(s.groupLabel == nil)
+        } else {
+            Issue.record("Expected single upgraded .detail card, got \(finalCards)")
+        }
     }
 }

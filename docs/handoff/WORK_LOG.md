@@ -1,6 +1,38 @@
 # 工作记录
 
-> 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-16）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
+> 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-17）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
+
+## 2026-12-26 · IOS-AI-CHAT-SCROLL-OFFSET-001 · 根治 iOS 看板娘聊天页首次进入/切换对话消息上移空白
+
+- 需求与背景：用户反馈进入 Agent 聊天界面时消息全部上移出视野，初始看到一片空白，必须手动滑动一下才会显示之前的聊天记录。
+- 根因定位（iOS 27.3 模拟器与用户真实 4 条巨型富卡片对话复现）：
+  1. **`LazyVStack` 异构行高估算失真（核心根因，100% 空白屏复现）**：`LazyVStack` + `.defaultScrollAnchor(.bottom, for: .initialOffset)` 在 45pt 短气泡与 1500pt+ 巨型富卡片回复（且尾部 2 条合并为单一 `VStack` 子节点）混排时，将上方未测量的短消息也按 ~1600pt 估算，使 4 条真实总高 `3891pt` 的对话被虚估成 `4876pt`，`contentOffset.y` 停在 `4105pt` 的空白尾区里把全部真实消息推至屏幕上方视野外；直接首进时也会偶发锚底失效停在顶部 `-144.33pt`。
+  2. **跨会话复用 `ScrollView` 与动画事务内挂载**：未按会话 ID 重置 `ScrollView` 导致从长富卡片切到中等对话时 `contentSize` 虚高至 `1946pt`（真实 `512pt`）整屏空白；`deferInitialStream` 的 `withAnimation` 与外层 `.animation(..., value: chatContentPhase)` 引发几何插值与 `contentOffset.y > maxY` 过冲滞留。
+  3. **`onScrollGeometryChange` 逐像素写 `@State`**：每 1pt 滚动均写 `@State distanceFromBottom` 触发帧内重复重绘与 `[Invalid Configuration]` 警告，且残留重复 `.task`。
+- 核心改动（[`IOSAIChatView.swift`](../../App/iOS/Screens/IOSAIChatView.swift)、[`AICompanionIOSTests.swift`](../../App/iOSTests/AICompanionIOSTests.swift)）：
+  - **确定性 `VStack` + 尾部窗口化**：将消息流从 `LazyVStack` 改为确定性 `VStack`（精确测量零虚估，杜绝空白尾区），超长对话默认展示最近 30 条并在顶部提供「查看更早的 N 条消息」按需展开（每步 +30，切会话重置），兼顾首进流畅度（Keychain/头像/Markdown 缓存与零滚动内 `.glassEffect` 保持不变）。
+  - **会话级隔离 + 脱离动画挂载 + 几何回调锚底**：为 `ScrollViewReader` 绑定 `.id(scrollSessionID)`；移除外层 `Group` 的隐式动画与重复 `.task`，`deferInitialStream` 改为无动画挂载 + 独立 `isMessageStreamVisible` 透明度淡入；将底部 `22pt` 留白合入 `ai-chat-bottom`（`height: 34`），在 `onScrollGeometryChange` 首次收到该会话真实布局几何时完成精准锚底（短对话保持顶对齐）并在 `isOverscrolledPastBottom` 时无动画回正；用非响应式 `ChatScrollTracker` 仅在跨越 `120pt` 阈值时更新 `@State isAwayFromBottom`。
+  - **回归测试与像素非空校验**：`AICompanionIOSTests/testFirstEntryScrollPositionAcrossConversationLengths` 覆盖 8 组场景（含精确还原真实 4 条 6 卡+8 卡对话的直接首进与从 2 条 401 失败对话切入、长→中会话切换、12 轮富卡片无延迟/6 轮短尾、短对话、空态→12 轮深色、半屏 `.medium` Sheet 深色），校验 `minY <= contentOffset.y <= maxY`、锚底精度、无估算膨胀以及视口中段像素边缘密度（防止空白屏逃逸）。
+- 验证：
+  - iOS 模拟器单测与快照（`scripts/ios-lane.sh --task IOS-AI-CHAT-SCROLL-OFFSET-001 verify --skip-opt-in -- -only-testing:DokiiOSTests/AICompanionIOSTests`）：**10/10** 全绿、零 `[Invalid Configuration]` 警告（`runs/xctest-8c85db9de789.json`）。
+  - 主机共享包单测（`python3 scripts/acceptance.py test IOS-AI-CHAT-SCROLL-OFFSET-001 --host`）：`DokiAI` **33/33**、`DokiAppCore` **268/268** 全绿。
+  - 终图实看：实看 `verify-real-4msg-huge-direct`、`verify-real-2failed-to-4huge`（两次均精准落在 `3120.33 / 3891.33`，修复前后者为整屏空白、前者卡死顶部）、`verify-switch-big-to-med`、`verify-empty-to-12rich-dark`、`verify-sheet-medium-12rich-dark` 夹具终图，并实装新版 `Doki.app` 至已启动 iPhone 17 模拟器直接启动 `--demo-open-ai-chat` 实看真实数据终图 `live-real-ai-chat.png`。
+  - 收口门禁：`acceptance.py check IOS-AI-CHAT-SCROLL-OFFSET-001`（`verified`）、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check` 全绿。
+
+## 2026-12-25 · IOS-AI-AGENT-QUALITY-001 · 系统修复看板娘 Agent 工具路由、试错卡片泄露与数据质量 8 项缺陷
+
+- 需求与背景：用户真机反馈在明确给出角色名线索（如“人物的名字是樱大门和小什么”）时，AI 首轮仍把人名截断为「樱大」拿去搜番剧，且产出 6 部毫不相干的番剧卡片霸占回复顶部，正确答案卡片反而沉底并裸露内部搜索词「风纪委员 JK」，角色卡片亦缺少头像与出处信息。借此对整个 Agent 链路做全面审计并一次性落地 P0～P2 改造。
+- 核心改动：
+  - **P0 正文相关性对齐、轮次收敛与同 ID 升级（[`AICompanionModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AICompanionModel.swift)、[`AIToolAndPersonaModels.swift`](../../Packages/DokiAI/Sources/DokiAI/AIToolAndPersonaModels.swift)）**：为 `AISubjectCardData` 新增 `originalTitle`、为 `AICreditCardData`/`AIStudioCardData` 新增 `isExploratory`（均向后兼容解码），并将 `AISubjectCardSection.detail.title` 统一为「相关作品」；移除 `startAssistantTurn` 提前拦截重复卡片 ID 的 `seenCardIDs` 使后期权威卡片可升级早期探索卡；重构 `selectRelevantCards` 接入 `SubjectSearch.key`（简繁/全半角/空格与标点折叠）判断正文命中，自动淘汰多轮试错中的未提及 `.search` 番剧卡与误命中早期角色/厂牌卡（含其孤儿代表作），同时保留被提及声优/厂牌的完整代表作组并支持 `.search`→`.detail` 与探索卡→完整档案卡的原地升级与按相关性重排。
+  - **P1 强约束工具契约、路由纪律与数据完整度（[`AICompanionTools.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AICompanionTools.swift)、[`AIToolAndPersonaModels.swift`](../../Packages/DokiAI/Sources/DokiAI/AIToolAndPersonaModels.swift)、[`IOSAIRichCards.swift`](../../App/iOS/Screens/IOSAIRichCards.swift)）**：① `search_anime_entities` 将 `scope` 设为必填并细化枚举描述，系统提示词新增「人名禁搜番剧」「模糊线索反查找番先走 `web_search` 再以 `get_subject_detail` 收束」铁律；② `runSearchEntities` 复用 `SubjectSearch.tier` 重排并结合 `EntitySearchMatcher.shouldPromoteEntities` 在实体强命中时实体置顶、过滤 `.none` 弱模糊番剧卡且向模型返回 `match_quality` 提示；③ 全部角色/影人头像统一经 `CatalogCredit.approvedCreditImage`（`http→https` + 跳过空串 + `large→medium→small` 回退）根治灰头像；④ `runGetSubjectDetail` 的 `main_characters` 补齐 `character_id`/`voice_actor_id`，`runGetCreditDetail` 角色卡副标展示「《作品名》 · CV 声优名」；⑤ `IOSAIRichCards` 在 `.search` 分组收敛为 1~2 部确认作品时显示干净的「相关作品」标题不再暴露内部搜索词。
+  - **P2 并发提速与防呆去重（[`AICompanionTools.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AICompanionTools.swift)、[`AICompanionModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AICompanionModel.swift)）**：`runSearchEntities`（`scope == .all`）与 `fetchEntities` 改 `async let` 并行检索，`runGetCastOverlap` 拆出 `loadCastOverlapItem` 以 `TaskGroup` 并发加载 5 位声优档案；`startAssistantTurn` 新增按规范化 `(toolName, sortedJSONArgs)` 的同轮只读工具调用去重缓存，防止模型重复空转。
+- 首次失败与修复：首编暴露 Swift 6 严格并发两处诊断（`cleanSearchQuery` 需标 `nonisolated`、`runGetCastOverlap` 中 `TaskGroup` 需拆出 `@MainActor` 辅助方法），修复后编译全绿；另在运行 `DokiAppCore` 主机单测时发现既有 `reviewDraft` 用例漏设 `app.usesFixtures = true` 导致请求真实 Bangumi 网络超时，补齐夹具模式后全量通过。
+- 验证：
+  - 主机单测（`python3 scripts/acceptance.py test IOS-AI-AGENT-QUALITY-001 --host`）：`DokiAI` **33/33**、`DokiAppCore` **268/268**（新增多轮试错剪枝/升级/去重/Schema/HTTPS 头像与角色 ID 回归测试）。
+  - iOS 模拟器单测与快照（`scripts/ios-lane.sh --task IOS-AI-AGENT-QUALITY-001 verify --skip-opt-in -- -only-testing:DokiiOSTests/AICompanionIOSTests`）：**9/9** 全绿（含新增 `testConvergedAnimeSearchAndCharacterCardSnapshots` 浅/深色快照）。
+  - macOS 构建（`scripts/mac-lane.sh build-app`）：**BUILD SUCCEEDED**。
+  - 终图实看：已实看 `ai-converged-search-cards-{light,dark}` 与 `ai-credit-cards-order-{light,dark}` 夹具快照（无关试错卡零泄露、干净「相关作品」标题、角色副标含作品与 CV、声优人物卡置顶与「查看更多作品」完好）。
+  - 收口门禁：`acceptance.py check IOS-AI-AGENT-QUALITY-001`（`verified`）、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check` 与 `local-cleanup.sh --check` 全绿。
 
 ## 2026-12-25 · IOS-AI-CARDS-PERF-001 · 修复 iOS 看板娘人物卡片顺序/代表作热度排序与点击头像进 AI 页延迟
 
@@ -899,73 +931,3 @@
   - tvOS 模拟器：`scripts/tv-lane.sh --task CALENDAR-WATCHING-FILTER-001 verify --skip-opt-in -- -only-testing:DokiTVTests/CalendarTimesModelTests` **2/2**（`runs/xctest-8bcf18f26ed3.json`）。
   - macOS：`scripts/mac-lane.sh --task CALENDAR-WATCHING-FILTER-001 verify --skip-opt-in -- -only-testing:DokiMacTests/BrowseModelTests` **12/12**（`runs/xctest-bbd7fb26c70a.json`）；离屏快照 `BrowseRenderingSnapshotTests/testMacCalendarViewRendersLightDarkCompactAndList` **1/1**（`runs/xctest-65dd3cd2aab6.json`），导出 `screens/mac/mac-calendar-{light,dark,compact,list}.png` 并经 Vision OCR 复核：标题「放送」、我的在追、在追胶囊、下方全量放送列表与时刻布局正常。
   - 收口门禁：`acceptance.py check CALENDAR-WATCHING-FILTER-001` → `verified`、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`scripts/local-cleanup.sh --check` 通过；未提交 Git，未重装实体 iPhone / Apple TV。按用户授权追加安装：`scripts/mac-lane.sh install-personal --launch ARCHS=arm64 ONLY_ACTIVE_ARCH=YES` 构建 `Personal` 包（96 MB，arm64，显式限 arm64 避免 Personal 配置下 SwiftPM 包编 x86_64 触发 `DokiVideoEnhance` 的 `Float16` 不可用错误），原子安装至 `~/Applications/Doki.app`，`codesign --verify --deep --strict` 通过，新版进程（PID `85256`）已启动。
-
-## 2026-12-17 · PLAYBACK-DISPLAY-SLEEP-001 · 三端播放期防息屏与自动锁定生命周期修复
-
-- 需求与背景：用户反馈 Mac 播放视频时未操作约 3 分钟自动黑屏锁屏。根因：Xcode 27.3 SDK `AVPlayer.h` 明确 `AVPlayer.preventsDisplaySleepDuringVideoPlayback` 默认 **macOS 为 `NO`**（iOS/tvOS 默认 `YES`），`PlayerViewModel.init()` 未显式开启，全仓亦无任何 `ProcessInfo.beginActivity` / `IOPMAssertion` / `isIdleTimerDisabled` 管理；运行中 `coreaudiod` 仅持有 `PreventUserIdleSystemSleep`（不防显示器息屏）。iPhone / tvOS 虽默认 YES，但缓冲/准备/找源阶段 `rate == 0` 且缺少显式 `isIdleTimerDisabled` 同步，仍存在自动锁定/屏保缺口。
-- 核心改动（[ADR-276](../architecture/DECISIONS.md)）：
-  1. **共享策略与播放器根因修复**：新增 [`PlaybackDisplaySleepPolicy.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/PlaybackDisplaySleepPolicy.swift)（`PlaybackDisplaySleepMode` / 纯策略映射与 macOS `MacProcessDisplaySleepController`）；[`PlayerViewModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/PlayerViewModel.swift) 全平台显式 `player.preventsDisplaySleepDuringVideoPlayback = true`，macOS 按 `.preparing/.playing/.seeking/.buffering`（及 `.paused && playWhenReady`）持有 `ProcessInfo.beginActivity([.userInitiated, .idleDisplaySleepDisabled])`，AirPlay 外投降为 `[.userInitiated]`，暂停/播完/失败/取消/stop/deinit 立即释放，并在全部 phase/playWhenReady/外投变化点同步；来源切换 standby player 与外投场景同步关闭 AVPlayer 防息屏；[`VideoEnhancementSession.swift`](../../Packages/DokiVideoEnhance/Sources/DokiVideoEnhance/VideoEnhancementSession.swift) 为 tvOS `AVSampleBufferDisplayLayer` 显式开启防息屏。
-  2. **iPhone / Apple TV 显式空闲计时器同步**：新增 [`IOSPlaybackIdleTimerController.swift`](../../App/iOS/Player/IOSPlaybackIdleTimerController.swift) 与 [`TVPlaybackIdleTimerController.swift`](../../App/tvOS/Screens/Player/TVPlaybackIdleTimerController.swift)，在 [`IOSPlayerScreen.swift`](../../App/iOS/Player/IOSPlayerScreen.swift) / [`PlayerScreen.swift`](../../App/tvOS/Screens/Player/PlayerScreen.swift) 随 phase/playWhenReady/外投/scenePhase/PiP/closing 同步 `UIApplication.shared.isIdleTimerDisabled`；暂停、结束、失败、退出与 teardown 强制释放；iOS 画中画/退后台/AirPlay 与 tvOS 退后台允许本地屏正常锁定。
-  3. **回归测试**：新增 [`PlaybackDisplaySleepPolicyTests.swift`](../../Packages/DokiAppCore/Tests/DokiAppCoreTests/PlaybackDisplaySleepPolicyTests.swift)（策略矩阵、PlayerViewModel 生命周期、真实 `pmset -g assertions` 断言创生/切换/释放）、[`DisplaySleepConfigurationTests.swift`](../../Packages/DokiVideoEnhance/Tests/DokiVideoEnhanceTests/DisplaySleepConfigurationTests.swift)、[`PlaybackIdleTimerTests.swift`](../../App/iOSTests/PlaybackIdleTimerTests.swift)、[`PlaybackIdleTimerTests.swift`](../../App/tvOSTests/PlaybackIdleTimerTests.swift)。
-- 验证结果：
-  - 主机：`python3 scripts/acceptance.py test PLAYBACK-DISPLAY-SLEEP-001 --host`：`DokiAppCore` **195/195**（`runs/host-e059c1e4cb32.json`）、`DokiVideoEnhance` **15/15**（`runs/host-fcd89c1f7f72.json`）。
-  - iOS：`scripts/ios-lane.sh --task PLAYBACK-DISPLAY-SLEEP-001 verify --skip-opt-in -- -only-testing:DokiiOSTests/PlaybackIdleTimerTests` **1/1**（`runs/xctest-ddb0e3fc3c57.json`）；tvOS：`scripts/tv-lane.sh --task PLAYBACK-DISPLAY-SLEEP-001 verify --skip-opt-in -- -only-testing:DokiTVTests/PlaybackIdleTimerTests` **1/1**（`runs/xctest-dfe7b8810308.json`）。
-  - Mac 实测：`scripts/mac-lane.sh build-app` 通过；`MacDebugTour --demo-player-only --demo-fixtures --demo-capture-offline` 播放本地演示样片时轮询 `pmset -g assertions`，确认 Doki 进程持有 `PreventUserIdleDisplaySleep`（`ProcessInfo` activity）与 `com.apple.coremedia.iq.ca.client-1` 双断言，进程退出后 `PreventUserIdleDisplaySleep 0` 且无 Doki 残留（`screens/mac/pmset-assertions.log`）；15.5s `cua-driver` 录屏 `screens/mac/playback.mp4` 与 8 张播放器截图确认真实播放正常（`runs/cua-bbe79f206615.json`）。
-  - 收口门禁：`acceptance.py check PLAYBACK-DISPLAY-SLEEP-001` → **verified**、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`scripts/local-cleanup.sh --check` 通过；未提交 Git，未重装实体 iPhone / 实体 Apple TV。Mac `Personal` 自用包已构建并安装至 `~/Applications/Doki.app`（96 MB，`codesign --verify --deep --strict` 通过）；[`scripts/mac-lane.sh`](../../scripts/mac-lane.sh) 的 `install-personal` 改用隐藏临时目录并刷新 Spotlight/LaunchServices，避免安装瞬间出现 `Doki.app.staging.<pid>` 索引名。
-
-## 2026-12-17 · STUDIO-IOS-HERO-REDESIGN-001 · iPhone 厂牌页柔焦品牌画幕与 16:9 代表作展卷
-
-- 需求与背景：用户反馈 iPhone 厂商页顶部轮播横图在竖屏不好看。根因：旧 `.fullBleedCinema` 将 16:9 横图 `.fill` 进 `402×526pt` 竖画幕（约裁掉 57% 宽度、`w1280` @3x 放大 2.2–2.5× 发糊）并叠 Ken Burns，品牌 Logo/简介压在亮暗不均的剧照腰部，且顶部轮播与下方「镇社代表作」轨同源重复（同一部 CLANNAD 首屏出现两次）。用户确认采用方案 A 精修版：上半屏柔焦色彩品牌铭牌 + 原生 16:9 宽银幕代表作展卷，仅重做 iPhone。
-- 核心改动（[ADR-275](../architecture/DECISIONS.md)）：
-  1. **共享柔焦画幕**：[`StudioCinemaStage.swift`](../../Packages/DokiUI/Sources/DokiUI/StudioCinemaStage.swift) 将 iPhone `.fullBleedCinema` 换为 `.portraitBrandMist`（blur 40 opaque、sat 1.32、opacity 0.50、底部 0% alpha mask + 顶部轻暗罩与深彩 cradle），不呈现可辨认裁切；iPhone 停用持续 Ken Burns，只保留滑片 0.85s 淡变与调色板溶色；减少动态效果/透明度降级。同步 [`DokiUIMotionAndLayoutTests.swift`](../../Packages/DokiUI/Tests/DokiUITests/DokiUIMotionAndLayoutTests.swift) 与 [`StudioLogoLayoutTests.swift`](../../App/iOSTests/StudioLogoLayoutTests.swift)。
-  2. **iPhone 品牌铭牌 + 16:9 展卷**：[`IOSStudioProfileView.swift`](../../App/iOS/Screens/IOSStudioProfileView.swift) 顶部压缩为 `crestTopPad 108pt` 居中品牌区；紧接 `SIGNATURE WORKS · 镇社代表作` 原生 16:9 横滑展卷（`344×193.5pt`、圆角 22、间距 16、右侧露边 26pt、`viewAligned` + `scrollPosition(id:)` 原生分页、`pixelLimit 1280`、底部暗角评分/年份/标题、整卡 `NavigationLink`、主题色胶囊页码点 + 7.5s 慢速自动滑页与交互重置），删除重复 `featuredMasterpiecesRail`；导语与社史入口移至展卷下方；修复列表重排导致页码/滚动/调色板脱节（`syncShowcaseSelection` 归零同步）；横屏切双栏、粘性顶栏阈值适配 154/206pt。
-  3. **测试与取证**：[`BrowseSmokeUITests.swift`](../../App/iOSUITests/BrowseSmokeUITests.swift) 新增 `testStudioBrandHeroShowsWideSignatureDeckWithoutDuplicateRail`（16:9 比例、露边、横屏、横滑对齐、页码点切换）；实网用例增加 DEBUG `--demo-studio-static-deck` 保证抓帧稳定；回归编年史菜单与视口返回用例。
-- 验证结果：
-  - 主机：`python3 scripts/acceptance.py test STUDIO-IOS-HERO-REDESIGN-001 --host`：`DokiUI` **5/5**（`runs/host-3f7c818d52a7.json`）。
-  - iOS：联合回归 **12/12**（UI 3 + 单元 9，`runs/xctest-9a34f44ba176.json`）；实网 `testLiveStudioProfileShowsHighResolutionLogo` **1/1**（京都动画 / MAPPA / 電通 / 東宝，`runs/xctest-5d93cc2d7d5f.json`）。
-  - 视觉与状态核对：`screens/ios-live-final/` 四家实网终图（OCR 卡片文字 x=29–30pt、16:9 完整、无裁切/重叠，视觉复核通过）；`screens/ios/real_auto_slide2.png` 确认 7.5s 自动轮播切至第 2 张（凉宫春日的消失，背景调色板由紫转暖橙、页码点移第 2 位）；`screens/ios/real_reduce_effects.png` 确认减少动态效果/透明度下 11s 仍停首张、回退纯靛蓝氛围画幕且第 1 点高亮；`screens/ios-deck-final/` fixture 竖屏/滑页/横屏（横屏双栏无压底裁切，页码点随滑动由第 1 位移至第 2 位）。
-  - 收口门禁：`acceptance.py check STUDIO-IOS-HERO-REDESIGN-001`、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`scripts/local-cleanup.sh --check` 通过；未提交 Git，实体 iPhone 未重装。
-
-## 2026-12-17 · STUDIO-DETAIL-LOGO-LOAD-001 · 修复详情页厂牌卡空视图不触发异步 Logo 加载与文字居中漂移
-
-- 需求与背景：用户反馈更新后番剧详情页「出品与制作方」卡片一直只显示文字，Logo 区域空白且永不刷新为真实 Logo。根因：上一批移除 monogram 后，`DokiStudioLogoView` 在无缓存且未传文字 fallback（详情卡/Bio Sheet）时，`Group` 内条件分支为 nil 退化为 `EmptyView`；SwiftUI 不会为空视图挂载 `.task` 生命周期，异步下载/处理任务从未启动。同时原卡片 Logo 容器仅用 `maxHeight: .infinity`，子视图为空时空属性折叠，`VStack` 居中导致名称文字上下漂移。
-- 核心改动（[ADR-274](../architecture/DECISIONS.md)）：
-  1. **共享视图生命周期修复**：[`ArtworkView.swift`](../../Packages/DokiUI/Sources/DokiUI/ArtworkView.swift) 将 `DokiStudioLogoView.body` 外层改为 `ZStack`，无 bitmap 且无文字 fallback 时保留一个固定 `0×0` 的透明 `Color.clear` 占位子视图，保证 `.task(id:)` 在详情卡与 Bio Sheet 中始终挂载并异步加载 Logo；新增 `DokiStudioLogoView.seedRawCache` + [`ArtworkLoader.swift`](../../Packages/DokiUI/Sources/DokiUI/ArtworkLoader.swift) `rememberRawImage` 测试钩子，用于在不访问网络的情况下复现「仅原始缓存、未处理缓存」路径。
-  2. **三端详情卡底栏对齐**：[`IOSStudioProfileView.swift`](../../App/iOS/Screens/IOSStudioProfileView.swift)、[`MacStudioProfileView.swift`](../../App/macOS/Screens/MacStudioProfileView.swift)、[`TVStudioProfileView.swift`](../../App/tvOS/Screens/Discover/TVStudioProfileView.swift) 的详情厂商卡 Logo 槽位外层 `.frame` 增加 `minHeight`（46 / 58 / 102），Logo 缺失或加载失败时名称仍贴在卡片底部并与同排有 Logo 卡片基线对齐。
-  3. **回归测试**：[`BrowseModelTests.swift`](../../App/iOSTests/BrowseModelTests.swift) 新增异步 Logo 详情卡（仅原始缓存、处理缓存冷态）与有/无 Logo 双卡对齐快照，并断言异步任务产出处理后 Logo。
-- 验证结果：
-  - 主机包全量（`python3 scripts/acceptance.py test STUDIO-DETAIL-LOGO-LOAD-001 --host`）：`DokiAppCore` **190/190**（`runs/host-e48c4e7852fa.json`）、`DokiCore` **543/543**（`runs/host-e94c1264e8c9.json`）、`DokiPlayback` **59/59**（`runs/host-36cc5b269621.json`）、`DokiUI` **5/5**（`runs/host-91d60d59d7f1.json`），合计 **797/797**。
-  - iOS：`DokiiOSTests/StudioLogoLayoutTests` **8/8** + `DokiiOSTests/BrowseModelTests/testIOSDetailStudiosAndStudioProfileLightDarkRendering` **1/1** 共 **9/9**（`runs/xctest-be98b6fb8a61.json`）；新增冷处理缓存详情卡异步加载断言通过；导出 `screens/ios/` 核对：`ios-detail-studio-card-async-logo-dark` 上半区检出橙色 Logo 像素 4.82%（896/18600），`ios-detail-studio-cards-aligned-dark` 有图/无图两卡名称位于 y=0.060 / 0.058 同底对齐，`ios-detail-studio-shelf-dark` 卡片名称同排基线对齐。
-  - tvOS：`DokiTVTests/StudioLogoRenderingTests` **4/4**（`runs/xctest-7aaf40f82cab.json`）；macOS：`DokiMacTests/DetailAndStudioSnapshotTests` **14/14**（`runs/xctest-79d8426bfc53.json`）。
-  - 收口门禁：`acceptance.py check`、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`scripts/local-cleanup.sh --check` 通过；未提交 Git。
-
-## 2026-12-17 · STUDIO-LOGO-TEXT-FALLBACK-001 · 厂商 Logo 去除蓝底 monogram 占位并改为候选链与纯文字回退
-
-- 需求与背景：用户反馈 iPhone 厂牌页（Aniplex）图标未加载时显示蓝底「安尼」方块占位，要求没加载出来就不显示，并参考映匣（`jo32/tvbox-silicon`）方案。根因：`DokiStudioLogoView` 将无 URL / 加载中 / 加载失败 / 低清字标全部落到手绘渐变方块 + 名称前两字；三端厂牌页与 Bio Sheet 另有自绘 monogram；厂牌 Hero 以 `logoURL != nil` 提前隐藏大标题，且 TMDB 解析要等 `loadMore()` 全部作品完成才开始。
-- 核心改动（[ADR-273](../architecture/DECISIONS.md)）：
-  1. **共享图层**：[`StudioLogoLayout.swift`](../../Packages/DokiUI/Sources/DokiUI/StudioLogoLayout.swift) 将 `prefersMonogram` 改为 `prefersTextFallback`，新增 `StudioLogoLoadPhase` / `StudioLogoPhaseTracker`；[`ArtworkView.swift`](../../Packages/DokiUI/Sources/DokiUI/ArtworkView.swift) 重写 `DokiStudioLogoView`，删除 monogram 分支，支持多候选 URL、`onPhaseChange` 回调、可选纯文字 fallback 与 120s 内存负缓存，同源已加载图在升级 TMDB 时保留不闪。
-  2. **数据层**：[`StudioProfile.swift`](../../Packages/DokiCore/Sources/DokiCore/StudioProfile.swift) 的 `SubjectStudioEntry` 新增 `fallbackImageURL` / `logoURLs` 并在 `replacingImageURL` 保留原 Bangumi 图；[`StudioProfileModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/StudioProfileModel.swift) 新增 `logoURLs` 候选链，并将 `resolveStudioLogo` 提前至 `loadProfileIfNeeded()` 完成后立即触发，不再等 `loadMore()`。
-  3. **三端 UI**：[`IOSStudioProfileView.swift`](../../App/iOS/Screens/IOSStudioProfileView.swift) / [`MacStudioProfileView.swift`](../../App/macOS/Screens/MacStudioProfileView.swift) / [`TVStudioProfileView.swift`](../../App/tvOS/Screens/Discover/TVStudioProfileView.swift) 删除全部自绘 monogram 与 Bio Sheet 方块；Hero 在加载中/失败/低清时直接显示纯文字大标题，Logo 成功后淡入切换；Bio Sheet 与详情卡无 Logo 时不画任何占位图形（详情卡保留底部名称与同排对齐）。
-  4. **Mac Sheet 适配**：[`MacEditorialSheet.swift`](../../App/macOS/DesignSystem/MacEditorialSheet.swift) `MacSheetIdentityHeader` 新增 `leadingSpacing`，无 Logo 时标题不错位缩进。
-- 验证结果：
-  - 主机包全量（`python3 scripts/acceptance.py test STUDIO-LOGO-TEXT-FALLBACK-001 --host`）：`DokiAppCore` **190/190**（`runs/host-a742acad334a.json`）、`DokiCore` **543/543**（`runs/host-46adcdb435a8.json`）、`DokiPlayback` **59/59**（`runs/host-5d8b64a8626f.json`）、`DokiUI` **5/5**（`runs/host-852f8f5b491e.json`），合计 **797/797**。
-  - iOS：`DokiiOSTests/StudioLogoLayoutTests` **8/8** 与 `DokiiOSTests/BrowseModelTests/testIOSDetailStudiosAndStudioProfileLightDarkRendering` **1/1** 合计 **9/9**（`runs/xctest-2ed9334e07d7.json`）；导出 `screens/ios/` OCR 与像素核对：`ios-studio-profile-dark/light` 居中显示 28pt 大字「京都动画」+「Kyoto Animation · 创立于 1985」（无方块、无偏位），`ios-studio-tiny-logo` 显示「TINY TEST」纯文字回退且区域蓝像素 **0/32500**，`ios-detail-studio-shelf-dark/light` 卡片名对齐且蓝像素 **0**。
-  - tvOS：`DokiTVTests/StudioLogoRenderingTests` **4/4**（`runs/xctest-7fb4a1f38493.json`）；导出 `screens/tv/` OCR 与像素核对：`tv-studio-profile-text-fallback-dark/light` 显示全宽大字「独立制作社」+副标题/slogan/统计（平均蓝像素 0.21%，无 108×108 方块），`tv-studio-profile-dark/light` 为 TMDB Logo +「MAPPA · 创立于 1985」，详情卡显示 MAPPA。
-  - macOS：`DokiMacTests/DetailAndStudioSnapshotTests` **14/14**（`runs/xctest-f30988ed335a.json`）；导出 `screens/mac/` OCR 核对：`mac-studio-profile-dark` 大字「京都动画」位于左缘 x=0.02（无 68×68 monogram 偏移）且下方为「Kyoto Animation · 创立于 1985」，`mac-detail-studio-shelf-dark` 三张厂牌卡名称基线对齐 y=0.22，`mac-hero-logo-plaque-dark` 正常。
-  - 收口门禁：`python3 scripts/acceptance.py check STUDIO-LOGO-TEXT-FALLBACK-001`、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`scripts/local-cleanup.sh --check` 通过；未提交 Git；实体机未重装。
-
-## 2026-12-17 · STUDIO-TIMELINE-SORT-001 · 厂商页编年史隐藏排序入口并提示固定年代顺序
-
-- 需求与背景：用户反馈厂商页选择「编年史」展示方式后，筛选菜单的「排序方式」仍可点击但无任何效果。根因是 ADR-268 正交拆分后，`StudioProfileBrowseModel.buildTimelineEntries` 固定按「有效年份降序 → 同年评分降序 → 标题升序」重建时间轴、不读取 `sortMode`，三端 UI 却未收起排序入口；精选厂牌点击排序还会触发 `updateSortMode → reloadWorks()` 重新拉取 200 部上限切片。用户确认采用方案 A（编年史固定年代顺序、隐藏排序入口并在原位说明规则，切回海报墙/列表恢复原排序）。
-- 核心改动（[ADR-272](../architecture/DECISIONS.md#adr-272--2026-12-17--厂商页编年史固定年代顺序并隐藏排序入口studio-timeline-sort-001)）：
-  1. **共享能力与文案**：[`StudioProfile.swift`](../../Packages/DokiCore/Sources/DokiCore/StudioProfile.swift) 的 `StudioWorksViewMode` 新增 `supportsSorting` 与 `timelineOrderCaption`；[`StudioProfileModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/StudioProfileModel.swift) 明确时间轴与 `sortMode` 正交且保留排序状态。
-  2. **Mac**：[`MacStudioProfileView.swift`](../../App/macOS/Screens/MacStudioProfileView.swift) `MacStudioViewMode.supportsSorting`，编年史下工具栏菜单由「筛选与排序」变为「筛选」，以不可交互说明「编年史顺序 / 按年份倒序 · 同年按评分」替换排序 Picker，并更新 `.help`。
-  3. **iPhone**：[`IOSStudioProfileView.swift`](../../App/iOS/Screens/IOSStudioProfileView.swift) 浮空菜单在编年史下以「编年史顺序」说明替换「排序方式」，同步调整 VoiceOver 标签。
-  4. **Apple TV**：[`TVStudioProfileView.swift`](../../App/tvOS/Screens/Discover/TVStudioProfileView.swift) `filterControlTitle`/`hasActiveFilters`/重置逻辑在编年史下忽略 `sortMode`，`TVStudioFilterSheet(browser:isTimeline:)` 隐藏排序区、改为说明并切换标题为「筛选」。
-  5. **测试**：新增 `StudioProfileTests` 能力断言与 `StudioProfileModelTests/timelineStaysChronologicalAndIgnoresSortModeChanges`；新增 iOS `BrowseSmokeUITests/testStudioTimelineHidesSortOptionsAndRestoresOnPosterWall` 与 tvOS `DiscoveryUITests/testStudioTimelineHidesSortControlsAndRestoresOnPosterWall`。
-- 验证结果：
-  - 主机全量（`python3 scripts/acceptance.py test STUDIO-TIMELINE-SORT-001 --host`）：`DokiAppCore` **189/189**（`runs/host-a1880072906d.json`）、`DokiCore` **542/542**（`runs/host-c831d3f38bc7.json`）、`DokiPlayback` **59/59**（`runs/host-ac07e7e5be8b.json`）、`DokiUI` **3/3**（`runs/host-360585b1bb2c.json`）。
-  - iOS：`DokiiOSUITests/BrowseSmokeUITests/testStudioTimelineHidesSortOptionsAndRestoresOnPosterWall` **1/1**（`runs/xctest-0b7e47e73c57.json`）；导出 `screens/ios/` 截图 OCR 确认编年史菜单仅含「编年史顺序 / 按年份倒序 · 同年按评分」与展示方式/厂牌巡礼，无「评分最高/热度最高/最新播出」，切回海报墙后三项恢复。
-  - tvOS：`DokiTVUITests/DiscoveryUITests` 定向 **3/3**（`runs/xctest-885ab23e0ca6.json`，含新增用例与既有 `testCuratedStudioAndRankingDestinationNavigation`、`testStudioReturnPreservesFocusAndFilters`）；导出 `screens/tv/` 截图 OCR 确认编年史筛选面板显示「编年史顺序 / 按年份倒序 · 同年按评分」、无排序按钮，海报墙恢复「排序方式」与三项排序。
-  - macOS：`cua-driver` 后台驱动 Debug 构建（fixtures）京都动画页（`runs/cua-1e171d65e11c.json`，证据 `screens/mac/`），AX 树确认海报墙菜单含「排序方式（评分最高/热度最高/最新播出）」，切编年史后工具栏按钮变「筛选」且菜单仅含「编年史顺序 / 按年份倒序 · 同年按评分（disabled）」，切回海报墙恢复排序方式；全程未抢前台/鼠标。
-  - 收口门禁：`python3 scripts/acceptance.py check STUDIO-TIMELINE-SORT-001`、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`scripts/local-cleanup.sh --check` 通过；未提交 Git；实体 iPhone 17 / Apple TV 4K / `~/Applications/Doki.app` 未重装。

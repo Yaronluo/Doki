@@ -7,6 +7,14 @@ import DokiUI
 import DokiAI
 import DokiAppCore
 
+@MainActor
+private final class ChatScrollTracker {
+    var distanceFromBottom: CGFloat = 0
+    var isScrollable: Bool = false
+    var isOverscrolledPastBottom: Bool = false
+    var anchoredSessionID: String?
+}
+
 private struct IOSAIImagePreviewPayload: Identifiable {
     let id = UUID()
     let image: UIImage
@@ -59,8 +67,10 @@ struct IOSAIChatView: View {
     @State private var didApplyInitialContext = false
     @State private var subscriptionQueueTask: Task<Void, Never>?
     @State private var scrollPhase: ScrollPhase = .idle
-    @State private var distanceFromBottom: CGFloat = 0
+    @State private var isAwayFromBottom = false
+    @State private var scrollTracker = ChatScrollTracker()
     @State private var pendingAutoScrollTask: Task<Void, Never>?
+    @State private var pendingOverscrollClampTask: Task<Void, Never>?
     @State private var lastAutoScrollAt: ContinuousClock.Instant = .now
     @State private var pendingReviewDraft: AIReviewDraftCardData?
     @State private var copiedMessageID: String?
@@ -72,6 +82,8 @@ struct IOSAIChatView: View {
     @State private var isPreparingPhoto = false
     @State private var pullDismissOffset: CGFloat = 0
     @State private var isMessageStreamReady: Bool
+    @State private var isMessageStreamVisible: Bool
+    @State private var visibleMessageLimit: Int = Self.initialVisibleMessageLimit
     @State private var baselineMessageIDs: Set<String>
     @State private var sendHapticTrigger = 0
     @State private var dismissHapticTrigger = 0
@@ -108,7 +120,9 @@ struct IOSAIChatView: View {
         self.onExpandFullScreen = onExpandFullScreen
         self.onClearPageContext = onClearPageContext
         self.onClearStagedContext = onClearStagedContext
-        self._isMessageStreamReady = State(initialValue: !deferInitialStream || model.ai.messages.isEmpty)
+        let streamInitiallyReady = !deferInitialStream || model.ai.messages.isEmpty
+        self._isMessageStreamReady = State(initialValue: streamInitiallyReady)
+        self._isMessageStreamVisible = State(initialValue: streamInitiallyReady)
         self._baselineMessageIDs = State(initialValue: Set(model.ai.messages.map(\.id)))
     }
 
@@ -137,10 +151,8 @@ struct IOSAIChatView: View {
         IOSAIMotion.dismissProgress(for: pullDismissOffset)
     }
 
-    private var chatContentPhase: Int {
-        if !ai.isActiveProviderReady { return 0 }
-        if ai.messages.isEmpty { return 1 }
-        return 2
+    private var scrollSessionID: String {
+        ai.activeConversationID ?? "__unsaved__"
     }
 
     var body: some View {
@@ -158,22 +170,15 @@ struct IOSAIChatView: View {
             Group {
                 if !ai.isActiveProviderReady {
                     unconfiguredEmptyState
-                        .transition(.opacity)
                 } else if ai.messages.isEmpty {
                     readyEmptyState
-                        .transition(
-                            reduceMotion
-                                ? .opacity
-                                : .opacity.combined(with: .scale(scale: 0.985, anchor: .top))
-                        )
                 } else if isMessageStreamReady {
                     messageList
-                        .transition(.opacity)
+                        .opacity(isMessageStreamVisible ? 1 : 0)
                 } else {
                     Color.clear
                 }
             }
-            .animation(IOSAIMotion.animation(.smooth, reduceMotion: reduceMotion), value: chatContentPhase)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .safeAreaInset(edge: .top, spacing: 0) {
                 floatingTopChrome
@@ -326,8 +331,16 @@ struct IOSAIChatView: View {
         .task {
             if !isMessageStreamReady {
                 await Task.yield()
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
-                    isMessageStreamReady = true
+                // Mount ScrollView outside any animation transaction so LazyVStack +
+                // defaultScrollAnchor computes initial contentOffset without animated
+                // geometry interpolation, then fade only opacity.
+                isMessageStreamReady = true
+                if reduceMotion {
+                    isMessageStreamVisible = true
+                } else {
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        isMessageStreamVisible = true
+                    }
                 }
             }
         }
@@ -345,10 +358,14 @@ struct IOSAIChatView: View {
         }
         .onChange(of: ai.activeConversationID) { _, _ in
             baselineMessageIDs = Set(ai.messages.map(\.id))
+            visibleMessageLimit = Self.initialVisibleMessageLimit
+            scrollTracker.anchoredSessionID = nil
         }
         .onChange(of: ai.messages.isEmpty) { _, isEmpty in
             if isEmpty {
                 lastScrolledConversationID = nil
+                scrollTracker.anchoredSessionID = nil
+                visibleMessageLimit = Self.initialVisibleMessageLimit
                 baselineMessageIDs = []
             }
         }
@@ -1031,48 +1048,75 @@ struct IOSAIChatView: View {
     private struct ChatScrollSnapshot: Equatable {
         let offsetY: Int
         let distanceFromBottom: Int
+        let isScrollable: Bool
+        let isOverscrolledPastBottom: Bool
     }
 
+    private static let initialVisibleMessageLimit = 30
+    private static let visibleMessagePageStep = 30
+
     private var messageList: some View {
-        ScrollViewReader { proxy in
+        let sessionID = scrollSessionID
+        return ScrollViewReader { proxy in
             ZStack(alignment: .bottom) {
                 ScrollView {
                     let messages = ai.messages
-                    let splitIndex = max(0, messages.count - 2)
-                    let historicalMessages = Array(messages.prefix(splitIndex))
-                    let recentMessages = Array(messages.suffix(from: splitIndex))
+                    let hiddenCount = max(0, messages.count - visibleMessageLimit)
+                    let displayedMessages = hiddenCount > 0
+                        ? Array(messages.suffix(visibleMessageLimit))
+                        : messages
 
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(historicalMessages.enumerated()), id: \.element.id) { index, message in
-                            let prevRole = index > 0 ? historicalMessages[index - 1].role : nil
+                    // Use a concrete VStack (with tail windowing for very long histories)
+                    // instead of LazyVStack: LazyVStack's per-row height estimation breaks
+                    // catastrophically when 45pt user bubbles mix with 1500pt+ rich-card
+                    // assistant turns, inflating contentSize and pushing all rows above the
+                    // viewport into blank space until the user manually drags.
+                    VStack(alignment: .leading, spacing: 0) {
+                        if hiddenCount > 0 {
+                            HStack {
+                                Spacer(minLength: 0)
+                                Button {
+                                    isAutoFollowEnabled = false
+                                    visibleMessageLimit += Self.visibleMessagePageStep
+                                } label: {
+                                    Label(
+                                        "查看更早的 \(hiddenCount) 条消息",
+                                        systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90"
+                                    )
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(
+                                        Capsule().fill(
+                                            IOSAIChatStyle.assistantBubbleFill(
+                                                scheme: scheme,
+                                                reduceTransparency: reduceTransparency
+                                            )
+                                        )
+                                    )
+                                }
+                                .buttonStyle(IOSAIPressableStyle(pressedScale: 0.96))
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.bottom, 14)
+                        }
+
+                        ForEach(Array(displayedMessages.enumerated()), id: \.element.id) { index, message in
+                            let prevRole = index > 0 ? displayedMessages[index - 1].role : nil
                             messageRowView(
                                 message: message,
                                 prevRole: prevRole,
-                                isLastMessage: false
+                                isLastMessage: index == displayedMessages.count - 1
                             )
                         }
 
-                        if !recentMessages.isEmpty {
-                            VStack(alignment: .leading, spacing: 0) {
-                                ForEach(Array(recentMessages.enumerated()), id: \.element.id) { offset, message in
-                                    let globalIndex = splitIndex + offset
-                                    let prevRole = globalIndex > 0 ? messages[globalIndex - 1].role : nil
-                                    messageRowView(
-                                        message: message,
-                                        prevRole: prevRole,
-                                        isLastMessage: globalIndex == messages.count - 1
-                                    )
-                                }
-                            }
-                        }
-
                         Color.clear
-                            .frame(height: 12)
+                            .frame(height: 34)
                             .id("ai-chat-bottom")
                     }
                     .padding(.horizontal, IOSMetrics.horizontalPadding)
                     .padding(.top, 12)
-                    .padding(.bottom, 22)
                 }
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .scrollDismissesKeyboard(.interactively)
@@ -1080,20 +1124,30 @@ struct IOSAIChatView: View {
                     scrollPhase = newPhase
                     if newPhase == .interacting {
                         // Immediately yield control to the user's finger: cancel any
-                        // queued auto-follow scroll so streaming never fights gestures.
+                        // queued auto-follow or settle scroll so we never fight gestures.
                         pendingAutoScrollTask?.cancel()
                         pendingAutoScrollTask = nil
-                    } else if newPhase == .idle && distanceFromBottom <= Self.reengageAutoFollowThreshold {
+                        pendingOverscrollClampTask?.cancel()
+                        pendingOverscrollClampTask = nil
+                    } else if newPhase == .idle && scrollTracker.distanceFromBottom <= Self.reengageAutoFollowThreshold {
                         isAutoFollowEnabled = true
                     }
                 }
                 .onScrollGeometryChange(for: ChatScrollSnapshot.self) { geo in
                     ChatScrollSnapshot(
                         offsetY: Int(geo.contentOffset.y.rounded()),
-                        distanceFromBottom: Int(Self.bottomDistance(geometry: geo).rounded())
+                        distanceFromBottom: Int(Self.bottomDistance(geometry: geo).rounded()),
+                        isScrollable: Self.isScrollableContent(geometry: geo),
+                        isOverscrolledPastBottom: Self.isOverscrolledPastBottom(geometry: geo)
                     )
                 } action: { oldSnap, newSnap in
-                    distanceFromBottom = CGFloat(newSnap.distanceFromBottom)
+                    scrollTracker.distanceFromBottom = CGFloat(newSnap.distanceFromBottom)
+                    scrollTracker.isScrollable = newSnap.isScrollable
+                    scrollTracker.isOverscrolledPastBottom = newSnap.isOverscrolledPastBottom
+                    let away = newSnap.distanceFromBottom > 120
+                    if away != isAwayFromBottom {
+                        isAwayFromBottom = away
+                    }
                     if scrollPhase == .interacting {
                         // Detach auto-follow as soon as the user drags upward or moves
                         // off the bottom edge—never wait for a 96pt drag threshold.
@@ -1106,32 +1160,34 @@ struct IOSAIChatView: View {
                         if newSnap.distanceFromBottom > Int(Self.reengageAutoFollowThreshold) {
                             isAutoFollowEnabled = false
                         }
-                    } else if scrollPhase == .idle && newSnap.distanceFromBottom <= Int(Self.reengageAutoFollowThreshold) {
-                        isAutoFollowEnabled = true
+                    } else if scrollPhase == .idle {
+                        if newSnap.distanceFromBottom <= Int(Self.reengageAutoFollowThreshold) {
+                            isAutoFollowEnabled = true
+                        }
+                        if scrollTracker.anchoredSessionID != sessionID {
+                            scrollTracker.anchoredSessionID = sessionID
+                            lastScrolledConversationID = sessionID
+                            if newSnap.isOverscrolledPastBottom {
+                                scheduleOverscrollClamp(proxy, isScrollable: newSnap.isScrollable)
+                            } else if isAutoFollowEnabled && newSnap.isScrollable && newSnap.distanceFromBottom > 12 {
+                                scheduleInitialBottomAnchor(proxy)
+                            }
+                        } else if newSnap.isOverscrolledPastBottom {
+                            scheduleOverscrollClamp(proxy, isScrollable: newSnap.isScrollable)
+                        }
                     }
                 }
-                .task {
-            if !isMessageStreamReady {
-                await Task.yield()
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
-                    isMessageStreamReady = true
-                }
-            }
-        }
-        .onAppear {
-                    let currentConvKey = ai.activeConversationID ?? "__unsaved__"
-                    guard lastScrolledConversationID != currentConvKey else { return }
-                    lastScrolledConversationID = currentConvKey
-                    isAutoFollowEnabled = true
+                .onAppear {
+                    if lastScrolledConversationID != sessionID {
+                        isAutoFollowEnabled = true
+                        isAwayFromBottom = false
+                    }
                 }
                 .onDisappear {
                     pendingAutoScrollTask?.cancel()
                     pendingAutoScrollTask = nil
-                }
-                .onChange(of: ai.activeConversationID) { _, newID in
-                    lastScrolledConversationID = newID ?? "__unsaved__"
-                    isAutoFollowEnabled = true
-                    scrollToBottom(proxy, animated: false)
+                    pendingOverscrollClampTask?.cancel()
+                    pendingOverscrollClampTask = nil
                 }
                 .onChange(of: ai.messages.last?.id) { _, _ in
                     if isAutoFollowEnabled && scrollPhase == .idle {
@@ -1159,7 +1215,7 @@ struct IOSAIChatView: View {
                     }
                 }
 
-                if distanceFromBottom > 120 && (!isAutoFollowEnabled || scrollPhase == .idle) {
+                if isAwayFromBottom && (!isAutoFollowEnabled || scrollPhase == .idle) {
                     Button {
                         isAutoFollowEnabled = true
                         scrollToBottom(proxy, animated: true)
@@ -1201,9 +1257,10 @@ struct IOSAIChatView: View {
             }
             .animation(
                 IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion),
-                value: distanceFromBottom > 120 && (!isAutoFollowEnabled || scrollPhase == .idle)
+                value: isAwayFromBottom && (!isAutoFollowEnabled || scrollPhase == .idle)
             )
         }
+        .id(sessionID)
     }
 
     @ViewBuilder
@@ -1302,11 +1359,61 @@ struct IOSAIChatView: View {
 
     static let reengageAutoFollowThreshold: CGFloat = 24
 
-    /// Computes distance in points from the current scroll position to the bottom of the stream
-    /// using SwiftUI's content-space `visibleRect`, which already accounts for top/bottom
-    /// `safeAreaInset` floating chrome without double-subtracting insets.
+    /// Computes distance in points from the current scroll position to the true bottom
+    /// of the stream (`contentSize.height + contentInsets.bottom`), matching `UIScrollView`'s
+    /// `maxContentOffsetY` across top/bottom `safeAreaInset` floating chrome.
     static func bottomDistance(geometry geo: ScrollGeometry) -> CGFloat {
-        max(0, geo.contentSize.height - geo.visibleRect.maxY)
+        let validBottom = max(
+            geo.contentSize.height + geo.contentInsets.bottom,
+            geo.containerSize.height - geo.contentInsets.top
+        )
+        return max(0, validBottom - geo.visibleRect.maxY)
+    }
+
+    static func isOverscrolledPastBottom(geometry geo: ScrollGeometry) -> Bool {
+        let validBottom = max(
+            geo.contentSize.height + geo.contentInsets.bottom,
+            geo.containerSize.height - geo.contentInsets.top
+        )
+        return geo.visibleRect.maxY > validBottom + 1
+    }
+
+    static func isScrollableContent(geometry geo: ScrollGeometry) -> Bool {
+        let visibleHeight = max(0, geo.containerSize.height - geo.contentInsets.top - geo.contentInsets.bottom)
+        return geo.contentSize.height > visibleHeight + 1
+    }
+
+    private func scheduleInitialBottomAnchor(_ proxy: ScrollViewProxy) {
+        guard pendingOverscrollClampTask == nil else { return }
+        pendingOverscrollClampTask = Task { @MainActor in
+            await Task.yield()
+            pendingOverscrollClampTask = nil
+            guard !Task.isCancelled,
+                  scrollPhase == .idle,
+                  isAutoFollowEnabled,
+                  scrollTracker.isScrollable else { return }
+            scrollToBottom(proxy, animated: false)
+        }
+    }
+
+    private func scheduleOverscrollClamp(_ proxy: ScrollViewProxy, isScrollable: Bool) {
+        guard pendingOverscrollClampTask == nil else { return }
+        pendingOverscrollClampTask = Task { @MainActor in
+            await Task.yield()
+            pendingOverscrollClampTask = nil
+            guard !Task.isCancelled,
+                  scrollPhase == .idle,
+                  scrollTracker.isOverscrolledPastBottom else { return }
+            clampScrollAfterSettle(proxy, isScrollable: isScrollable)
+        }
+    }
+
+    private func clampScrollAfterSettle(_ proxy: ScrollViewProxy, isScrollable: Bool) {
+        if isScrollable {
+            scrollToBottom(proxy, animated: false)
+        } else if let firstID = ai.messages.first?.id {
+            proxy.scrollTo(firstID, anchor: .top)
+        }
     }
 
     private func scheduleAutoFollowScroll(

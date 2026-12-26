@@ -270,10 +270,23 @@ struct IOSAIRichCardsRail: View {
 
     // MARK: - Entity Panels
 
+    private func subjectPanelTitle(section: AISubjectCardSection, label: String?, count: Int) -> String {
+        if section == .search && count <= 2 {
+            // Once exploratory search results converge to 1-2 confirmed hits, show a clean
+            // reader-facing header instead of exposing the model's internal search tokens.
+            return "相关作品"
+        }
+        return label.map { "\(section.title) · \($0)" } ?? section.title
+    }
+
     private func subjectPanel(section: AISubjectCardSection, label: String?, cards: [AISubjectCardData]) -> some View {
         let groupAction = cards.compactMap(\.groupAction).first
         return IOSAIPanel {
-            IOSAIPanelHeader(icon: "tv", title: label.map { "\(section.title) · \($0)" } ?? section.title, detail: "\(cards.count) 部")
+            IOSAIPanelHeader(
+                icon: "tv",
+                title: subjectPanelTitle(section: section, label: label, count: cards.count),
+                detail: "\(cards.count) 部"
+            )
             ForEach(Array(cards.enumerated()), id: \.element.id) { index, data in
                 if index > 0 { IOSAIPanelDivider(leadingInset: 78) }
                 subjectRow(data, zoomSourceID: "ai-subj-\(messageID)-\(section.rawValue)-\(index)-\(data.id)")

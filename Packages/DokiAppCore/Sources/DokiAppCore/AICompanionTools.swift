@@ -53,20 +53,20 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         [
             AIToolDefinition(
                 name: "search_anime_entities",
-                description: "在 Doki 站内按名称搜索具体番剧、动画厂牌、声优、制作人员或动漫角色，返回真实评分、年份与可点击卡片。若要按题材/年份/评分找番，请改用 browse_anime_catalog；若要查某家厂牌的代表作，请改用 get_studio_works。",
+                description: "在 Doki 站内按准确名称搜索具体番剧、动画厂牌、声优、制作人员或动漫角色，返回真实评分、年份与可点击卡片。明确知道要查的是角色/声优/制作人员/厂牌时，必须传入对应的精确 scope，严禁拿人名查 subjects 或 all。若只记得模糊线索/半个角色名反查找番，请先调 web_search 锁定准确番名与全名；按题材/年份/评分找番用 browse_anime_catalog；查厂牌代表作用 get_studio_works。",
                 parametersSchemaJSON: """
                 {
                   "type": "object",
                   "properties": {
-                    "query": { "type": "string", "description": "搜索关键词，如番名、角色名、声优名或厂牌名" },
+                    "query": { "type": "string", "description": "尽量完整的准确名称（如番名、角色全名、声优名或厂牌名）；不要把人名截成 2 字残片盲搜" },
                     "scope": {
                       "type": "string",
-                      "enum": ["all", "subjects", "studios", "voice_actors", "staff", "characters"],
-                      "description": "检索范围，默认 all"
+                      "enum": ["characters", "voice_actors", "staff", "studios", "subjects", "all"],
+                      "description": "必填检索范围：查动漫角色传 characters，查声优传 voice_actors，查监督/编剧等制作人员传 staff，查动画公司传 studios，查番剧名传 subjects；仅在确实无法判断类型时才传 all"
                     },
                     "limit": { "type": "integer", "description": "最多返回条数，1 到 6，默认 5" }
                   },
-                  "required": ["query"]
+                  "required": ["query", "scope"]
                 }
                 """
             ),
@@ -416,8 +416,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         let page = try await client.searchCharacters(remoteQuery, limit: 18, offset: 0, force: false)
         return page.data.map { item in
             EntitySearchMatcher.makeResult(from: item, query: trimmed, resolveImage: { raw in
-                guard let raw, let url = URL(string: raw) else { return nil }
-                return url
+                CatalogCredit.approvedCreditImage(raw)
             })
         }
     }
@@ -492,92 +491,155 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         }
         let limit = min(6, max(1, Self.intArg(args["limit"]) ?? 5))
 
-        var subjectPayload: [[String: Any]] = []
-        var entityPayload: [[String: Any]] = []
-        var cards: [AIRichCard] = []
-
-        if scope == .all || scope == .subjects {
-            var subjects = await fetchSubjects(model: model, query: query, limit: limit)
-            if subjects.isEmpty {
+        // Fetch subjects and entities concurrently when scope == .all.
+        let fetchedSubjects: [Subject]
+        let fetchedEntities: [SearchEntityResult]
+        if scope == .all {
+            async let subjectsTask: [Subject] = {
+                var hits = await fetchSubjects(model: model, query: query, limit: limit)
+                if hits.isEmpty {
+                    let normalized = Self.cleanSearchQuery(query)
+                    if !normalized.isEmpty && normalized != query {
+                        hits = await fetchSubjects(model: model, query: normalized, limit: limit)
+                    }
+                }
+                return hits
+            }()
+            async let entitiesTask = fetchEntities(model: model, query: query, scope: scope, limit: limit)
+            fetchedSubjects = await subjectsTask
+            fetchedEntities = await entitiesTask
+        } else if scope == .subjects {
+            var hits = await fetchSubjects(model: model, query: query, limit: limit)
+            if hits.isEmpty {
                 let normalized = Self.cleanSearchQuery(query)
                 if !normalized.isEmpty && normalized != query {
-                    subjects = await fetchSubjects(model: model, query: normalized, limit: limit)
+                    hits = await fetchSubjects(model: model, query: normalized, limit: limit)
                 }
             }
-            for s in subjects {
-                model.catalogSubjects[s.id] = model.catalogSubjects[s.id] ?? s
-                var dict: [String: Any] = [
-                    "id": s.id,
-                    "title": s.title,
-                    "original_title": s.originalTitle,
-                    "year": s.year,
-                    "total_episodes": s.totalEpisodes,
-                    "genres": Array(s.genres.prefix(5))
-                ]
-                if allowProgress && allowLibrary {
-                    dict["watched_episodes"] = model.aiWatchedEpisodeCount(for: s.id)
-                }
-                if let rating = s.rating { dict["rating"] = rating }
-                if !s.synopsis.isEmpty { dict["synopsis"] = String(s.synopsis.prefix(240)) }
-                subjectPayload.append(dict)
+            fetchedSubjects = hits
+            fetchedEntities = []
+        } else {
+            fetchedSubjects = []
+            fetchedEntities = await fetchEntities(model: model, query: query, scope: scope, limit: limit)
+        }
 
-                cards.append(.subject(AISubjectCardData(
-                    id: s.id,
-                    title: s.title,
-                    subtitle: s.genres.prefix(2).joined(separator: " · "),
-                    posterURL: s.preferredCardPosterURL?.absoluteString,
-                    rating: s.rating,
-                    year: s.year > 0 ? s.year : nil,
-                    totalEpisodes: s.totalEpisodes > 0 ? s.totalEpisodes : nil,
-                    section: .search,
-                    groupLabel: "「\(query)」"
+        // Re-rank subjects by literal title/alias match strength (preserving upstream order on ties).
+        let rankedSubjects: [(subject: Subject, tier: SubjectSearch.Tier)] = fetchedSubjects
+            .enumerated()
+            .map { idx, subject in (idx, subject, SubjectSearch.tier(query: query, subject: subject)) }
+            .sorted { lhs, rhs in
+                if lhs.2 != rhs.2 { return lhs.2 > rhs.2 }
+                return lhs.0 < rhs.0
+            }
+            .map { ($0.1, $0.2) }
+
+        let promoteEntities = scope == .all && EntitySearchMatcher.shouldPromoteEntities(
+            entities: fetchedEntities,
+            subjects: rankedSubjects.map(\.subject),
+            query: query
+        )
+
+        var subjectPayload: [[String: Any]] = []
+        var subjectCards: [AIRichCard] = []
+        for (s, tier) in rankedSubjects {
+            model.catalogSubjects[s.id] = model.catalogSubjects[s.id] ?? s
+            var dict: [String: Any] = [
+                "id": s.id,
+                "title": s.title,
+                "original_title": s.originalTitle,
+                "year": s.year,
+                "total_episodes": s.totalEpisodes,
+                "genres": Array(s.genres.prefix(5)),
+                "literal_match": tier > .none
+            ]
+            if allowProgress && allowLibrary {
+                dict["watched_episodes"] = model.aiWatchedEpisodeCount(for: s.id)
+            }
+            if let rating = s.rating { dict["rating"] = rating }
+            if !s.synopsis.isEmpty { dict["synopsis"] = String(s.synopsis.prefix(240)) }
+            subjectPayload.append(dict)
+
+            // When entities strongly match the query in `.all` scope, skip pure fuzzy noise subjects.
+            if promoteEntities && tier == .none {
+                continue
+            }
+            subjectCards.append(.subject(AISubjectCardData(
+                id: s.id,
+                title: s.title,
+                originalTitle: s.originalTitle.isEmpty ? nil : s.originalTitle,
+                subtitle: s.genres.prefix(2).joined(separator: " · "),
+                posterURL: s.preferredCardPosterURL?.absoluteString,
+                rating: s.rating,
+                year: s.year > 0 ? s.year : nil,
+                totalEpisodes: s.totalEpisodes > 0 ? s.totalEpisodes : nil,
+                section: .search,
+                groupLabel: "「\(query)」"
+            )))
+        }
+
+        var entityPayload: [[String: Any]] = []
+        var entityCards: [AIRichCard] = []
+        for e in fetchedEntities {
+            entityPayload.append([
+                "kind": e.kind.rawValue,
+                "bangumi_id": e.bangumiID,
+                "name": e.displayName,
+                "subtitle": e.subtitle,
+                "curated_studio_id": e.curatedStudioID ?? "",
+                "match_strength": e.matchStrength
+            ])
+            if e.kind == .studio {
+                let canonicalStudioID = e.curatedStudioID.map { "curated:\($0)" } ?? "studio-\(e.bangumiID)"
+                entityCards.append(.studio(AIStudioCardData(
+                    id: canonicalStudioID,
+                    curatedStudioID: e.curatedStudioID,
+                    bangumiPersonID: e.bangumiID,
+                    name: e.displayName,
+                    subtitle: e.subtitle.isEmpty ? nil : e.subtitle,
+                    artworkURL: e.imageURL?.absoluteString,
+                    isExploratory: true
+                )))
+            } else {
+                let canonicalCreditID = "\(e.kind == .character ? "character" : "person")-\(e.bangumiID)"
+                entityCards.append(.credit(AICreditCardData(
+                    id: canonicalCreditID,
+                    bangumiID: e.bangumiID,
+                    isCharacter: e.kind == .character,
+                    name: e.displayName,
+                    subtitle: e.subtitle.isEmpty ? nil : e.subtitle,
+                    avatarURL: e.imageURL?.absoluteString,
+                    isExploratory: true
                 )))
             }
         }
 
-        if scope != .subjects {
-            let entities = await fetchEntities(model: model, query: query, scope: scope, limit: limit)
-            for e in entities {
-                entityPayload.append([
-                    "kind": e.kind.rawValue,
-                    "bangumi_id": e.bangumiID,
-                    "name": e.displayName,
-                    "subtitle": e.subtitle,
-                    "curated_studio_id": e.curatedStudioID ?? ""
-                ])
-                if e.kind == .studio {
-                    let canonicalStudioID = e.curatedStudioID.map { "curated:\($0)" } ?? "studio-\(e.bangumiID)"
-                    cards.append(.studio(AIStudioCardData(
-                        id: canonicalStudioID,
-                        curatedStudioID: e.curatedStudioID,
-                        bangumiPersonID: e.bangumiID,
-                        name: e.displayName,
-                        subtitle: e.subtitle.isEmpty ? nil : e.subtitle,
-                        artworkURL: e.imageURL?.absoluteString
-                    )))
-                } else {
-                    let canonicalCreditID = "\(e.kind == .character ? "character" : "person")-\(e.bangumiID)"
-                    cards.append(.credit(AICreditCardData(
-                        id: canonicalCreditID,
-                        bangumiID: e.bangumiID,
-                        isCharacter: e.kind == .character,
-                        name: e.displayName,
-                        subtitle: e.subtitle.isEmpty ? nil : e.subtitle,
-                        avatarURL: e.imageURL?.absoluteString
-                    )))
-                }
-            }
+        let cards: [AIRichCard] = promoteEntities
+            ? Array((entityCards + subjectCards).prefix(6))
+            : Array((subjectCards + entityCards).prefix(6))
+
+        let bestSubjectTier = rankedSubjects.first?.tier ?? .none
+        let bestEntityStrength = fetchedEntities.map(\.matchStrength).max() ?? 0
+        let matchQuality: String
+        if bestSubjectTier == .exact || bestEntityStrength >= 3 {
+            matchQuality = "exact"
+        } else if bestSubjectTier >= .contains || bestEntityStrength >= 1 {
+            matchQuality = "partial"
+        } else {
+            matchQuality = "weak"
         }
 
         let totalCount = subjectPayload.count + entityPayload.count
         var payload: [String: Any] = [
             "query": query,
             "scope": rawScope,
+            "match_quality": matchQuality,
             "subjects": subjectPayload,
             "entities": entityPayload
         ]
         if totalCount == 0 {
-            payload["hint"] = "站内未直接命中该词；建议尝试更简短的核心词、日文原名/英文名，或改用 web_search 联网核实。"
+            payload["hint"] = "站内未直接命中该词；若是在按角色名/模糊线索找番，请直接调用 web_search 锁定准确作品名与角色全名，勿反复在站内拆词盲搜。"
+        } else if matchQuality == "weak" {
+            payload["hint"] = "站内仅返回弱模糊关联条目，标题/名字并未字面命中「\(query)」；请勿强行套用无关结果，建议改用 web_search 核实准确名称或更换精确 scope。"
         }
         let note = totalCount > 0 ? "已查询站内「\(query)」· \(totalCount) 条结果" : "站内未找到「\(query)」相关条目"
         return AIToolExecutionOutput(
@@ -585,7 +647,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             toolName: call.name,
             content: Self.encodeJSON(payload),
             summaryNote: note,
-            cards: Array(cards.prefix(6))
+            cards: cards
         )
     }
 
@@ -703,14 +765,19 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             let staffSummary = sortedStaff.prefix(10).map { s -> [String: Any] in
                 ["id": s.id, "name": s.name, "role": s.relation ?? "制作人员"]
             }
-            // Return a generous cast slice (24) so supporting characters beyond the top 8
-            // are still discoverable when identifying a screenshot.
+            // Return a generous cast slice (24) with character_id & voice_actor_id so
+            // follow-up credit queries can target exact Bangumi IDs without fuzzy re-search.
             let castSummary = (model.characterCredits[subject.id] ?? []).prefix(24).map { ch -> [String: Any] in
-                [
+                var entry: [String: Any] = [
+                    "character_id": ch.id,
                     "character": ch.name,
                     "role": ch.relation ?? "",
                     "voice_actor": ch.actors?.first?.name ?? ""
                 ]
+                if let vaID = ch.actors?.first?.id, vaID > 0 {
+                    entry["voice_actor_id"] = vaID
+                }
+                return entry
             }
             if !staffSummary.isEmpty { dict["staff"] = staffSummary }
             if !castSummary.isEmpty { dict["main_characters"] = castSummary }
@@ -770,6 +837,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         let card = AIRichCard.subject(AISubjectCardData(
             id: subject.id,
             title: subject.title,
+            originalTitle: subject.originalTitle.isEmpty ? nil : subject.originalTitle,
             subtitle: subject.genres.prefix(2).joined(separator: " · "),
             posterURL: subject.preferredCardPosterURL?.absoluteString,
             rating: subject.rating,
@@ -920,6 +988,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
                 cards.append(.subject(AISubjectCardData(
                     id: s.id,
                     title: s.title,
+                    originalTitle: s.originalTitle.isEmpty ? nil : s.originalTitle,
                     subtitle: s.genres.prefix(2).joined(separator: " · "),
                     posterURL: s.preferredCardPosterURL?.absoluteString,
                     rating: s.rating,
@@ -1135,6 +1204,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             cards.append(.subject(AISubjectCardData(
                 id: s.id,
                 title: s.title,
+                originalTitle: s.originalTitle.isEmpty ? nil : s.originalTitle,
                 subtitle: s.genres.prefix(2).joined(separator: " · "),
                 posterURL: s.preferredCardPosterURL?.absoluteString,
                 rating: s.rating,
@@ -1467,6 +1537,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
                 cards.append(.subject(AISubjectCardData(
                     id: entry.subject.id,
                     title: entry.subject.title,
+                    originalTitle: entry.subject.originalTitle.isEmpty ? nil : entry.subject.originalTitle,
                     subtitle: progressSub,
                     posterURL: entry.subject.preferredCardPosterURL?.absoluteString,
                     rating: entry.subject.rating,
@@ -1580,7 +1651,21 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         }
 
         let totalWorkCount = creditModel.works.count
+        let primaryVAName: String? = resolvedIsCharacter
+            ? (creditModel.voiceActors.first?.name ?? creditModel.actors.first?.name)
+            : nil
         let creditSubtitle: String? = {
+            if resolvedIsCharacter {
+                var parts: [String] = []
+                if let leadWork = featuredWorks.first?.title, !leadWork.isEmpty {
+                    parts.append("《\(leadWork)》")
+                }
+                if let va = primaryVAName, !va.isEmpty {
+                    parts.append("CV \(va)")
+                }
+                if !parts.isEmpty { return parts.joined(separator: " · ") }
+                return totalWorkCount > 0 ? "登场 \(totalWorkCount) 部作品" : nil
+            }
             let leadTitles = featuredWorks.prefix(2).map(\.title)
             if !leadTitles.isEmpty {
                 let joined = leadTitles.joined(separator: "、")
@@ -1604,7 +1689,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
                 isCharacter: resolvedIsCharacter,
                 name: detail.name,
                 subtitle: creditSubtitle,
-                avatarURL: detail.images?.large ?? detail.images?.medium,
+                avatarURL: Self.approvedCreditImageURL(detail.images),
                 totalWorkCount: totalWorkCount > 0 ? totalWorkCount : nil
             ))
         ]
@@ -1623,6 +1708,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             cards.append(.subject(AISubjectCardData(
                 id: work.id,
                 title: work.title,
+                originalTitle: work.originalTitle.isEmpty ? nil : work.originalTitle,
                 subtitle: subParts.isEmpty ? nil : subParts.joined(separator: " · "),
                 posterURL: work.preferredCardPosterURL?.absoluteString,
                 rating: work.rating,
@@ -1680,6 +1766,13 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         }
     }
 
+    public nonisolated static func approvedCreditImageURL(_ images: CatalogCredit.Images?) -> String? {
+        [images?.large, images?.medium, images?.small]
+            .compactMap { CatalogCredit.approvedCreditImage($0) }
+            .first?
+            .absoluteString
+    }
+
     private func fetchNonCharacterEntities(
         model: AppModel,
         query: String,
@@ -1691,8 +1784,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         let local = EntitySearchMatcher.localCuratedMatches(for: query, scope: .all, limit: limit)
             .filter { $0.kind != .character }
         let resolveImage: @Sendable (String?) -> URL? = { raw in
-            guard let raw, let url = URL(string: raw) else { return nil }
-            return url
+            CatalogCredit.approvedCreditImage(raw)
         }
         var remote: [SearchEntityResult] = []
         if let page = try? await model.catalogClient.searchPersons(query, careers: nil, limit: limit, offset: 0, force: false) {
@@ -1717,22 +1809,32 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
 
         let local = EntitySearchMatcher.localCuratedMatches(for: query, scope: scope, limit: limit)
         let resolveImage: @Sendable (String?) -> URL? = { raw in
-            guard let raw, let url = URL(string: raw) else { return nil }
-            return url
+            CatalogCredit.approvedCreditImage(raw)
+        }
+        let careers: [String]? = switch scope {
+        case .voiceActors: ["seiyu"]
+        case .studios: ["producer"]
+        default: nil
         }
 
         var remote: [SearchEntityResult] = []
-        if scope == .characters || scope == .all {
+        if scope == .all {
+            let client = model.catalogClient
+            async let charPage = try? client.searchCharacters(query, limit: limit, offset: 0, force: false)
+            async let personPage = try? client.searchPersons(query, careers: nil, limit: limit, offset: 0, force: false)
+            if let page = await charPage {
+                remote += page.data.map { EntitySearchMatcher.makeResult(from: $0, query: query, resolveImage: resolveImage) }
+            }
+            if let page = await personPage {
+                remote += page.data.compactMap {
+                    EntitySearchMatcher.makeResult(from: $0, query: query, resolveImage: resolveImage)
+                }
+            }
+        } else if scope == .characters {
             if let page = try? await model.catalogClient.searchCharacters(query, limit: limit, offset: 0, force: false) {
                 remote += page.data.map { EntitySearchMatcher.makeResult(from: $0, query: query, resolveImage: resolveImage) }
             }
-        }
-        if scope != .characters {
-            let careers: [String]? = switch scope {
-            case .voiceActors: ["seiyu"]
-            case .studios: ["producer"]
-            default: nil
-            }
+        } else {
             if let page = try? await model.catalogClient.searchPersons(query, careers: careers, limit: limit, offset: 0, force: false) {
                 remote += page.data.compactMap {
                     EntitySearchMatcher.makeResult(from: $0, query: query, resolveImage: resolveImage)
@@ -2390,24 +2492,29 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             }
         }
 
-        var overlaps: [AICastOverlapCardData.OverlapItem] = []
-        for person in people {
-            let creditModel = CreditDetailModel()
-            await creditModel.load(model: model, id: person.id, character: false, force: false)
-            let shared: [AICastOverlapCardData.SharedWork] = creditModel.works
-                .filter { userSubjectsByID[$0.id] != nil }
-                .prefix(4)
-                .map { AICastOverlapCardData.SharedWork(id: $0.id, title: $0.title) }
-            if !shared.isEmpty {
-                overlaps.append(
-                    AICastOverlapCardData.OverlapItem(
-                        personID: person.id,
-                        personName: person.name,
-                        roleLabel: person.role,
-                        sharedWorks: shared
+        let overlaps: [AICastOverlapCardData.OverlapItem] = await withTaskGroup(
+            of: (Int, AICastOverlapCardData.OverlapItem?).self
+        ) { group in
+            for (index, person) in people.enumerated() {
+                let personID = person.id
+                let personName = person.name
+                let personRole = person.role
+                group.addTask {
+                    let item = await self.loadCastOverlapItem(
+                        model: model,
+                        personID: personID,
+                        personName: personName,
+                        roleLabel: personRole,
+                        userSubjectsByID: userSubjectsByID
                     )
-                )
+                    return (index, item)
+                }
             }
+            var ordered = Array<AICastOverlapCardData.OverlapItem?>(repeating: nil, count: people.count)
+            for await (index, item) in group {
+                ordered[index] = item
+            }
+            return ordered.compactMap { $0 }
         }
 
         let cards: [AIRichCard] = overlaps.isEmpty ? [] : [
@@ -2431,6 +2538,28 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
                 ? "暂未发现《\(subject.title)》与已看片单的重叠声优/Staff"
                 : "发现 \(overlaps.count) 位声优/Staff 与你看过的番有羁绊",
             cards: cards
+        )
+    }
+
+    private func loadCastOverlapItem(
+        model: AppModel,
+        personID: Int,
+        personName: String,
+        roleLabel: String,
+        userSubjectsByID: [String: Subject]
+    ) async -> AICastOverlapCardData.OverlapItem? {
+        let creditModel = CreditDetailModel()
+        await creditModel.load(model: model, id: personID, character: false, force: false)
+        let shared: [AICastOverlapCardData.SharedWork] = creditModel.works
+            .filter { userSubjectsByID[$0.id] != nil }
+            .prefix(4)
+            .map { AICastOverlapCardData.SharedWork(id: $0.id, title: $0.title) }
+        guard !shared.isEmpty else { return nil }
+        return AICastOverlapCardData.OverlapItem(
+            personID: personID,
+            personName: personName,
+            roleLabel: roleLabel,
+            sharedWorks: shared
         )
     }
 
@@ -2542,6 +2671,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             cards.append(.subject(AISubjectCardData(
                 id: s.id,
                 title: s.title,
+                originalTitle: s.originalTitle.isEmpty ? nil : s.originalTitle,
                 subtitle: s.genres.prefix(2).joined(separator: " · "),
                 posterURL: s.preferredCardPosterURL?.absoluteString,
                 rating: s.rating,
@@ -2996,7 +3126,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         return nil
     }
 
-    private static func cleanSearchQuery(_ raw: String) -> String {
+    private nonisolated static func cleanSearchQuery(_ raw: String) -> String {
         let half = raw.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? raw
         let stripped = half
             .replacingOccurrences(of: "《", with: "")
