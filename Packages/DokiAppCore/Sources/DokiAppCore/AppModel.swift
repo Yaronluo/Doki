@@ -599,6 +599,12 @@ public final class AppModel {
     public var entitySearchTotal = 0
     public var entitySearchOffset = 0
     public var completedEntitySearchKey = ""
+    public var aiSearchResults: [AISearchResultItem] = []
+    public var aiSearchSummary: String?
+    public var isSearchingAI = false
+    public var aiSearchError: String?
+    public var completedAISearchKey = ""
+    @ObservationIgnored public var aiSearchGeneration = 0
     public var library: DemoLibrary {
         didSet { derivedStateVersion &+= 1 }
     }

@@ -586,6 +586,40 @@ const c2 = await worker.fetch(new Request('https://api.example.invalid/v0/search
 }), env, ctx);
 assert.equal(c2.status, 200);
 assert.equal(c2.headers.get('x-doki-cache'), 'HIT');
+
+// 6. Empty search POST responses are NOT cached (BYPASS-EMPTY) so transient misses never stick
+const prevFetch = globalThis.fetch;
+let emptyQueryHits = 0;
+globalThis.fetch = async (url, init) => {
+    emptyQueryHits += 1;
+    if (emptyQueryHits === 1) {
+        return new Response(JSON.stringify({ total: 0, data: [] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json; charset=utf-8' },
+        });
+    }
+    return new Response(JSON.stringify({ total: 1, data: [{ id: 17491, name: '高橋李依' }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json; charset=utf-8' },
+    });
+};
+const e1 = await worker.fetch(new Request('https://api.example.invalid/v0/search/persons', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ keyword: '高橋李依', filter: { career: ['seiyu'] } }),
+}), env, ctx);
+assert.equal(e1.status, 200);
+assert.equal(e1.headers.get('x-doki-cache'), 'BYPASS-EMPTY');
+await Promise.all(waits.splice(0));
+const e2 = await worker.fetch(new Request('https://api.example.invalid/v0/search/persons', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ keyword: '高橋李依', filter: { career: ['seiyu'] } }),
+}), env, ctx);
+assert.equal(e2.status, 200);
+assert.equal(e2.headers.get('x-doki-cache'), 'MISS');
+assert.equal(JSON.parse(await e2.text()).data.length, 1);
+globalThis.fetch = prevFetch;
 """)
 
     def test_bangumi_archive_origin_routes_public_falls_back_on_error_and_never_sees_auth(self):

@@ -275,6 +275,11 @@ private struct SearchScreen: View {
             return result
         }
 
+        if results.isEmpty && spotlightEntities.isEmpty && isWaitingEntities {
+            result.append(loadingSection)
+            return result
+        }
+
         result.append(contentsOf: subjectResultSections)
         if !promoteEntities && !spotlightEntities.isEmpty {
             result.append(entityShelfSection(
@@ -353,7 +358,11 @@ private struct SearchScreen: View {
                     focusScale: 1.03,
                     width: 340,
                     content: { focused in
-                        AnyView(TVSearchEntityCard(entity: entity, focused: focused))
+                        AnyView(TVSearchEntityCard(
+                            entity: entity,
+                            studioLogoURLs: model.studioLogoCandidateURLs(for: entity),
+                            focused: focused
+                        ))
                     },
                     select: {
                         model.commitSearchTypingSession()
@@ -384,7 +393,11 @@ private struct SearchScreen: View {
                     focusScale: 1.03,
                     width: 380,
                     content: { focused in
-                        AnyView(TVSearchEntityCard(entity: entity, focused: focused))
+                        AnyView(TVSearchEntityCard(
+                            entity: entity,
+                            studioLogoURLs: model.studioLogoCandidateURLs(for: entity),
+                            focused: focused
+                        ))
                     },
                     select: {
                         model.commitSearchTypingSession()
@@ -980,6 +993,7 @@ private struct SearchScopePill: View {
 
 private struct TVSearchEntityCard: View {
     let entity: SearchEntityResult
+    let studioLogoURLs: [URL]
     let focused: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dokiReduceMotion) private var reduceMotion
@@ -996,18 +1010,20 @@ private struct TVSearchEntityCard: View {
         HStack(spacing: 16) {
             if entity.isStudio {
                 let logoShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+                let urls = studioLogoURLs.isEmpty ? (entity.imageURL.map { [$0] } ?? []) : studioLogoURLs
                 ZStack {
                     logoShape.fill(accent.opacity(focused ? 0.22 : (colorScheme == .dark ? 0.24 : 0.14)))
-                    if let logoURL = entity.imageURL {
+                    if !urls.isEmpty {
                         DokiStudioLogoView(
-                            remoteURLs: [logoURL],
+                            remoteURLs: urls,
                             pixelLimit: 240,
                             maxLogoSize: CGSize(width: 58, height: 48),
                             adaptForDarkSurface: focused ? (colorScheme != .dark) : (colorScheme == .dark)
                         ) {
-                            Image(systemName: "building.2.fill")
-                                .font(.system(size: 24, weight: .semibold))
+                            Text(String(entity.displayName.prefix(2)))
+                                .font(.system(size: 20, weight: .bold))
                                 .foregroundStyle(accent)
+                                .lineLimit(1)
                         }
                         .padding(6)
                     } else {

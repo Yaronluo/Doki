@@ -557,4 +557,58 @@ final class AICompanionWalkthroughUITests: XCTestCase {
             snap("\(prefix)-unified-search-jumped")
         }
     }
+
+    @MainActor
+    func testSearchAISwitchTopRowAndShuffleFixtures() throws {
+        XCUIDevice.shared.orientation = .portrait
+
+        for (modeArg, prefix) in [("--demo-light", "70-light"), ("--demo-dark", "71-dark")] {
+            let app = XCUIApplication()
+            app.launchEnvironment["DOKI_UI_TESTING"] = "1"
+            app.launchEnvironment["DOKI_TEST_CREDENTIAL_NAMESPACE"] = "ai-search-check-\(prefix)"
+            app.launchArguments = ["--demo-fixtures", "--demo-skip-auth", modeArg]
+            app.launch()
+            defer { app.terminate() }
+
+            let tabBar = app.tabBars.firstMatch
+            XCTAssertTrue(tabBar.buttons["搜索"].waitForExistence(timeout: 15), "Search tab should exist")
+            tabBar.buttons["搜索"].tap()
+            XCTAssertTrue(app.descendants(matching: .any)["search-root"].waitForExistence(timeout: 10))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+            snap("\(prefix)-search-idle-before-shuffle")
+
+            // 1. Tap "换一批" to rotate featured studios & creators
+            let shuffleBtn = app.buttons["search-idle-entities-shuffle"].firstMatch
+            XCTAssertTrue(shuffleBtn.waitForExistence(timeout: 6), "Shuffle button should exist")
+            shuffleBtn.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            snap("\(prefix)-search-idle-after-shuffle")
+
+            // 2. Enable AI Search via top-right AI orb toggle button
+            let aiToggle = app.buttons["search-ai-toggle"].firstMatch
+            XCTAssertTrue(aiToggle.waitForExistence(timeout: 6), "AI search toggle should exist")
+            // Capture OFF state before turning ON (reset if persisted from prior loop)
+            if (aiToggle.value as? String) == "已开启" {
+                aiToggle.tap()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+            }
+            snap("\(prefix)-search-idle-ai-off")
+            aiToggle.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+            XCTAssertEqual(aiToggle.value as? String, "已开启", "AI search toggle should switch to enabled")
+            snap("\(prefix)-search-idle-ai-on")
+
+            // 3. Search a voice actor nickname ("兵库北") -> verify top "AI 搜索结果" row appears
+            let searchField = app.searchFields.firstMatch
+            XCTAssertTrue(searchField.waitForExistence(timeout: 6), "Search field should exist")
+            searchField.tap()
+            searchField.typeText("兵库北\n")
+            RunLoop.current.run(until: Date().addingTimeInterval(1.2))
+            XCTAssertTrue(
+                app.descendants(matching: .any)["search-ai-section"].waitForExistence(timeout: 8),
+                "Top AI search section should appear when AI search is enabled"
+            )
+            snap("\(prefix)-search-ai-top-row")
+        }
+    }
 }

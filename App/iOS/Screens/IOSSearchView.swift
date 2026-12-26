@@ -232,6 +232,8 @@ struct IOSSearchView: View {
     @State private var resultSort: IOSSearchResultSort = .relevance
     @State private var followFilter: IOSSearchFollowFilter = .all
     @State private var entitySort: IOSSearchEntitySort = .relevance
+    @State private var idleEntityShuffleSeed = 0
+    @State private var showAISettingsSheet = false
 
     private var trimmedQuery: String {
         model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -239,6 +241,21 @@ struct IOSSearchView: View {
 
     private var currentEntityKey: String {
         AppModel.entitySearchKey(scope: model.searchScope, query: trimmedQuery)
+    }
+
+    private var currentAIKey: String {
+        AppModel.aiSearchKey(scope: model.searchScope, query: trimmedQuery)
+    }
+
+    private var aiResults: [AISearchResultItem] {
+        model.displayedAISearchResults
+    }
+
+    private var awaitingAIResults: Bool {
+        model.ai.aiSearchEnabled
+            && !trimmedQuery.isEmpty
+            && model.completedAISearchKey != currentAIKey
+            && model.aiSearchError == nil
     }
 
     private var rawResults: [Subject] {
@@ -284,6 +301,13 @@ struct IOSSearchView: View {
     private struct SearchRequest: Equatable {
         let query: String
         let scope: SearchScope
+        let submission: Int
+    }
+
+    private struct AISearchRequest: Equatable {
+        let query: String
+        let scope: SearchScope
+        let enabled: Bool
         let submission: Int
     }
 
@@ -386,15 +410,29 @@ struct IOSSearchView: View {
             }
         }
         .navigationTitle("搜索")
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
         .searchable(
             text: $model.searchQuery,
             placement: .navigationBarDrawer(displayMode: .always),
-            prompt: SearchScope.searchPrompt
+            prompt: model.ai.aiSearchEnabled
+                ? "AI 聚合搜索已开启 · 外号、中文名、描述"
+                : SearchScope.searchPrompt
         )
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                if !trimmedQuery.isEmpty {
+                IOSAISearchToggleToolbarButton(
+                    persona: model.ai.activePersona,
+                    isEnabled: model.ai.aiSearchEnabled,
+                    isSearching: model.isSearchingAI || awaitingAIResults,
+                    action: toggleAISearch
+                )
+            }
+            .sharedBackgroundVisibility(.hidden)
+
+            if !trimmedQuery.isEmpty {
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+
+                ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         toggleResultLayout()
                     } label: {
@@ -405,6 +443,19 @@ struct IOSSearchView: View {
                     .accessibilityLabel(isGridMode ? "切换富信息列表" : "切换海报网格")
                     .accessibilityIdentifier("search-mode-toggle")
                 }
+            }
+        }
+        .sensoryFeedback(.selection, trigger: model.ai.aiSearchEnabled)
+        .sheet(isPresented: $showAISettingsSheet) {
+            NavigationStack {
+                SharedAISettingsView(model: model)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("完成") {
+                                showAISettingsSheet = false
+                            }
+                        }
+                    }
             }
         }
         .accessibilityElement(children: .contain)
@@ -458,6 +509,25 @@ struct IOSSearchView: View {
                 debounce: !revalidate && !scopeChanged
             )
         }
+        .task(id: AISearchRequest(
+            query: trimmedQuery,
+            scope: model.searchScope,
+            enabled: model.ai.aiSearchEnabled,
+            submission: submittedSearchID
+        )) {
+            [query = trimmedQuery, scope = model.searchScope, enabled = model.ai.aiSearchEnabled] in
+            guard enabled, !query.isEmpty, !Task.isCancelled else {
+                if !enabled || query.isEmpty {
+                    model.resetAISearchState()
+                }
+                return
+            }
+            await model.searchWithAI(
+                scope: scope,
+                revalidate: false,
+                debounce: true
+            )
+        }
     }
 
     // MARK: - Idle Stage
@@ -480,17 +550,48 @@ struct IOSSearchView: View {
     }
 
     private var featuredEntitiesSection: some View {
-        let featured = model.featuredIdleSearchEntities(studioLimit: 6, creatorLimit: 6)
+        let featured = model.featuredIdleSearchEntities(
+            studioLimit: 6,
+            creatorLimit: 6,
+            rotationSeed: idleEntityShuffleSeed
+        )
         return VStack(alignment: .leading, spacing: 10) {
-            Text("热门厂牌与影人")
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(.primary)
+            HStack(alignment: .center) {
+                Text("热门厂牌与影人")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.primary)
+
+                Spacer(minLength: 8)
+
+                Button {
+                    if reduceMotion {
+                        idleEntityShuffleSeed += 1
+                    } else {
+                        withAnimation(.snappy(duration: 0.24)) {
+                            idleEntityShuffleSeed += 1
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.trianglehead.2.clockwise")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text("换一批")
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("换一批热门厂牌与影人")
+                .accessibilityIdentifier("search-idle-entities-shuffle")
+            }
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 10) {
                     ForEach(featured) { entity in
                         IOSSearchEntitySpotlightCard(
                             entity: entity,
+                            studioLogoURLs: model.studioLogoCandidateURLs(for: entity),
                             route: model.route(for: entity),
                             reduceTransparency: reduceTransparency,
                             onNavigate: { model.commitSearchTypingSession() }
@@ -504,6 +605,9 @@ struct IOSSearchView: View {
             .padding(.horizontal, -IOSMetrics.horizontalPadding)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("search-idle-entities")
+        }
+        .task(id: featured.map(\.id)) {
+            model.resolveStudioLogos(for: featured)
         }
     }
 
@@ -765,6 +869,10 @@ struct IOSSearchView: View {
     private var resultsContent: some View {
         scopeStrip
 
+        if model.ai.aiSearchEnabled {
+            aiSearchResultsSection
+        }
+
         switch model.searchScope {
         case .all:
             allScopeResultsContent
@@ -773,6 +881,134 @@ struct IOSSearchView: View {
         case .studios, .voiceActors, .staff, .characters:
             entityScopeResultsContent
         }
+    }
+
+    private var aiSearchResultsSection: some View {
+        let isBusy = model.isSearchingAI || awaitingAIResults
+        let items = aiResults
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(IOSPalette.accent)
+
+                Text("AI 搜索结果")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.primary)
+
+                if isBusy {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else if !items.isEmpty {
+                    Text("\(items.count)")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(IOSPalette.accent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(IOSPalette.accent.opacity(0.14), in: Capsule())
+                }
+
+                Spacer(minLength: 8)
+
+                if model.aiSearchError != nil {
+                    Button {
+                        if !model.usesFixtures && !model.ai.isActiveProviderReady {
+                            showAISettingsSheet = true
+                        } else {
+                            Task {
+                                await model.searchWithAI(scope: model.searchScope, revalidate: true, debounce: false)
+                            }
+                        }
+                    } label: {
+                        Text(!model.usesFixtures && !model.ai.isActiveProviderReady ? "去配置" : "重试")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(IOSPalette.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("search-ai-retry-or-settings")
+                }
+            }
+
+            if let summary = model.aiSearchSummary, !summary.isEmpty, !items.isEmpty {
+                Text(summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .accessibilityIdentifier("search-ai-summary")
+            }
+
+            if isBusy && items.isEmpty {
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("正在用 AI 解析别名、称号与语义关联…")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 12)
+                .iosDetailGlassSurface(in: shape, reduceTransparency: reduceTransparency, scheme: scheme)
+                .accessibilityIdentifier("search-ai-loading")
+            } else if let error = model.aiSearchError, items.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkles.rectangle.stack")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .iosDetailGlassSurface(in: shape, reduceTransparency: reduceTransparency, scheme: scheme)
+                .accessibilityIdentifier("search-ai-error")
+            } else if !items.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 10) {
+                        ForEach(items) { item in
+                            switch item.payload {
+                            case .entity(let entity):
+                                IOSSearchEntitySpotlightCard(
+                                    entity: entity,
+                                    studioLogoURLs: model.studioLogoCandidateURLs(for: entity),
+                                    route: model.route(for: entity),
+                                    reduceTransparency: reduceTransparency,
+                                    aiReason: item.reason,
+                                    onNavigate: { model.commitSearchTypingSession() }
+                                )
+                            case .subject(let subject):
+                                IOSAISearchSubjectCard(
+                                    subject: subject,
+                                    model: model,
+                                    reason: item.reason,
+                                    zoomNamespace: zoomNamespace,
+                                    zoomCoordinator: zoomCoordinator,
+                                    reduceTransparency: reduceTransparency
+                                )
+                            }
+                        }
+                    }
+                    .padding(.horizontal, IOSMetrics.horizontalPadding)
+                    .padding(.vertical, 2)
+                }
+                .scrollClipDisabled()
+                .padding(.horizontal, -IOSMetrics.horizontalPadding)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("search-ai-results-rail")
+            } else if model.completedAISearchKey == currentAIKey {
+                Text("AI 未找到额外关联条目，已展示下方常规结果。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("search-ai-empty")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("search-ai-section")
     }
 
     private var scopeStrip: some View {
@@ -841,6 +1077,10 @@ struct IOSSearchView: View {
     @ViewBuilder
     private var allScopeResultsContent: some View {
         let promoteEntities = model.shouldPromoteEntitiesAboveSubjects
+        let allScopeStillLoading = awaitingSearchResults
+            || model.isSearching
+            || awaitingEntityResults
+            || model.isSearchingEntities
 
         if !followedMatches.isEmpty {
             followedMatchesSection
@@ -863,7 +1103,11 @@ struct IOSSearchView: View {
             .foregroundStyle(.secondary)
             directSourceResultsBlock
         } else {
-            subjectScopeResultsContentBody(suppressFollowedMatches: true)
+            subjectScopeResultsContentBody(
+                suppressFollowedMatches: true,
+                allScopeLoading: allScopeStillLoading,
+                allScopeFallbackError: spotlightEntities.isEmpty ? model.entitySearchError : nil
+            )
 
             if !promoteEntities && !spotlightEntities.isEmpty {
                 entitySpotlightSection
@@ -916,6 +1160,7 @@ struct IOSSearchView: View {
                     ForEach(spotlightEntities) { entity in
                         IOSSearchEntitySpotlightCard(
                             entity: entity,
+                            studioLogoURLs: model.studioLogoCandidateURLs(for: entity),
                             route: model.route(for: entity),
                             reduceTransparency: reduceTransparency,
                             onNavigate: { model.commitSearchTypingSession() }
@@ -938,7 +1183,14 @@ struct IOSSearchView: View {
     }
 
     @ViewBuilder
-    private func subjectScopeResultsContentBody(suppressFollowedMatches: Bool) -> some View {
+    private func subjectScopeResultsContentBody(
+        suppressFollowedMatches: Bool,
+        allScopeLoading: Bool = false,
+        allScopeFallbackError: String? = nil
+    ) -> some View {
+        let isWaitingForResults = awaitingSearchResults || model.isSearching || allScopeLoading
+        let effectiveError = isWaitingForResults ? nil : (model.searchError ?? allScopeFallbackError)
+
         if !suppressFollowedMatches && !followedMatches.isEmpty {
             followedMatchesSection
         }
@@ -950,42 +1202,57 @@ struct IOSSearchView: View {
             }
         }
 
-        if rawResults.isEmpty {
-            VStack(spacing: 14) {
-                SharedBrowseStateView(
-                    isLoading: awaitingSearchResults || model.isSearching,
-                    error: awaitingSearchResults ? nil : model.searchError,
-                    isEmpty: true,
-                    emptyTitle: model.searchScope.emptyTitle,
-                    emptySystemImage: "magnifyingglass",
-                    emptyDescription: model.searchScope.emptyDescription,
-                    retry: {
-                        submittedSearchID += 1
-                    }
-                )
-
-                if !awaitingSearchResults, !model.isSearching, model.searchError == nil {
-                    HStack(spacing: 10) {
-                        Button {
-                            model.selectedTab = .catalog
-                        } label: {
-                            Text("去片库按题材筛选")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(IOSPalette.primaryCTAForeground(for: scheme))
-                                .padding(.horizontal, 18)
-                                .padding(.vertical, 9)
-                                .background(IOSPalette.primaryCTABackground(for: scheme), in: Capsule())
+            if rawResults.isEmpty {
+                let hasAIHits = model.ai.aiSearchEnabled && !aiResults.isEmpty
+                VStack(spacing: 14) {
+                    if !isWaitingForResults && effectiveError == nil && hasAIHits {
+                        HStack(spacing: 8) {
+                            Image(systemName: "info.circle")
+                                .font(.caption)
+                            Text("常规字面搜索无直接匹配，可直接点击上方 AI 搜索结果。")
+                                .font(.caption)
+                            Spacer(minLength: 0)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("search-empty-to-catalog")
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    } else {
+                        SharedBrowseStateView(
+                            isLoading: isWaitingForResults,
+                            error: effectiveError,
+                            isEmpty: true,
+                            emptyTitle: model.searchScope.emptyTitle,
+                            emptySystemImage: "magnifyingglass",
+                            emptyDescription: model.searchScope.emptyDescription,
+                            retry: {
+                                submittedSearchID += 1
+                            }
+                        )
+                    }
 
+                    if !isWaitingForResults, effectiveError == nil {
+                        HStack(spacing: 10) {
+                            Button {
+                                model.selectedTab = .catalog
+                            } label: {
+                                Text("去片库按题材筛选")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(IOSPalette.primaryCTAForeground(for: scheme))
+                                    .padding(.horizontal, 18)
+                                    .padding(.vertical, 9)
+                                    .background(IOSPalette.primaryCTABackground(for: scheme), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("search-empty-to-catalog")
+
+                            directSourceEscapeButton
+                        }
+                    } else if !isWaitingForResults {
                         directSourceEscapeButton
                     }
-                } else if !awaitingSearchResults, !model.isSearching {
-                    directSourceEscapeButton
                 }
-            }
-            directSourceResultsBlock
+                directSourceResultsBlock
         } else if displayedResults.isEmpty {
             filteredEmptyCard
             directSourceResultsBlock
@@ -1117,6 +1384,7 @@ struct IOSSearchView: View {
                     ForEach(Array(displayedEntities.enumerated()), id: \.element.id) { index, entity in
                         IOSSearchEntityGridCard(
                             entity: entity,
+                            studioLogoURLs: model.studioLogoCandidateURLs(for: entity),
                             route: model.route(for: entity),
                             reduceTransparency: reduceTransparency,
                             onNavigate: { model.commitSearchTypingSession() }
@@ -1134,6 +1402,7 @@ struct IOSSearchView: View {
                     ForEach(Array(displayedEntities.enumerated()), id: \.element.id) { index, entity in
                         IOSSearchEntityRowCard(
                             entity: entity,
+                            studioLogoURLs: model.studioLogoCandidateURLs(for: entity),
                             route: model.route(for: entity),
                             reduceTransparency: reduceTransparency,
                             onNavigate: { model.commitSearchTypingSession() }
@@ -1608,6 +1877,16 @@ struct IOSSearchView: View {
         let next: IOSSearchResultLayout = isGridMode ? .list : .grid
         storedResultLayout = next.rawValue
     }
+
+    private func toggleAISearch() {
+        let next = !model.ai.aiSearchEnabled
+        model.ai.aiSearchEnabled = next
+        if !next {
+            model.resetAISearchState()
+        } else if !model.usesFixtures && !model.ai.isActiveProviderReady {
+            showAISettingsSheet = true
+        }
+    }
 }
 
 private struct SearchChipSurfaceModifier: ViewModifier {
@@ -1632,6 +1911,7 @@ private struct SearchChipSurfaceModifier: ViewModifier {
 
 private struct IOSSearchEntityAvatar: View {
     let entity: SearchEntityResult
+    let studioLogoURLs: [URL]
     let size: CGFloat
     @Environment(\.colorScheme) private var scheme
 
@@ -1639,18 +1919,20 @@ private struct IOSSearchEntityAvatar: View {
         let accent = Color(dokiHex: entity.accentHex)
         if entity.isStudio {
             let shape = RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+            let urls = studioLogoURLs.isEmpty ? (entity.imageURL.map { [$0] } ?? []) : studioLogoURLs
             ZStack {
                 shape.fill(accent.opacity(scheme == .dark ? 0.24 : 0.12))
-                if let logoURL = entity.imageURL {
+                if !urls.isEmpty {
                     DokiStudioLogoView(
-                        remoteURLs: [logoURL],
+                        remoteURLs: urls,
                         pixelLimit: 240,
                         maxLogoSize: CGSize(width: size * 0.78, height: size * 0.62),
                         maxUpscale: 1.5
                     ) {
-                        Image(systemName: "building.2.fill")
-                            .font(.system(size: size * 0.36, weight: .semibold))
+                        Text(String(entity.displayName.prefix(2)))
+                            .font(.system(size: size * 0.30, weight: .bold))
                             .foregroundStyle(accent)
+                            .lineLimit(1)
                     }
                     .padding(5)
                 } else {
@@ -1688,17 +1970,25 @@ private struct IOSSearchEntityAvatar: View {
 
 private struct IOSSearchEntitySpotlightCard: View {
     let entity: SearchEntityResult
+    let studioLogoURLs: [URL]
     let route: AppRoute
     let reduceTransparency: Bool
+    var aiReason: String? = nil
     let onNavigate: () -> Void
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         let accent = Color(dokiHex: entity.accentHex)
+        let secondaryLine: String = {
+            if let aiReason, !aiReason.isEmpty {
+                return aiReason
+            }
+            return entity.subtitle
+        }()
         NavigationLink(value: route) {
             HStack(spacing: 10) {
-                IOSSearchEntityAvatar(entity: entity, size: 44)
+                IOSSearchEntityAvatar(entity: entity, studioLogoURLs: studioLogoURLs, size: 44)
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 5) {
@@ -1714,15 +2004,16 @@ private struct IOSSearchEntitySpotlightCard: View {
                             .background(accent.opacity(scheme == .dark ? 0.24 : 0.12), in: Capsule())
                     }
 
-                    Text(entity.subtitle)
+                    Text(secondaryLine)
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(aiReason != nil ? IOSPalette.accent : .secondary)
                         .lineLimit(1)
                 }
                 .frame(minWidth: 104, maxWidth: 168, alignment: .leading)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
+            .frame(minHeight: aiReason != nil ? 76 : nil)
             .iosDetailGlassSurface(
                 in: shape,
                 reduceTransparency: reduceTransparency,
@@ -1736,8 +2027,88 @@ private struct IOSSearchEntitySpotlightCard: View {
     }
 }
 
+private struct IOSAISearchSubjectCard: View {
+    let subject: Subject
+    let model: AppModel
+    let reason: String?
+    var zoomNamespace: Namespace.ID
+    var zoomCoordinator: IOSZoomCoordinator
+    let reduceTransparency: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let sourceID = "searchai-\(subject.id)"
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let metaText: String = {
+            var parts: [String] = []
+            if let rating = subject.rating, rating > 0 {
+                parts.append(String(format: "★ %.1f", rating))
+            }
+            if subject.year > 0 {
+                parts.append(String(subject.year))
+            }
+            if let reason, !reason.isEmpty {
+                parts.append(reason)
+            }
+            return parts.isEmpty ? "AI 推荐条目" : parts.joined(separator: " · ")
+        }()
+
+        NavigationLink(value: AppRoute.subject(subject.id)) {
+            HStack(spacing: 10) {
+                DokiArtworkView(
+                    assetName: subject.posterAsset,
+                    title: subject.title,
+                    accentHex: subject.accentHex,
+                    remoteURL: subject.preferredCardPosterURL,
+                    retainWhileLoading: true,
+                    pixelLimit: 320
+                )
+                .frame(width: 42, height: 60)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(IOSPalette.hairline(for: scheme), lineWidth: 0.5)
+                }
+                .modifier(OptionalZoomSourceModifier(sourceID: sourceID, namespace: zoomNamespace))
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(subject.title)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+
+                    Text(metaText)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(IOSPalette.accent)
+                        .lineLimit(1)
+                }
+                .frame(width: 144, alignment: .leading)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(minHeight: 76)
+            .iosDetailGlassSurface(
+                in: shape,
+                reduceTransparency: reduceTransparency,
+                scheme: scheme
+            )
+            .contentShape(shape)
+        }
+        .buttonStyle(IOSPressScaleButtonStyle())
+        .simultaneousGesture(
+            TapGesture().onEnded {
+                model.commitSearchTypingSession()
+                zoomCoordinator.register(sourceID: sourceID, for: subject.id)
+            }
+        )
+        .accessibilityIdentifier("search-ai-subject-\(subject.id)")
+    }
+}
+
 private struct IOSSearchEntityRowCard: View {
     let entity: SearchEntityResult
+    let studioLogoURLs: [URL]
     let route: AppRoute
     let reduceTransparency: Bool
     let onNavigate: () -> Void
@@ -1748,7 +2119,7 @@ private struct IOSSearchEntityRowCard: View {
         let accent = Color(dokiHex: entity.accentHex)
         NavigationLink(value: route) {
             HStack(spacing: 12) {
-                IOSSearchEntityAvatar(entity: entity, size: 56)
+                IOSSearchEntityAvatar(entity: entity, studioLogoURLs: studioLogoURLs, size: 56)
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
@@ -1814,6 +2185,7 @@ private struct IOSSearchEntityRowCard: View {
 
 private struct IOSSearchEntityGridCard: View {
     let entity: SearchEntityResult
+    let studioLogoURLs: [URL]
     let route: AppRoute
     let reduceTransparency: Bool
     let onNavigate: () -> Void
@@ -1824,7 +2196,7 @@ private struct IOSSearchEntityGridCard: View {
         let accent = Color(dokiHex: entity.accentHex)
         NavigationLink(value: route) {
             VStack(spacing: 8) {
-                IOSSearchEntityAvatar(entity: entity, size: 68)
+                IOSSearchEntityAvatar(entity: entity, studioLogoURLs: studioLogoURLs, size: 68)
 
                 VStack(spacing: 3) {
                     Text(entity.displayName)

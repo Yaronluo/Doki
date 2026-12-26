@@ -3056,4 +3056,45 @@ extension BrowseSmokeUITests {
         XCTAssertEqual(waiterResult, .completed, "HELLO WORLD should show Chinese TMDB overview, got: \(synopsis.label)")
         XCTAssertFalse(synopsis.label.contains("お前は今日から"), "Japanese Bangumi synopsis must be replaced")
     }
+
+    @MainActor
+    func testLiveSearchStudioLogosShuffleAndVoiceActor() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["DOKI_LIVE_UI"] == "1", "Opt-in real Bangumi + TMDB search studio logos & voice actor test")
+        XCUIDevice.shared.orientation = .portrait
+
+        for (modeArg, label) in [("--demo-light", "light"), ("--demo-dark", "dark")] {
+            let app = XCUIApplication()
+            app.launchArguments = [modeArg, "--demo-skip-auth", "--demo-tab", "search"]
+            app.launchEnvironment["DOKI_UI_TESTING"] = "1"
+            app.launchEnvironment["DOKI_USE_PROVISIONED_SERVICES"] = "1"
+            app.launch()
+            defer { app.terminate() }
+
+            let skipByID = app.descendants(matching: .any)["auth-skip"]
+            if skipByID.waitForExistence(timeout: 3) {
+                skipByID.tap()
+            }
+            XCTAssertTrue(app.descendants(matching: .any)["search-root"].waitForExistence(timeout: 15))
+            // Allow real TMDB transparent logos & popular covers to hydrate.
+            RunLoop.current.run(until: Date().addingTimeInterval(3.0))
+            attachScreenshot(named: "ios-live-search-idle-\(label)")
+
+            let shuffleBtn = app.buttons["search-idle-entities-shuffle"].firstMatch
+            XCTAssertTrue(shuffleBtn.waitForExistence(timeout: 6), "Shuffle button should be visible")
+            shuffleBtn.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(2.5))
+            attachScreenshot(named: "ios-live-search-shuffled-\(label)")
+
+            if label == "light" {
+                let searchField = app.searchFields.firstMatch
+                XCTAssertTrue(searchField.waitForExistence(timeout: 6))
+                searchField.tap()
+                searchField.typeText("高桥李依\n")
+                let vaCard = app.descendants(matching: .any)["search-entity-person-17491"].firstMatch
+                XCTAssertTrue(vaCard.waitForExistence(timeout: 15), "Simplified voice actor query '高桥李依' must resolve live Bangumi person 17491")
+                RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+                attachScreenshot(named: "ios-live-search-va-takahashi-light")
+            }
+        }
+    }
 }

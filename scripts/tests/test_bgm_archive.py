@@ -270,6 +270,12 @@ class BangumiArchiveTests(unittest.TestCase):
         self.assertEqual(persons[0]["id"], 48406)
         self.assertEqual(persons[0]["name_cn"], "JR东日本企划")
 
+        # Simplified Chinese query matches Japanese kanji person record (种崎敦美 -> 種﨑敦美 / 种崎)
+        self.assertIn("高橋李依", server._keyword_cjk_variants("高桥李依"))
+        self.assertIn("早見沙織", server._keyword_cjk_variants("早见沙织"))
+        self.assertIn("花澤香菜", server._keyword_cjk_variants("花泽香菜"))
+        self.assertIn("沢城みゆき", server._keyword_cjk_variants("泽城みゆき"))
+
         # Character search: short LIKE + FTS5 trigram + alias
         status, _, char_raw, src = self.engine.handle_request(
             "POST",

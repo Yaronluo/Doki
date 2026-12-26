@@ -1,6 +1,6 @@
 # 当前状态（唯一实时事实摘要）
 
-> 最后更新：2026-12-26（`IOS-AI-SEARCH-SCRIM-FIX-001` 移除搜索浮层下方的分段灰色暗幕恢复 `Color.clear` 点击关闭层，彻底消除顶栏下方的上下硬切分界线并清理搜索摘要 Markdown `**`/`__`/`` ` `` 符号，同时完整保留顶层独立浮层、状态隔离、零重影实面浮卡与键盘防挤压优化；iOS `AICompanionIOSTests` 12/12 + `testAIUnifiedTimelineSearchAndNewTopic` 1/1 与浅/深色终图实看全绿）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
+> 最后更新：2026-12-26（`IOS-SEARCH-AI-STUDIO-VA-001` 修复声优搜索偶发「找不到」与简体汉字查询兜底、补齐 20 家精选与任意 Bangumi 厂牌透明 Logo、升级动态「热门厂牌与影人」与「换一批」、并落地 iPhone 专属可选 AI 搜索最顶端独立结果行；主机 1,037/1,037、iOS 14/14 + 真联网 1/1、macOS 13/13、tvOS 4/4 与浅/深色真联网及夹具终图实看全绿）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
 
 ## 1. 三端与共享模块状态
 
@@ -23,6 +23,7 @@
 
 | 日期 | 任务 ID | 状态 | 一句话摘要 | 详情 |
 |---|---|---|---|---|
+| 2026-12-26 | `IOS-SEARCH-AI-STUDIO-VA-001` | `verified` | 根治搜索声优偶发「找不到」（禁 30s 失败退避、客户端与 Relay 均不缓存空搜索页、三端等待双通道完成再判空、395 组简体→日文汉字与声优非 career 兜底）、补齐全部 20 家精选与任意 Bangumi 厂牌透明 Logo、升级动态「热门厂牌与影人」与「换一批」，并新增 iPhone 端可选 AI 搜索（顶栏切换 + 设置页开关/缓存清理，结果页最顶端单开「AI 搜索结果」实名落地行）；主机 1,037/1,037、iOS 14/14 + 真联网 1/1、macOS 13/13、tvOS 4/4 与终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-26 | `IOS-AI-SEARCH-SCRIM-FIX-001` | `verified` | 移除搜索浮层下方的分段灰色暗幕彻底消除顶栏下方上下硬切分界线，并清理搜索结果摘要中的 Markdown 星号/反引号标记，同时保留顶层独立浮层与流畅性能优化；iOS 12/12 + UITest 1/1 与浅/深色终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-26 | `IOS-AI-SEARCH-PERF-001` | `verified` | 消除 iOS 看板娘轻搜索弹出与输入掉帧：搜索面板移出 `.safeAreaInset(edge: .top)` 改为顶层 `ZStack` 独立浮层（背后消息流与顶部模糊带零重排），`query`/`FocusState` 下沉至面板内部隔离主视图重算，去除第三层 `.regularMaterial` 改用零重影高对比实面浮卡 + 柔和轻暗幕，同步聚焦且搜索态屏蔽键盘对底栏/主列表挤压；iOS 12/12 + UITest 1/1 与浅/深色终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-26 | `IOS-AI-UNIFIED-TIMELINE-001` | `verified` | 将 iOS 看板娘升级为 Muse 式全局单一主对话流：移除多会话历史列表，左上角改为顶栏原地液态玻璃轻搜索（命中滚动直达+樱花脉冲高光）、右上角改为原地软切「新话题」分隔线（可撤销、跨 4 小时/跨日/换番自动落线截断模型上下文）、旧多会话零丢失自动合并迁移、支持单条消息长按删除；播放器陪看同源写入主时间线并在陪看抽屉按当前番剧切片展示（同番跨集不断上文）、详情半屏保留主时间线不清空；`DokiAI` 33/33、`DokiAppCore` 272/272、iOS 12/12 + UITest 1/1、macOS 构建与浅/深色终图实看全绿 | [WORK_LOG](WORK_LOG.md) |

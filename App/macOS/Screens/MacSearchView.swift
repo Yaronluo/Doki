@@ -244,6 +244,7 @@ struct MacSearchView: View {
     @State private var resultSort: MacSearchResultSort = .relevance
     @State private var followFilter: MacSearchFollowFilter = .all
     @State private var entitySort: MacSearchEntitySort = .relevance
+    @State private var idleEntityShuffleSeed = 0
 
     private var listMode: Bool {
         initialListMode ?? storedListMode
@@ -590,15 +591,36 @@ struct MacSearchView: View {
     }
 
     private var featuredEntitiesSection: some View {
-        let featured = model.featuredIdleSearchEntities(studioLimit: 6, creatorLimit: 6)
+        let featured = model.featuredIdleSearchEntities(
+            studioLimit: 6,
+            creatorLimit: 6,
+            rotationSeed: idleEntityShuffleSeed
+        )
         return VStack(alignment: .leading, spacing: 10) {
-            MacShelfHeader(title: "热门厂牌与影人")
+            MacShelfHeader(title: "热门厂牌与影人") {
+                Button {
+                    if reduceMotion {
+                        idleEntityShuffleSeed += 1
+                    } else {
+                        withAnimation(MacMotion.snappy) {
+                            idleEntityShuffleSeed += 1
+                        }
+                    }
+                } label: {
+                    Label("换一批", systemImage: "arrow.trianglehead.2.clockwise")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("search-idle-entities-shuffle")
+            }
 
             MacHorizontalRail {
                 HStack(spacing: 12) {
                     ForEach(featured) { entity in
                         MacSearchEntitySpotlightCard(
                             entity: entity,
+                            studioLogoURLs: model.studioLogoCandidateURLs(for: entity),
                             route: model.route(for: entity),
                             cardSurface: cardSurface,
                             onNavigate: { model.commitSearchTypingSession() }
@@ -608,6 +630,9 @@ struct MacSearchView: View {
                 .padding(.vertical, 2)
             }
             .accessibilityIdentifier("search-idle-entities")
+        }
+        .task(id: featured.map(\.id)) {
+            model.resolveStudioLogos(for: featured)
         }
     }
 
@@ -806,6 +831,10 @@ struct MacSearchView: View {
     @ViewBuilder
     private func allScopeResultsContent(metrics: (columns: Int, width: CGFloat, height: CGFloat)) -> some View {
         let promoteEntities = model.shouldPromoteEntitiesAboveSubjects
+        let allScopeStillLoading = awaitingSearchResults
+            || model.isSearching
+            || awaitingEntityResults
+            || model.isSearchingEntities
 
         if !followedMatches.isEmpty {
             followedMatchesSection
@@ -831,7 +860,12 @@ struct MacSearchView: View {
             directSourceResultsSection
                 .padding(.horizontal, MacDiscoverPalette.horizontalInset)
         } else {
-            subjectScopeResultsContent(metrics: metrics, suppressFollowedMatches: true)
+            subjectScopeResultsContent(
+                metrics: metrics,
+                suppressFollowedMatches: true,
+                allScopeLoading: allScopeStillLoading,
+                allScopeFallbackError: spotlightEntities.isEmpty ? model.entitySearchError : nil
+            )
 
             if !promoteEntities && !spotlightEntities.isEmpty {
                 entitySpotlightSection
@@ -865,6 +899,7 @@ struct MacSearchView: View {
                     ForEach(spotlightEntities) { entity in
                         MacSearchEntitySpotlightCard(
                             entity: entity,
+                            studioLogoURLs: model.studioLogoCandidateURLs(for: entity),
                             route: model.route(for: entity),
                             cardSurface: cardSurface,
                             onNavigate: { model.commitSearchTypingSession() }
@@ -880,8 +915,13 @@ struct MacSearchView: View {
     @ViewBuilder
     private func subjectScopeResultsContent(
         metrics: (columns: Int, width: CGFloat, height: CGFloat),
-        suppressFollowedMatches: Bool = false
+        suppressFollowedMatches: Bool = false,
+        allScopeLoading: Bool = false,
+        allScopeFallbackError: String? = nil
     ) -> some View {
+        let isWaitingForResults = awaitingSearchResults || model.isSearching || allScopeLoading
+        let effectiveError = isWaitingForResults ? nil : (model.searchError ?? allScopeFallbackError)
+
         if !suppressFollowedMatches && !followedMatches.isEmpty {
             followedMatchesSection
         }
@@ -896,14 +936,14 @@ struct MacSearchView: View {
         }
 
         if rawResults.isEmpty {
-            if awaitingSearchResults || model.isSearching {
+            if isWaitingForResults {
                 skeletonResultsView(metrics: metrics)
                     .padding(.horizontal, MacDiscoverPalette.horizontalInset)
             } else {
                 VStack(spacing: 16) {
                     SharedBrowseStateView(
                         isLoading: false,
-                        error: model.searchError,
+                        error: effectiveError,
                         isEmpty: true,
                         emptyTitle: model.searchScope.emptyTitle,
                         emptySystemImage: "magnifyingglass",
@@ -913,7 +953,7 @@ struct MacSearchView: View {
                         }
                     )
 
-                    if model.searchError == nil {
+                    if effectiveError == nil {
                         HStack(spacing: 10) {
                             ForEach(Array(MacSearchLogic.quickExploreTerms().prefix(4)), id: \.self) { term in
                                 Button(term) {
@@ -1064,6 +1104,7 @@ struct MacSearchView: View {
                 ForEach(row.items) { entity in
                     MacSearchEntityRowCard(
                         entity: entity,
+                        studioLogoURLs: model.studioLogoCandidateURLs(for: entity),
                         route: model.route(for: entity),
                         cardSurface: cardSurface,
                         onNavigate: { model.commitSearchTypingSession() }
@@ -1097,6 +1138,7 @@ struct MacSearchView: View {
                 ForEach(row.items) { entity in
                     MacSearchEntityTileCard(
                         entity: entity,
+                        studioLogoURLs: model.studioLogoCandidateURLs(for: entity),
                         route: model.route(for: entity),
                         cardSurface: cardSurface,
                         onNavigate: { model.commitSearchTypingSession() }
@@ -1977,6 +2019,7 @@ private struct MacSearchSkeletonRichCard: View {
 
 private struct MacSearchEntityAvatar: View {
     let entity: SearchEntityResult
+    let studioLogoURLs: [URL]
     let size: CGFloat
     @Environment(\.colorScheme) private var scheme
 
@@ -1984,17 +2027,19 @@ private struct MacSearchEntityAvatar: View {
         let accent = Color(dokiHex: entity.accentHex)
         if entity.isStudio {
             let shape = RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+            let urls = studioLogoURLs.isEmpty ? (entity.imageURL.map { [$0] } ?? []) : studioLogoURLs
             ZStack {
                 shape.fill(accent.opacity(scheme == .dark ? 0.22 : 0.12))
-                if let logoURL = entity.imageURL {
+                if !urls.isEmpty {
                     DokiStudioLogoView(
-                        remoteURLs: [logoURL],
+                        remoteURLs: urls,
                         pixelLimit: 240,
                         maxLogoSize: CGSize(width: size * 0.78, height: size * 0.62)
                     ) {
-                        Image(systemName: "building.2.fill")
-                            .font(.system(size: size * 0.36, weight: .semibold))
+                        Text(String(entity.displayName.prefix(2)))
+                            .font(.system(size: size * 0.30, weight: .bold))
                             .foregroundStyle(accent)
+                            .lineLimit(1)
                     }
                     .padding(6)
                 } else {
@@ -2032,6 +2077,7 @@ private struct MacSearchEntityAvatar: View {
 
 private struct MacSearchEntitySpotlightCard: View {
     let entity: SearchEntityResult
+    let studioLogoURLs: [URL]
     let route: AppRoute
     let cardSurface: Color
     let onNavigate: () -> Void
@@ -2044,7 +2090,7 @@ private struct MacSearchEntitySpotlightCard: View {
         let accent = Color(dokiHex: entity.accentHex)
         NavigationLink(value: route) {
             HStack(spacing: 11) {
-                MacSearchEntityAvatar(entity: entity, size: 48)
+                MacSearchEntityAvatar(entity: entity, studioLogoURLs: studioLogoURLs, size: 48)
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
@@ -2092,6 +2138,7 @@ private struct MacSearchEntitySpotlightCard: View {
 
 private struct MacSearchEntityRowCard: View {
     let entity: SearchEntityResult
+    let studioLogoURLs: [URL]
     let route: AppRoute
     let cardSurface: Color
     let onNavigate: () -> Void
@@ -2104,7 +2151,7 @@ private struct MacSearchEntityRowCard: View {
         let accent = Color(dokiHex: entity.accentHex)
         NavigationLink(value: route) {
             HStack(alignment: .center, spacing: 14) {
-                MacSearchEntityAvatar(entity: entity, size: 64)
+                MacSearchEntityAvatar(entity: entity, studioLogoURLs: studioLogoURLs, size: 64)
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .center, spacing: 8) {
@@ -2175,6 +2222,7 @@ private struct MacSearchEntityRowCard: View {
 
 private struct MacSearchEntityTileCard: View {
     let entity: SearchEntityResult
+    let studioLogoURLs: [URL]
     let route: AppRoute
     let cardSurface: Color
     let onNavigate: () -> Void
@@ -2187,7 +2235,7 @@ private struct MacSearchEntityTileCard: View {
         let accent = Color(dokiHex: entity.accentHex)
         NavigationLink(value: route) {
             VStack(spacing: 10) {
-                MacSearchEntityAvatar(entity: entity, size: 78)
+                MacSearchEntityAvatar(entity: entity, studioLogoURLs: studioLogoURLs, size: 78)
 
                 VStack(spacing: 4) {
                     Text(entity.displayName)

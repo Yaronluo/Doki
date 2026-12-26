@@ -63,6 +63,8 @@ public final class AICompanionModel {
         static let allowProgressContext = "doki.ai.allowProgressContext.v1"
         static let webSearchSettings = "doki.ai.webSearchSettings.v1"
         static let autoTranslateForeignMetadata = "doki.ai.autoTranslateForeignMetadata.v1"
+        static let aiSearchEnabled = "doki.ai.searchEnabled.v1"
+        static let aiSearchCache = "doki.ai.searchCache.v1"
         static let confirmBeforeSendingScreenshot = "doki.ai.confirmBeforeSendingScreenshot.v1"
         static let watchAlongBubblesEnabled = "doki.ai.watchAlongBubblesEnabled.v1"
     }
@@ -107,6 +109,24 @@ public final class AICompanionModel {
             defaults.set(autoTranslateForeignMetadata, forKey: StorageKeys.autoTranslateForeignMetadata)
         }
     }
+
+    public var aiSearchEnabled: Bool = false {
+        didSet {
+            defaults.set(aiSearchEnabled, forKey: StorageKeys.aiSearchEnabled)
+        }
+    }
+
+    public var aiSearchCacheCount: Int = 0
+
+    private struct AISearchCacheEntry: Codable, Sendable {
+        let expansion: AISearchExpansion
+        let savedAt: Date
+    }
+
+    @ObservationIgnored private var aiSearchCache: [String: AISearchCacheEntry] = [:]
+    @ObservationIgnored private static let aiSearchCacheTTL: TimeInterval = 7 * 86_400
+    @ObservationIgnored private static let aiSearchCacheMaxEntries = 160
+    @ObservationIgnored public var searchExpanderOverride: (@Sendable (String, SearchScope) async throws -> AISearchExpansion)?
 
     // MARK: - Batch 5: Player Companion, Memories & Tea Party State
 
@@ -163,6 +183,7 @@ public final class AICompanionModel {
     @ObservationIgnored private let scopeProvider: () -> String
     @ObservationIgnored private let client: AIProviderClient
     @ObservationIgnored private let translationService: AITranslationService
+    @ObservationIgnored private let searchExpanderService: AISearchExpanderService
     @ObservationIgnored private let sourceDiscoveryService: AISourceDiscoveryService
     @ObservationIgnored private let toolExecutor: (any AICompanionToolExecuting)?
 
@@ -209,6 +230,7 @@ public final class AICompanionModel {
         self.scopeProvider = scopeProvider
         self.client = client
         self.translationService = AITranslationService(client: client)
+        self.searchExpanderService = AISearchExpanderService(client: client)
         self.sourceDiscoveryService = AISourceDiscoveryService()
         self.toolExecutor = toolExecutor
         self.unifiedTimelineEnabled = unifiedTimelineEnabled
@@ -3731,12 +3753,85 @@ public final class AICompanionModel {
             webSearchSettings = AIWebSearchSettings()
         }
         autoTranslateForeignMetadata = defaults.bool(forKey: StorageKeys.autoTranslateForeignMetadata)
+        aiSearchEnabled = defaults.bool(forKey: StorageKeys.aiSearchEnabled)
+        hydrateAISearchCache()
         if defaults.object(forKey: StorageKeys.confirmBeforeSendingScreenshot) != nil {
             confirmBeforeSendingScreenshot = defaults.bool(forKey: StorageKeys.confirmBeforeSendingScreenshot)
         } else {
             confirmBeforeSendingScreenshot = true
         }
         watchAlongBubblesEnabled = defaults.bool(forKey: StorageKeys.watchAlongBubblesEnabled)
+    }
+
+    private func hydrateAISearchCache() {
+        guard let data = defaults.data(forKey: StorageKeys.aiSearchCache),
+              let decoded = try? JSONDecoder().decode([String: AISearchCacheEntry].self, from: data) else {
+            aiSearchCache = [:]
+            aiSearchCacheCount = 0
+            return
+        }
+        let now = Date()
+        aiSearchCache = decoded.filter { now.timeIntervalSince($0.value.savedAt) < Self.aiSearchCacheTTL }
+        aiSearchCacheCount = aiSearchCache.count
+    }
+
+    private func persistAISearchCache() {
+        if aiSearchCache.count > Self.aiSearchCacheMaxEntries {
+            let sortedKeys = aiSearchCache
+                .sorted { $0.value.savedAt > $1.value.savedAt }
+                .prefix(Self.aiSearchCacheMaxEntries)
+                .map(\.key)
+            let keep = Set(sortedKeys)
+            aiSearchCache = aiSearchCache.filter { keep.contains($0.key) }
+        }
+        aiSearchCacheCount = aiSearchCache.count
+        if let data = try? JSONEncoder().encode(aiSearchCache) {
+            defaults.set(data, forKey: StorageKeys.aiSearchCache)
+        }
+    }
+
+    public func clearAISearchCache() {
+        aiSearchCache.removeAll()
+        aiSearchCacheCount = 0
+        defaults.removeObject(forKey: StorageKeys.aiSearchCache)
+    }
+
+    public func expandSearchQuery(
+        _ query: String,
+        scope: SearchScope,
+        force: Bool = false
+    ) async throws -> AISearchExpansion {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return AISearchExpansion(summary: nil, candidates: [])
+        }
+        let cacheKey = "\(scope.rawValue)|\(SubjectSearch.key(trimmed))"
+        let now = Date()
+        if !force,
+           let cached = aiSearchCache[cacheKey],
+           now.timeIntervalSince(cached.savedAt) < Self.aiSearchCacheTTL {
+            return cached.expansion
+        }
+
+        let expansion: AISearchExpansion
+        if let override = searchExpanderOverride {
+            expansion = try await override(trimmed, scope)
+        } else {
+            let profile = activeProfile
+            let apiKey = apiKey(for: profile)
+            expansion = try await searchExpanderService.expand(
+                query: trimmed,
+                scope: scope.rawValue,
+                profile: profile,
+                apiKey: apiKey
+            )
+        }
+
+        if !expansion.candidates.isEmpty {
+            aiSearchCache[cacheKey] = AISearchCacheEntry(expansion: expansion, savedAt: Date())
+            persistAISearchCache()
+        }
+        return expansion
     }
 
     private func persistProfiles() {

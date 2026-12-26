@@ -694,7 +694,7 @@ struct IOSAIToolbarButton: View {
         return false
     }
 
-    private static let sparkleGradient = LinearGradient(
+    static let sparkleGradient = LinearGradient(
         colors: [
             Color(dokiHex: "FF5C93"),
             IOSPalette.accent,
@@ -737,6 +737,110 @@ struct IOSAIToolbarButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel)
+        .accessibilityIdentifier(accessibilityIdentifier)
+    }
+}
+
+/// Standalone `44×44` Liquid Glass AI search toggle orb for `IOSSearchView`.
+///
+/// Mirrors `IOSAIToolbarButton` 1:1 — showing the active persona's `36pt`
+/// circular portrait inside the `44×44` `IOSAIToolbarOrbGlass` bezel (or the
+/// `18.5pt` sparkle mark when no avatar is set) — and visually communicates
+/// AI Search ON/OFF state: muted standby portrait/sparkle when OFF, full-color
+/// portrait with sakura-iris rim + compact bottom-trailing sparkle badge (and
+/// `IOSAIAvatarAuraRing` while searching) when ON.
+struct IOSAISearchToggleToolbarButton: View {
+    let persona: AIPersona
+    let isEnabled: Bool
+    var isSearching: Bool = false
+    var accessibilityIdentifier: String = "search-ai-toggle"
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
+    @Environment(\.dokiReduceMotion) private var reduceMotion
+
+    private var hasPersonaAvatar: Bool {
+        if persona.customAvatarData != nil { return true }
+        if let raw = persona.avatarURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            return true
+        }
+        return false
+    }
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                if hasPersonaAvatar {
+                    IOSAIAvatar(persona: persona, size: 36)
+                        .saturation(isEnabled ? 1.0 : 0.12)
+                        .opacity(isEnabled ? 1.0 : 0.65)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(
+                                    isEnabled
+                                        ? AnyShapeStyle(IOSAIToolbarButton.sparkleGradient.opacity(scheme == .dark ? 0.85 : 0.78))
+                                        : AnyShapeStyle(scheme == .dark ? Color.white.opacity(0.20) : Color.black.opacity(0.08)),
+                                    lineWidth: isEnabled ? 1.4 : 0.5
+                                )
+                        )
+                        .overlay {
+                            IOSAIAvatarAuraRing(size: 34, isActive: isEnabled && isSearching)
+                        }
+                        .overlay(alignment: .bottomTrailing) {
+                            if isEnabled {
+                                ZStack {
+                                    Circle()
+                                        .fill(IOSAIToolbarButton.sparkleGradient)
+                                    Image(systemName: "sparkles")
+                                        .font(.system(size: 7.5, weight: .bold))
+                                        .foregroundStyle(.white)
+                                }
+                                .frame(width: 12, height: 12)
+                                .overlay(
+                                    Circle().strokeBorder(
+                                        scheme == .dark ? Color(dokiHex: "141418") : Color.white,
+                                        lineWidth: 1.2
+                                    )
+                                )
+                                .offset(x: -2, y: -2)
+                            }
+                        }
+                } else {
+                    if isEnabled {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 18.5, weight: .semibold))
+                            .foregroundStyle(IOSAIToolbarButton.sparkleGradient)
+                            .symbolEffect(.pulse, isActive: isSearching && !reduceMotion)
+                    } else {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 18.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(width: 44, height: 44)
+            .overlay {
+                if isEnabled && !hasPersonaAvatar {
+                    Circle()
+                        .inset(by: 1)
+                        .strokeBorder(
+                            IOSAIToolbarButton.sparkleGradient.opacity(scheme == .dark ? 0.55 : 0.48),
+                            lineWidth: 1
+                        )
+                }
+            }
+            .contentShape(Circle())
+            .modifier(
+                IOSAIToolbarOrbGlass(
+                    scheme: scheme,
+                    reduceTransparency: reduceTransparency
+                )
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isEnabled ? "关闭 AI 搜索" : "开启 AI 搜索")
+        .accessibilityValue(isEnabled ? "已开启" : "已关闭")
         .accessibilityIdentifier(accessibilityIdentifier)
     }
 }

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import DokiCore
+import DokiAI
 @testable import DokiAppCore
 
 @MainActor
@@ -168,6 +169,202 @@ struct EntitySearchModelTests {
         #expect(app.entitySearchError != nil)
     }
 
+    @Test func singleChannelPersonFailureInAllScopeSurfacesErrorAndRetriesImmediately() async throws {
+        let attempts = AttemptCounter()
+        let transport = MockEntitySearchTransport { request in
+            let url = request.url!
+            if url.path.contains("/v0/search/persons") {
+                let n = attempts.next()
+                // Exhaust CatalogClient's single internal retry (attempts 1 & 2) so the first
+                // search fails on /v0/search/persons while /v0/search/characters returns empty.
+                if n <= 2 {
+                    throw URLError(.timedOut)
+                }
+                return Self.jsonResponse(url: url, object: [
+                    "total": 1,
+                    "data": [
+                        [
+                            "id": 5119,
+                            "name": "中村悠一",
+                            "name_cn": "中村悠一",
+                            "type": 1,
+                            "career": ["seiyu"],
+                            "stat": ["collects": 3800, "comments": 70]
+                        ]
+                    ]
+                ])
+            }
+            return Self.jsonResponse(url: url, object: ["total": 0, "data": []])
+        }
+
+        let (suite, defaults, app) = makeApp(transport: transport)
+        defer {
+            app.catalogDB.clear()
+            app.contentStore.clear()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        app.searchScope = .all
+        app.searchQuery = "中村悠一"
+        await app.searchForCurrentScope(debounce: false)
+
+        // First attempt failed on /v0/search/persons while characters returned empty:
+        // must surface an error instead of silently claiming "not found".
+        #expect(app.displayedEntitySearchResults.isEmpty)
+        #expect(app.entitySearchError != nil)
+
+        // Immediate retry must NOT be blocked by a 30s failure backoff.
+        await app.searchForCurrentScope(debounce: false)
+        #expect(app.entitySearchError == nil)
+        #expect(app.displayedEntitySearchResults.contains { $0.bangumiID == 5119 })
+    }
+
+    @Test func simplifiedVoiceActorQueryFallsBackToJapaneseKanjiAndUnfilteredSearch() async throws {
+        let transport = MockEntitySearchTransport { request in
+            let url = request.url!
+            guard url.path.contains("/v0/search/persons"),
+                  let body = request.httpBody,
+                  let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let keyword = json["keyword"] as? String else {
+                return Self.jsonResponse(url: url, object: ["total": 0, "data": []])
+            }
+            let hasCareerFilter = (json["filter"] as? [String: Any])?["career"] != nil
+            // Only match when queried with Japanese kanji and without strict seiyu career filter.
+            if keyword == "早見沙織" && !hasCareerFilter {
+                return Self.jsonResponse(url: url, object: [
+                    "total": 1,
+                    "data": [
+                        [
+                            "id": 4895,
+                            "name": "早見沙織",
+                            "name_cn": "早见沙织",
+                            "type": 1,
+                            "career": ["artist"],
+                            "stat": ["collects": 4200, "comments": 80]
+                        ]
+                    ]
+                ])
+            }
+            return Self.jsonResponse(url: url, object: ["total": 0, "data": []])
+        }
+
+        let (suite, defaults, app) = makeApp(transport: transport)
+        defer {
+            app.catalogDB.clear()
+            app.contentStore.clear()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        app.searchScope = .voiceActors
+        app.searchQuery = "早见沙织"
+        await app.searchForCurrentScope(debounce: false)
+
+        #expect(app.displayedEntitySearchResults.contains { $0.bangumiID == 4895 })
+    }
+
+    @Test func featuredIdleEntitiesIncludeDynamicArbitraryStudiosAndResolveLogos() async throws {
+        let transport = MockEntitySearchTransport { request in
+            Self.jsonResponse(url: request.url!, object: ["total": 0, "data": []])
+        }
+        let (suite, defaults, app) = makeApp(transport: transport)
+        defer {
+            app.catalogDB.clear()
+            app.contentStore.clear()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let customStudioID = 35711
+        let sampleSubject = try #require(app.library.subjects.first)
+        app.catalogSubjects[sampleSubject.id] = sampleSubject
+        app.catalogPopular = [sampleSubject.id]
+        app.staffCredits[sampleSubject.id] = [
+            CatalogCredit(
+                id: customStudioID,
+                name: "Studio KAI",
+                type: 2,
+                relation: "动画制作",
+                images: .init(large: "https://lain.bgm.tv/pic/crt/l/kai.jpg")
+            )
+        ]
+        let tmdbLogo = URL(string: "https://image.tmdb.org/t/p/w780/studiokai.png")!
+        app.studioLogoOverrides[customStudioID] = tmdbLogo
+
+        let featured = app.featuredIdleSearchEntities(studioLimit: 6, creatorLimit: 6, rotationSeed: 0)
+        let kai = try #require(featured.first { $0.bangumiID == customStudioID })
+        #expect(kai.isStudio)
+        #expect(kai.imageURL == tmdbLogo)
+        #expect(app.studioLogoCandidateURLs(for: kai).first == tmdbLogo)
+
+        let shuffled = app.featuredIdleSearchEntities(studioLimit: 6, creatorLimit: 6, rotationSeed: 1)
+        #expect(featured.map(\.id) != shuffled.map(\.id))
+    }
+
+    @Test func aiSearchExpandsNicknameGroundsRealVoiceActorAndCachesResult() async throws {
+        let expandCalls = AttemptCounter()
+        let transport = MockEntitySearchTransport { request in
+            let url = request.url!
+            if url.path.contains("/v0/search/persons"),
+               let body = request.httpBody,
+               let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+               let keyword = json["keyword"] as? String,
+               keyword.contains("花澤香菜") || keyword.contains("花泽香菜") {
+                return Self.jsonResponse(url: url, object: [
+                    "total": 1,
+                    "data": [
+                        [
+                            "id": 4765,
+                            "name": "花澤香菜",
+                            "name_cn": "花泽香菜",
+                            "type": 1,
+                            "career": ["seiyu"],
+                            "stat": ["collects": 8800, "comments": 200]
+                        ]
+                    ]
+                ])
+            }
+            return Self.jsonResponse(url: url, object: ["total": 0, "data": []])
+        }
+
+        let (suite, defaults, app) = makeApp(transport: transport)
+        defer {
+            app.catalogDB.clear()
+            app.contentStore.clear()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        app.ai.searchExpanderOverride = { query, _ in
+            _ = expandCalls.next()
+            return AISearchExpansion(
+                summary: "「\(query)」→ 声优花泽香菜",
+                candidates: [
+                    AISearchCandidate(kind: .voiceActor, queries: ["花澤香菜", "花泽香菜"], reason: "知名昵称")
+                ]
+            )
+        }
+
+        // Disabled by default -> no-op.
+        app.searchScope = .all
+        app.searchQuery = "兵库北"
+        await app.searchWithAI(scope: .all, debounce: false)
+        #expect(app.displayedAISearchResults.isEmpty)
+        #expect(expandCalls.value == 0)
+
+        // Enable AI search -> expands nickname and grounds real Bangumi person #4765.
+        app.ai.aiSearchEnabled = true
+        await app.searchWithAI(scope: .all, debounce: false)
+        #expect(expandCalls.value == 1)
+        #expect(app.aiSearchSummary == "「兵库北」→ 声优花泽香菜")
+        #expect(app.displayedAISearchResults.count == 1)
+        #expect(app.displayedAISearchResults.first?.entity?.bangumiID == 4765)
+        #expect(app.displayedAISearchResults.first?.reason == "知名昵称")
+
+        // Second search for the same query hits 7-day cache (zero extra model calls).
+        app.completedAISearchKey = ""
+        await app.searchWithAI(scope: .all, debounce: false)
+        #expect(expandCalls.value == 1)
+        #expect(app.ai.aiSearchCacheCount == 1)
+    }
+
     private nonisolated static func jsonResponse(url: URL, object: Any) -> BangumiHTTPResult {
         let data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data("{}".utf8)
         return BangumiHTTPResult(
@@ -183,5 +380,23 @@ private struct MockEntitySearchTransport: BangumiTransport {
 
     func send(_ request: URLRequest) async throws -> BangumiHTTPResult {
         try handler(request)
+    }
+}
+
+private final class AttemptCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func next() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        count += 1
+        return count
+    }
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
     }
 }

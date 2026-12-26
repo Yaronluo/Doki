@@ -36,6 +36,9 @@ struct SharedAISettingsView: View {
             webSearchSection
             privacySection
             companionSection
+            #if os(iOS)
+            aiSearchSection
+            #endif
             translationSection
             advancedSection
             resetSection
@@ -445,6 +448,42 @@ struct SharedAISettingsView: View {
             Text("记忆仅保存在本机当前账号；陪看气泡按分集进度生成，不涉及弹幕。")
         }
     }
+
+    // MARK: - 5.5. iOS AI Search
+
+    #if os(iOS)
+    private var aiSearchSection: some View {
+        Section {
+            Toggle("启用 AI 搜索", isOn: Binding(
+                get: { ai.aiSearchEnabled },
+                set: { ai.aiSearchEnabled = $0 }
+            ))
+            .accessibilityIdentifier("ai-search-enabled-toggle")
+            .aiSettingsRowCard()
+
+            HStack {
+                Text("本地联想缓存")
+                Spacer()
+                Text(ai.aiSearchCacheCount == 0 ? "暂无" : "\(ai.aiSearchCacheCount) 条")
+                    .foregroundStyle(.secondary)
+                if ai.aiSearchCacheCount > 0 {
+                    Button("清空") {
+                        ai.clearAISearchCache()
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .accessibilityIdentifier("ai-search-clear-cache-button")
+                }
+            }
+            .aiSettingsRowCard()
+        } header: {
+            Text("智能搜索")
+        } footer: {
+            Text("开启后，搜索页结果最顶端会多出一行「AI 搜索结果」，可按声优中文名/称号、厂牌简称或番剧梗联想并核验真实站内条目。")
+        }
+    }
+    #endif
 
     // MARK: - 6. Metadata Japanese-to-Chinese Translation
 

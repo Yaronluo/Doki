@@ -66,7 +66,17 @@ public actor CatalogClient {
                     || path.hasSuffix("/relations")
             ))
     }
-    func request<T: Decodable & Sendable>(_ type: T.Type, direct: String, proxy: String, body: Data? = nil, origin: String = "https://api.bgm.tv", force: Bool = false, maxAge: TimeInterval? = nil) async throws -> T {
+    func request<T: Decodable & Sendable>(
+        _ type: T.Type,
+        direct: String,
+        proxy: String,
+        body: Data? = nil,
+        origin: String = "https://api.bgm.tv",
+        force: Bool = false,
+        maxAge: TimeInterval? = nil,
+        backoffOnError: Bool = true,
+        shouldCache: (@Sendable (Data) -> Bool)? = nil
+    ) async throws -> T {
         let path = hub == nil ? direct : proxy
         let ttl = maxAge ?? ContentResource.responseLifetime(path: path)
         let key = "catalog-v1|\(hub?.absoluteString ?? origin)|\(cacheIdentity)|\(path)|\(body?.base64EncodedString() ?? "")"
@@ -75,7 +85,12 @@ public actor CatalogClient {
         // background refresh runs; forced reads still bypass the soft path.
         let soft = !revalidate && Self.allowsStaleWhileRevalidate(path: path)
         let data = try await ResourceCache.catalog.value(
-            key: key, maxAge: ttl, force: revalidate, staleWhileRevalidate: soft
+            key: key,
+            maxAge: ttl,
+            force: revalidate,
+            staleWhileRevalidate: soft,
+            backoffOnError: backoffOnError,
+            shouldCache: shouldCache
         ) { [self] in
             let data = try await self.fetchData(direct: direct, proxy: proxy, body: body, origin: origin, force: revalidate)
             _ = try JSONDecoder().decode(type, from: data)
@@ -245,7 +260,18 @@ public actor CatalogClient {
             ? ["keyword": query, "sort": "match", "filter": ["type": [2], "nsfw": false]]
             : ["keyword": query, "offset": offset]
         let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
-        return try await request(CatalogPage.self, direct: "/v0/search/subjects?limit=24&offset=\(offset)", proxy: "v1/search", body: data, force: force)
+        return try await request(
+            CatalogPage.self,
+            direct: "/v0/search/subjects?limit=24&offset=\(offset)",
+            proxy: "v1/search",
+            body: data,
+            force: force,
+            backoffOnError: false,
+            shouldCache: { raw in
+                guard let decoded = try? JSONDecoder().decode(CatalogPage.self, from: raw) else { return false }
+                return !decoded.data.isEmpty
+            }
+        )
     }
     public func searchPersons(
         _ query: String,
@@ -265,7 +291,12 @@ public actor CatalogClient {
             direct: "/v0/search/persons?limit=\(boundedLimit)&offset=\(offset)",
             proxy: "v1/search/persons",
             body: data,
-            force: force
+            force: force,
+            backoffOnError: false,
+            shouldCache: { raw in
+                guard let decoded = try? JSONDecoder().decode(CatalogPersonSearchPage.self, from: raw) else { return false }
+                return !decoded.data.isEmpty
+            }
         )
     }
     public func searchCharacters(
@@ -282,7 +313,12 @@ public actor CatalogClient {
             direct: "/v0/search/characters?limit=\(boundedLimit)&offset=\(offset)",
             proxy: "v1/search/characters",
             body: data,
-            force: force
+            force: force,
+            backoffOnError: false,
+            shouldCache: { raw in
+                guard let decoded = try? JSONDecoder().decode(CatalogCharacterSearchPage.self, from: raw) else { return false }
+                return !decoded.data.isEmpty
+            }
         )
     }
     public func credits(_ id: Int, characters: Bool) async throws -> [CatalogCredit] {

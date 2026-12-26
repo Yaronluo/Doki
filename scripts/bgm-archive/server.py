@@ -52,6 +52,96 @@ _CHAR_SUB_RE = re.compile(r"^/v0/characters/(\d+)/(subjects|persons)/?$")
 _PRIVATE_RE = re.compile(r"^/(v0/me|v0/users/|login|oauth/|demo/|FollowTheRabbit|signup/)")
 
 
+# Common Simplified Chinese -> Japanese Kanji/Shinjitai mappings so searching
+# Simplified names (e.g. "高桥李依", "早见沙织", "丰崎爱生", "泽城美雪") matches
+# Bangumi archive records whose primary name uses Japanese Kanji ("高橋李依").
+_SIMP_TO_JP_KANJI = str.maketrans({
+    "桥": "橋", "泽": "沢", "丰": "豊", "爱": "愛", "见": "見", "织": "織",
+    "樱": "櫻", "东": "東", "种": "種", "黑": "黒", "濑": "瀬", "钉": "釘",
+    "宫": "宮", "冈": "岡", "祯": "禎", "岛": "島", "长": "長", "铃": "鈴",
+    "齐": "斉", "斋": "斎", "关": "関", "诹": "諏", "访": "訪", "润": "潤",
+    "绿": "緑", "鸟": "鳥", "细": "細", "户": "戸", "仓": "倉", "绫": "綾",
+    "丽": "麗", "头": "頭", "纱": "紗", "绪": "緒", "广": "広", "龙": "竜",
+    "华": "華", "亚": "亜", "圣": "聖", "阳": "陽", "实": "実", "绘": "絵",
+    "惠": "恵", "荣": "栄", "贵": "貴", "诚": "誠", "达": "達", "进": "進",
+    "辽": "遼", "优": "優", "贤": "賢", "聪": "聰", "兰": "蘭", "叶": "葉",
+    "梦": "夢", "蓝": "藍", "苏": "蘇", "莲": "蓮", "风": "風", "飞": "飛",
+    "马": "馬", "鹤": "鶴", "鸣": "鳴", "滨": "浜", "边": "辺", "泷": "滝",
+    "渊": "淵", "赖": "頼", "冢": "塚", "国": "國", "乐": "楽", "响": "響",
+    "辉": "輝", "艺": "芸", "园": "園", "圆": "円", "帅": "帥", "庆": "慶",
+    "应": "応", "怀": "懐", "宪": "憲", "戏": "戯", "战": "戦", "晓": "暁",
+    "机": "機", "树": "樹", "步": "歩", "气": "気", "满": "満", "灵": "霊",
+    "烧": "焼", "电": "電", "畅": "暢", "穗": "穂", "笃": "篤", "纯": "純",
+    "纪": "紀", "纸": "紙", "纹": "紋", "纳": "納", "纵": "縦", "统": "統",
+    "绚": "絢", "继": "継", "维": "維", "绮": "綺", "胜": "勝", "腾": "騰",
+    "兴": "興", "节": "節", "苍": "蒼", "范": "範", "药": "薬", "莹": "蛍",
+    "藏": "蔵", "补": "補", "观": "観", "觉": "覚", "览": "覧", "译": "訳",
+    "诗": "詩", "语": "語", "诸": "諸", "诺": "諾", "谋": "謀", "谢": "謝",
+    "谨": "謹", "谦": "謙", "谭": "譚", "贞": "貞", "贺": "賀", "资": "資",
+    "赛": "賽", "赞": "賛", "跃": "躍", "车": "車", "轩": "軒", "转": "転",
+    "轮": "輪", "轻": "軽", "辅": "輔", "辈": "輩", "远": "遠", "连": "連",
+    "迟": "遅", "邻": "隣", "郑": "鄭", "针": "針", "钟": "鐘", "钦": "欽",
+    "钧": "鈞", "银": "銀", "铸": "鋳", "铭": "銘", "锐": "鋭", "错": "錯",
+    "锦": "錦", "锡": "錫", "镇": "鎮", "镜": "鏡", "门": "門", "闪": "閃",
+    "问": "問", "闲": "閑", "间": "間", "闻": "聞", "阁": "閣", "阴": "陰",
+    "阵": "陣", "阶": "階", "陆": "陸", "陈": "陳", "隐": "隠", "难": "難",
+    "雏": "雛", "云": "雲", "雾": "霧", "霸": "覇", "页": "頁", "顺": "順",
+    "须": "須", "颂": "頌", "顽": "頑", "顿": "頓", "顾": "顧", "领": "領",
+    "颖": "穎", "颜": "顔", "飒": "颯", "飘": "飄", "驰": "馳", "驱": "駆",
+    "驻": "駐", "驹": "駒", "驾": "駕", "骏": "駿", "骑": "騎", "验": "験",
+    "鱼": "魚", "鲁": "魯", "鲜": "鮮", "鲤": "鯉", "鸭": "鴨", "鸿": "鴻",
+    "鹅": "鵝", "鹊": "鵲", "鹏": "鵬", "鹰": "鷹", "默": "黙", "龟": "亀",
+    "宽": "寛", "汤": "湯", "游": "遊", "张": "張", "强": "強", "弹": "弾",
+    "归": "帰", "录": "録", "彻": "徹", "后": "後", "德": "徳", "惊": "驚",
+    "护": "護", "报": "報", "择": "択", "无": "無", "时": "時", "曾": "曽",
+    "术": "術", "杨": "楊", "枪": "槍", "枫": "楓", "标": "標", "栋": "棟",
+    "样": "様", "洁": "潔", "涉": "渉", "涌": "湧", "涛": "濤", "溪": "渓",
+    "热": "熱", "焕": "煥", "猎": "猟", "玛": "瑪", "环": "環", "现": "現",
+    "稻": "稲", "筱": "篠", "简": "簡", "红": "紅", "约": "約", "级": "級",
+    "纷": "紛", "线": "線", "练": "練", "组": "組", "终": "終", "经": "経",
+    "结": "結", "续": "続", "绯": "緋", "绵": "綿", "缘": "縁", "编": "編",
+    "缓": "緩", "缅": "緬", "缚": "縛", "缨": "纓", "联": "聯", "萧": "蕭",
+    "萨": "薩", "规": "規", "视": "視", "计": "計", "订": "訂", "认": "認",
+    "讨": "討", "让": "譲", "训": "訓", "议": "議", "记": "記", "讲": "講",
+    "许": "許", "论": "論", "设": "設", "证": "証", "评": "評", "识": "識",
+    "词": "詞", "话": "話", "说": "説", "读": "読", "调": "調", "谈": "談",
+    "贝": "貝", "负": "負", "贡": "貢", "财": "財", "质": "質", "赵": "趙",
+    "迁": "遷", "迈": "邁", "释": "釈", "卫": "衛", "儿": "児", "单": "単",
+    "卖": "売", "历": "歴", "压": "圧", "发": "発", "变": "変", "听": "聴",
+    "严": "厳", "围": "囲", "图": "図", "坚": "堅", "增": "増", "处": "処",
+    "备": "備", "复": "復", "岁": "歳", "带": "帯", "开": "開", "异": "異",
+    "书": "書", "买": "買", "传": "伝", "创": "創", "刘": "劉", "剑": "剣",
+    "剧": "劇", "动": "動", "务": "務", "勋": "勲", "劳": "労", "势": "勢",
+    "劝": "勧", "协": "協", "孙": "孫", "宁": "寧", "导": "導", "师": "師",
+    "亲": "親", "伟": "偉", "伦": "倫", "侦": "偵", "习": "習", "乡": "郷",
+    "义": "義", "决": "決", "净": "浄", "凉": "涼", "减": "減", "凤": "鳳",
+    "凯": "凱", "刚": "剛", "劲": "勁", "厂": "廠", "厅": "庁", "叹": "嘆",
+    "启": "啓", "吴": "呉", "员": "員", "咏": "詠", "坛": "壇", "场": "場",
+    "块": "塊", "夸": "誇", "夺": "奪", "奋": "奮", "奖": "奨", "姬": "姫",
+    "娴": "嫻", "宠": "寵", "审": "審", "宾": "賓", "对": "対", "尔": "爾",
+    "尧": "尭", "层": "層", "岂": "豈", "岗": "崗", "岭": "嶺", "库": "庫",
+    "态": "態", "军": "軍", "农": "農", "冲": "沖", "养": "養", "兹": "茲",
+    "储": "儲", "则": "則", "卷": "巻", "双": "双",
+})
+_SIMP_TO_TRAD_ZAWA = str.maketrans({"泽": "澤"})
+
+
+def _keyword_cjk_variants(keyword: str) -> list[str]:
+    """Return original keyword plus Japanese-kanji variant(s) if different."""
+    variants = [keyword]
+    jp = keyword.translate(_SIMP_TO_JP_KANJI)
+    if jp != keyword and jp not in variants:
+        variants.append(jp)
+    if "泽" in keyword:
+        alt = keyword.translate(_SIMP_TO_TRAD_ZAWA).translate(_SIMP_TO_JP_KANJI)
+        # Keep 澤 variant in addition to 沢 (e.g. 花澤香菜 vs 沢城みゆき)
+        alt2 = jp.replace("沢", "澤")
+        for cand in (alt, alt2):
+            if cand != keyword and cand not in variants:
+                variants.append(cand)
+    return variants
+
+
 def _safe_int(val: Any, default: int, lo: int | None = None, hi: int | None = None) -> int:
     try:
         num = int(val)
@@ -708,24 +798,40 @@ class ArchiveEngine:
         order_params: list[Any] = []
 
         if keyword:
-            tokens = [tok for tok in re.split(r"\s+", keyword) if tok]
-            use_fts = all(len(tok) >= 3 for tok in tokens) and len(tokens) > 0
-            if use_fts:
-                fts_expr = " ".join('"' + tok.replace('"', '""') + '"' for tok in tokens)
-                where.append("p.id IN (SELECT rowid FROM persons_fts WHERE persons_fts MATCH ?)")
-                params.append(fts_expr)
-            else:
-                for tok in tokens:
-                    like = f"%{tok}%"
-                    where.append("(p.name LIKE ? OR p.name_cn LIKE ? OR p.aliases_text LIKE ?)")
-                    params.extend([like, like, like])
+            variants = _keyword_cjk_variants(keyword)
+            variant_clauses: list[str] = []
+            for variant in variants:
+                tokens = [tok for tok in re.split(r"\s+", variant) if tok]
+                use_fts = all(len(tok) >= 3 for tok in tokens) and len(tokens) > 0
+                if use_fts:
+                    fts_expr = " ".join('"' + tok.replace('"', '""') + '"' for tok in tokens)
+                    variant_clauses.append("p.id IN (SELECT rowid FROM persons_fts WHERE persons_fts MATCH ?)")
+                    params.append(fts_expr)
+                else:
+                    sub: list[str] = []
+                    for tok in tokens:
+                        like = f"%{tok}%"
+                        sub.append("(p.name LIKE ? OR p.name_cn LIKE ? OR p.aliases_text LIKE ?)")
+                        params.extend([like, like, like])
+                    if sub:
+                        variant_clauses.append("(" + " AND ".join(sub) + ")")
+            if variant_clauses:
+                where.append("(" + " OR ".join(variant_clauses) + ")")
+            exact_parts = []
+            prefix_parts = []
+            exact_vals: list[Any] = []
+            prefix_vals: list[Any] = []
+            for variant in variants:
+                exact_parts.append("lower(p.name) = lower(?) OR lower(p.name_cn) = lower(?)")
+                exact_vals.extend([variant, variant])
+                prefix_parts.append("lower(p.name) LIKE lower(?) OR lower(p.name_cn) LIKE lower(?)")
+                prefix_vals.extend([f"{variant}%", f"{variant}%"])
             order_prefix = (
-                "CASE "
-                "WHEN lower(p.name) = lower(?) OR lower(p.name_cn) = lower(?) THEN 0 "
-                "WHEN lower(p.name) LIKE lower(?) OR lower(p.name_cn) LIKE lower(?) THEN 1 "
+                f"CASE WHEN {' OR '.join(exact_parts)} THEN 0 "
+                f"WHEN {' OR '.join(prefix_parts)} THEN 1 "
                 "ELSE 2 END ASC, "
             )
-            order_params = [keyword, keyword, f"{keyword}%", f"{keyword}%"]
+            order_params = [*exact_vals, *prefix_vals]
 
         if isinstance(careers, list) and careers:
             clauses = []
@@ -795,28 +901,44 @@ class ArchiveEngine:
         order_params: list[Any] = []
 
         if keyword:
-            tokens = [tok for tok in re.split(r"\s+", keyword) if tok]
-            use_fts = has_fts and all(len(tok) >= 3 for tok in tokens) and len(tokens) > 0
-            if use_fts:
-                fts_expr = " ".join('"' + tok.replace('"', '""') + '"' for tok in tokens)
-                where.append("c.id IN (SELECT rowid FROM characters_fts WHERE characters_fts MATCH ?)")
-                params.append(fts_expr)
-            else:
-                for tok in tokens:
-                    like = f"%{tok}%"
-                    if has_aliases:
-                        where.append("(c.name LIKE ? OR c.name_cn LIKE ? OR c.aliases_text LIKE ?)")
-                        params.extend([like, like, like])
-                    else:
-                        where.append("(c.name LIKE ? OR c.name_cn LIKE ?)")
-                        params.extend([like, like])
+            variants = _keyword_cjk_variants(keyword)
+            variant_clauses = []
+            for variant in variants:
+                tokens = [tok for tok in re.split(r"\s+", variant) if tok]
+                use_fts = has_fts and all(len(tok) >= 3 for tok in tokens) and len(tokens) > 0
+                if use_fts:
+                    fts_expr = " ".join('"' + tok.replace('"', '""') + '"' for tok in tokens)
+                    variant_clauses.append("c.id IN (SELECT rowid FROM characters_fts WHERE characters_fts MATCH ?)")
+                    params.append(fts_expr)
+                else:
+                    sub = []
+                    for tok in tokens:
+                        like = f"%{tok}%"
+                        if has_aliases:
+                            sub.append("(c.name LIKE ? OR c.name_cn LIKE ? OR c.aliases_text LIKE ?)")
+                            params.extend([like, like, like])
+                        else:
+                            sub.append("(c.name LIKE ? OR c.name_cn LIKE ?)")
+                            params.extend([like, like])
+                    if sub:
+                        variant_clauses.append("(" + " AND ".join(sub) + ")")
+            if variant_clauses:
+                where.append("(" + " OR ".join(variant_clauses) + ")")
+            exact_parts = []
+            prefix_parts = []
+            exact_vals = []
+            prefix_vals = []
+            for variant in variants:
+                exact_parts.append("lower(c.name_cn) = lower(?) OR lower(c.name) = lower(?)")
+                exact_vals.extend([variant, variant])
+                prefix_parts.append("lower(c.name_cn) LIKE lower(?) OR lower(c.name) LIKE lower(?)")
+                prefix_vals.extend([f"{variant}%", f"{variant}%"])
             order_prefix = (
-                "CASE "
-                "WHEN lower(c.name_cn) = lower(?) OR lower(c.name) = lower(?) THEN 0 "
-                "WHEN lower(c.name_cn) LIKE lower(?) OR lower(c.name) LIKE lower(?) THEN 1 "
+                f"CASE WHEN {' OR '.join(exact_parts)} THEN 0 "
+                f"WHEN {' OR '.join(prefix_parts)} THEN 1 "
                 "ELSE 2 END ASC, "
             )
-            order_params = [keyword, keyword, f"{keyword}%", f"{keyword}%"]
+            order_params = [*exact_vals, *prefix_vals]
 
         where_sql = " AND ".join(where) if where else "1=1"
         total_row = conn.execute(f"SELECT COUNT(*) AS cnt FROM characters c WHERE {where_sql}", params).fetchone()

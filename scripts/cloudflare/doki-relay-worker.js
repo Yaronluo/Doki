@@ -789,9 +789,13 @@ async function handleBangumi(request, url, route, redirectMap, rootHost, ctx, en
             const rawCT = upstream.headers.get("content-type") || "application/json; charset=utf-8";
             if (!rawCT.toLowerCase().includes("json")) return;
             const text = await upstream.text();
+            let parsedRefresh;
             try {
-              JSON.parse(text);
+              parsedRefresh = JSON.parse(text);
             } catch {
+              return;
+            }
+            if (isCacheableSearchPost && parsedRefresh && Array.isArray(parsedRefresh.data) && parsedRefresh.data.length === 0) {
               return;
             }
             const partialImages = upstream.headers.get("x-doki-partial-images") === "1";
@@ -888,16 +892,28 @@ async function handleBangumi(request, url, route, redirectMap, rootHost, ctx, en
     const rawCT = upstream.headers.get("content-type") || "";
     const ct = rawCT.toLowerCase();
     let validText = null;
+    let isEmptySearchPayload = false;
     if (upstream.status === 200 && ct.includes("json")) {
       const text = await upstream.clone().text();
       try {
-        JSON.parse(text);
+        const parsed = JSON.parse(text);
         validText = text;
+        if (isCacheableSearchPost && parsed && Array.isArray(parsed.data) && parsed.data.length === 0) {
+          isEmptySearchPayload = true;
+        }
       } catch {
         validText = null;
       }
     }
     if (validText !== null) {
+      if (isEmptySearchPayload) {
+        return buildResponse(upstream, {
+          cacheControl: "no-store",
+          cacheStatus: "BYPASS-EMPTY",
+          rewriteBangumiMap: redirectMap,
+          upstreamOrigin: route.upstream,
+        });
+      }
       const partialImages = upstream.headers.get("x-doki-partial-images") === "1";
       const savedAt = Math.floor(Date.now() / 1000);
       const effectiveCT = rawCT || "application/json; charset=utf-8";

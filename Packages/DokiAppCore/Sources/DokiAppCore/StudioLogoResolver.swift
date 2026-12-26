@@ -207,7 +207,9 @@ public extension AppModel {
         }
         add(name)
         add(english)
-        add(DiscoveryCuration.studio(personID: personID)?.englishName)
+        if let studio = DiscoveryCuration.studio(personID: personID) {
+            add(studio.tmdbQueryName)
+        }
         guard !queries.isEmpty else { return }
 
         studioLogoRequested.insert(personID)

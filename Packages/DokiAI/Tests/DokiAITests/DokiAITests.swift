@@ -1884,4 +1884,30 @@ struct DokiAITests {
         #expect(prompt.contains("分类小标题 + 简洁项目列表"))
         #expect(prompt.contains("尽量避免使用多列宽文本 Markdown 表格"))
     }
+
+    @Test("AISearchExpanderService parses fenced JSON, normalizes kinds, and caps candidates")
+    func aiSearchExpanderParsing() throws {
+        let fenced = """
+        ```json
+        {
+          "summary": "「兵库北」→ 声优花泽香菜",
+          "candidates": [
+            { "kind": "seiyu", "queries": ["花澤香菜", "花泽香菜", "花澤香菜"], "reason": "知名昵称" },
+            { "kind": "company", "queries": ["ufotable", "飞碟社"], "reason": "厂牌外号" },
+            { "kind": "anime", "queries": ["葬送的芙莉莲"], "reason": "剧情描述" },
+            { "kind": "char", "queries": ["御坂美琴"], "reason": "炮姐" },
+            { "kind": "subject", "queries": ["多余候选"], "reason": "超上限" }
+          ]
+        }
+        ```
+        """
+        let parsed = try AISearchExpanderService.parseExpansion(from: fenced)
+        #expect(parsed.summary == "「兵库北」→ 声优花泽香菜")
+        #expect(parsed.candidates.count == AISearchExpanderService.maxCandidates)
+        #expect(parsed.candidates[0].kind == .voiceActor)
+        #expect(parsed.candidates[0].queries == ["花澤香菜", "花泽香菜"])
+        #expect(parsed.candidates[1].kind == .studio)
+        #expect(parsed.candidates[2].kind == .subject)
+        #expect(parsed.candidates[3].kind == .character)
+    }
 }

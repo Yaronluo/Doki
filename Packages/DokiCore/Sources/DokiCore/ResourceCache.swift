@@ -53,6 +53,7 @@ public actor ResourceCache {
     public func value(key: String, maxAge: TimeInterval, force: Bool = false,
                       staleWhileRevalidate: Bool = false,
                       backoffOnError: Bool = true,
+                      shouldCache: (@Sendable (Data) -> Bool)? = nil,
                       load: @escaping @Sendable () async throws -> Data) async throws -> Data {
         try Task.checkCancellation()
         let url = file(key)
@@ -63,7 +64,11 @@ public actor ResourceCache {
         try Task.checkCancellation()
         let now = Date()
         let effectiveOld = (readEpoch == generation) ? old : nil
-        let usable = effectiveOld.flatMap { now.timeIntervalSince($0.saved) < 30 * 86400 ? $0 : nil }
+        let usable = effectiveOld.flatMap { entry -> (saved: Date, data: Data)? in
+            guard now.timeIntervalSince(entry.saved) < 30 * 86400 else { return nil }
+            if let shouldCache, !shouldCache(entry.data) { return nil }
+            return entry
+        }
         let fileName = url.lastPathComponent
         if !force, !staleKeys.contains(key), let usable, now.timeIntervalSince(usable.saved) < maxAge {
             recordAccess(fileName: fileName, url: url, now: now)
@@ -76,13 +81,13 @@ public actor ResourceCache {
             recordAccess(fileName: fileName, url: url, now: now)
             let backingOff = failures[key].map { $0 > now } ?? false
             if pending[key] == nil, !backingOff {
-                beginRefresh(key: key, epoch: generation, backoffOnError: backoffOnError, load: load)
+                beginRefresh(key: key, epoch: generation, backoffOnError: backoffOnError, shouldCache: shouldCache, load: load)
             }
             staleKeys.insert(key)
             return usable.data
         }
         if let active = pending[key] { return try await readShared(key: key, token: active.0, task: active.1) }
-        if !force, let until = failures[key], until > Date() {
+        if !force, backoffOnError, let until = failures[key], until > Date() {
             if let usable { staleKeys.insert(key); return usable.data }
             throw URLError(.resourceUnavailable)
         }
@@ -92,7 +97,9 @@ public actor ResourceCache {
                 let data = try await load()
                 try Task.checkCancellation()
                 guard data.count <= 12 * 1024 * 1024 else { throw URLError(.dataLengthExceedsMaximum) }
-                await self.save(data, key: key, epoch: epoch)
+                if shouldCache?(data) ?? true {
+                    await self.save(data, key: key, epoch: epoch)
+                }
                 return data
             } catch {
                 if !(error is CancellationError), self.generation == epoch {
@@ -141,14 +148,16 @@ public actor ResourceCache {
         try Task.checkCancellation()
         return data
     }
-    private func beginRefresh(key: String, epoch: UUID, backoffOnError: Bool = true, load: @escaping @Sendable () async throws -> Data) {
+    private func beginRefresh(key: String, epoch: UUID, backoffOnError: Bool = true, shouldCache: (@Sendable (Data) -> Bool)? = nil, load: @escaping @Sendable () async throws -> Data) {
         let token = UUID()
         let task = Task<Data, any Error> {
             do {
                 let data = try await load()
                 try Task.checkCancellation()
                 guard data.count <= 12 * 1024 * 1024 else { throw URLError(.dataLengthExceedsMaximum) }
-                await self.save(data, key: key, epoch: epoch)
+                if shouldCache?(data) ?? true {
+                    await self.save(data, key: key, epoch: epoch)
+                }
                 return data
             } catch {
                 if backoffOnError, !(error is CancellationError), self.generation == epoch {

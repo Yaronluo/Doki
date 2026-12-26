@@ -486,7 +486,7 @@ public enum EntitySearchMatcher {
 
         if scope == .all || scope == .voiceActors || scope == .staff {
             let needle = folded(trimmed)
-            for creator in DiscoveryCuration.creators {
+            for creator in DiscoveryCuration.searchSpotlightCreators {
                 let nameFolded = folded(creator.name)
                 let strength: Int
                 if nameFolded == needle {
@@ -534,7 +534,7 @@ public enum EntitySearchMatcher {
         let curatedStudio = DiscoveryCuration.studio(personID: item.id)
             ?? DiscoveryCuration.studio(matchingName: item.name)
             ?? item.resolvedChineseName.flatMap { DiscoveryCuration.studio(matchingName: $0) }
-        let curatedCreator = DiscoveryCuration.creators.first { $0.personID == item.id }
+        let curatedCreator = DiscoveryCuration.searchSpotlightCreators.first { $0.personID == item.id }
 
         let rawCareers = (item.career ?? [])
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
@@ -737,10 +737,48 @@ public enum EntitySearchMatcher {
     }
 
     /// Featured idle quick-jump entities (curated studios + top creators) with zero network calls,
-    /// interleaved so both studios and voice actors / directors appear in the initial viewport.
-    public static func featuredIdleEntities(studioLimit: Int = 6, creatorLimit: Int = 6) -> [SearchEntityResult] {
-        let studios = DiscoveryCuration.studios.prefix(studioLimit).map { studio in
-            SearchEntityResult(
+    /// combining live seasonal/followed signals with daily strided rotation across the full curated
+    /// pools (and optional manual `rotationSeed` for "换一批"), interleaved so both studios and
+    /// voice actors / directors appear in the initial viewport.
+    public static func featuredIdleEntities(
+        studioLimit: Int = 6,
+        creatorLimit: Int = 6,
+        at date: Date = .now,
+        rotationSeed: Int = 0,
+        activeStudios: [SearchEntityResult] = [],
+        activeCreators: [SearchEntityResult] = []
+    ) -> [SearchEntityResult] {
+        let dayIndex = DiscoveryPolicy.calendar.ordinality(of: .day, in: .era, for: date) ?? 0
+        let studioOffset = positiveModulo(dayIndex * 3 + rotationSeed * max(1, studioLimit), max(1, DiscoveryCuration.studios.count))
+        let creatorOffset = positiveModulo(dayIndex * 5 + rotationSeed * max(1, creatorLimit), max(1, DiscoveryCuration.searchSpotlightCreators.count))
+
+        var studios: [SearchEntityResult] = []
+        var seenStudioIDs = Set<String>()
+        var seenStudioNames = Set<String>()
+
+        func appendStudio(_ entity: SearchEntityResult) {
+            guard studios.count < studioLimit else { return }
+            let nameKey = folded(entity.displayName)
+            guard seenStudioIDs.insert(entity.id).inserted,
+                  seenStudioNames.insert(nameKey).inserted else { return }
+            studios.append(entity)
+        }
+
+        // Prioritize up to 2–3 dynamic studios from current season / popular / followed anime
+        // (shifted by rotationSeed so "换一批" also rotates through seasonal studios).
+        if !activeStudios.isEmpty {
+            let activeQuota = min(max(1, studioLimit / 2), activeStudios.count)
+            let start = positiveModulo(dayIndex + rotationSeed * activeQuota, activeStudios.count)
+            for step in 0..<activeStudios.count where studios.count < activeQuota {
+                appendStudio(activeStudios[(start + step) % activeStudios.count])
+            }
+        }
+
+        let curatedStudios = DiscoveryCuration.studios
+        let studioStride = 3
+        for step in 0..<curatedStudios.count where studios.count < studioLimit {
+            let studio = curatedStudios[(studioOffset + step * studioStride) % curatedStudios.count]
+            appendStudio(SearchEntityResult(
                 id: "person-\(studio.bangumiPersonID)",
                 kind: .studio,
                 bangumiID: studio.bangumiPersonID,
@@ -755,18 +793,59 @@ public enum EntitySearchMatcher {
                 collects: 0,
                 matchStrength: 0,
                 isCurated: true
-            )
+            ))
         }
-        // Pick a balanced mix of directors, composers, and voice actors from the curated roster.
-        let orderedCreators = DiscoveryCuration.creators.sorted { lhs, rhs in
-            let score: (DiscoveryCreator) -> Int = { c in
-                if c.role.contains("声优") { return 0 }
-                if c.role.contains("监督") { return 1 }
-                return 2
+        // Fallback pass in case stride skipped items when pool size shares a factor with stride.
+        for studio in curatedStudios where studios.count < studioLimit {
+            appendStudio(SearchEntityResult(
+                id: "person-\(studio.bangumiPersonID)",
+                kind: .studio,
+                bangumiID: studio.bangumiPersonID,
+                curatedStudioID: studio.id,
+                displayName: studio.name,
+                originalName: studio.englishName.caseInsensitiveCompare(studio.name) == .orderedSame ? nil : studio.englishName,
+                subtitle: "动画厂牌",
+                careers: ["producer"],
+                summary: studio.tagline,
+                imageURL: CuratedStudioLogo.url(for: studio.id),
+                accentHex: studio.accentHex,
+                collects: 0,
+                matchStrength: 0,
+                isCurated: true
+            ))
+        }
+
+        var creators: [SearchEntityResult] = []
+        var seenCreatorIDs = Set<String>()
+
+        func appendCreator(_ entity: SearchEntityResult) {
+            guard creators.count < creatorLimit else { return }
+            guard seenCreatorIDs.insert(entity.id).inserted else { return }
+            creators.append(entity)
+        }
+
+        if !activeCreators.isEmpty {
+            let activeQuota = min(max(1, creatorLimit / 2), activeCreators.count)
+            let start = positiveModulo(dayIndex + rotationSeed * activeQuota, activeCreators.count)
+            for step in 0..<activeCreators.count where creators.count < activeQuota {
+                appendCreator(activeCreators[(start + step) % activeCreators.count])
             }
-            return score(lhs) < score(rhs)
         }
-        let creators = orderedCreators.prefix(creatorLimit).map { creator in
+
+        // Balance voice actors and directors/composers while rotating daily & per-shuffle.
+        let seiyuuPool = DiscoveryCuration.searchSpotlightCreators.filter { $0.role.contains("声优") }
+        let staffPool = DiscoveryCuration.searchSpotlightCreators.filter { !$0.role.contains("声优") }
+        var balancedPool: [DiscoveryCreator] = []
+        let maxPair = max(seiyuuPool.count, staffPool.count)
+        for i in 0..<maxPair {
+            if i < seiyuuPool.count { balancedPool.append(seiyuuPool[i]) }
+            if i < staffPool.count { balancedPool.append(staffPool[i]) }
+        }
+
+        let creatorStride = 5
+        let poolCount = max(1, balancedPool.count)
+        let effectiveCreatorOffset = positiveModulo(creatorOffset, poolCount)
+        func creatorEntity(_ creator: DiscoveryCreator) -> SearchEntityResult {
             let isSeiyu = creator.role.contains("声优")
             let kind: SearchEntityResult.Kind = isSeiyu ? .voiceActor : .staff
             return SearchEntityResult(
@@ -786,6 +865,14 @@ public enum EntitySearchMatcher {
                 isCurated: true
             )
         }
+        for step in 0..<balancedPool.count where creators.count < creatorLimit {
+            let creator = balancedPool[(effectiveCreatorOffset + step * creatorStride) % poolCount]
+            appendCreator(creatorEntity(creator))
+        }
+        for creator in balancedPool where creators.count < creatorLimit {
+            appendCreator(creatorEntity(creator))
+        }
+
         var interleaved: [SearchEntityResult] = []
         let count = max(studios.count, creators.count)
         for idx in 0..<count {
@@ -793,6 +880,12 @@ public enum EntitySearchMatcher {
             if idx < creators.count { interleaved.append(creators[idx]) }
         }
         return interleaved
+    }
+
+    private static func positiveModulo(_ value: Int, _ modulus: Int) -> Int {
+        guard modulus > 0 else { return 0 }
+        let rem = value % modulus
+        return rem >= 0 ? rem : rem + modulus
     }
 
     public static func computeMatchStrength(query: String, candidates: [String]) -> Int {
@@ -814,11 +907,7 @@ public enum EntitySearchMatcher {
     }
 
     private static func folded(_ value: String) -> String {
-        let half = value.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? value
-        return half
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-            .replacingOccurrences(of: " ", with: "")
+        SubjectSearch.key(value)
     }
 
     private static func inferredCareerKey(forRole role: String) -> String {

@@ -157,4 +157,32 @@ struct EntitySearchTests {
         #expect(page.data[0].resolvedChineseName == "芙莉莲")
         #expect(page.data[0].images == nil)
     }
+
+    @Test func allCuratedStudiosProvideVerifiedLogosAndFeaturedEntitiesRotate() {
+        for studio in DiscoveryCuration.studios {
+            let url = CuratedStudioLogo.url(for: studio.id)
+            #expect(url != nil, "Missing curated logo for \(studio.id)")
+            #expect(url?.host == "image.tmdb.org")
+        }
+
+        let day1 = Date(timeIntervalSince1970: 1_760_000_000)
+        let day2 = day1.addingTimeInterval(86_400)
+        let batchA = EntitySearchMatcher.featuredIdleEntities(studioLimit: 6, creatorLimit: 6, at: day1, rotationSeed: 0)
+        let batchB = EntitySearchMatcher.featuredIdleEntities(studioLimit: 6, creatorLimit: 6, at: day2, rotationSeed: 0)
+        let batchShuffled = EntitySearchMatcher.featuredIdleEntities(studioLimit: 6, creatorLimit: 6, at: day1, rotationSeed: 1)
+
+        #expect(batchA.count == 12)
+        #expect(batchA.map(\.id) != batchB.map(\.id))
+        #expect(batchA.map(\.id) != batchShuffled.map(\.id))
+        #expect(batchA.filter(\.isStudio).allSatisfy { $0.imageURL != nil })
+    }
+
+    @Test func japaneseKanjiQueryVariantCoversCommonVoiceActors() {
+        #expect(SubjectSearch.japaneseKanjiQueryVariant(for: "高桥李依") == "高橋李依")
+        #expect(SubjectSearch.japaneseKanjiQueryVariant(for: "早见沙织") == "早見沙織")
+        #expect(SubjectSearch.japaneseKanjiQueryVariant(for: "丰崎爱生") == "豊崎愛生")
+        #expect(SubjectSearch.japaneseKanjiQueryVariant(for: "松冈祯丞") == "松岡禎丞")
+        #expect(SubjectSearch.japaneseKanjiQueryVariant(for: "花泽香菜") == "花澤香菜")
+        #expect(SubjectSearch.japaneseKanjiQueryVariant(for: "MAPPA") == nil)
+    }
 }

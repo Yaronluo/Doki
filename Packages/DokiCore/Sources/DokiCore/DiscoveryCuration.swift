@@ -195,6 +195,32 @@ public struct DiscoveryStudio: Identifiable, Codable, Hashable, Sendable {
         self.bangumiPersonID = bangumiPersonID
     }
 
+    public var tmdbQueryName: String {
+        switch id {
+        case "kyoani": "Kyoto Animation"
+        case "ufotable": "ufotable"
+        case "mappa": "MAPPA"
+        case "wit": "WIT STUDIO"
+        case "cloverworks": "CloverWorks"
+        case "bones": "BONES"
+        case "shaft": "SHAFT"
+        case "sciencesaru": "Science SARU"
+        case "madhouse": "Madhouse"
+        case "a1": "A-1 Pictures"
+        case "paworks": "P.A.WORKS"
+        case "trigger": "TRIGGER"
+        case "ghibli": "Studio Ghibli"
+        case "production-ig": "Production I.G"
+        case "sunrise": "SUNRISE"
+        case "gainax": "GAINAX"
+        case "jcstaff": "J.C.STAFF"
+        case "comixwave": "CoMix Wave Films"
+        case "whitefox": "White Fox"
+        case "davidproduction": "David Production"
+        default: englishName
+        }
+    }
+
     public func query(sort: DiscoveryStudioSort = .score, at date: Date = .now) -> DiscoveryQuery {
         var filter = DiscoveryQuery.Filter(
             type: [2],
@@ -1204,6 +1230,21 @@ public enum DiscoveryCuration {
         DiscoveryCreator(personID: 4765, name: "花泽香菜", role: "声优", signature: "经典清亮声线", defaultAvatarURL: "https://lain.bgm.tv/r/400/pic/crt/l/ae/ff/4765_prsn_04olO.jpg"),
         DiscoveryCreator(personID: 3977, name: "津田健次郎", role: "声优", signature: "低沉质感声线", defaultAvatarURL: "https://lain.bgm.tv/r/400/pic/crt/l/29/aa/3977_prsn_j4CoM.jpg"),
         DiscoveryCreator(personID: 4232, name: "神谷浩史", role: "声优", signature: "高辨识度名役", defaultAvatarURL: "https://lain.bgm.tv/r/400/pic/crt/l/96/fa/4232_prsn_bBAP2.jpg")
+    ]
+
+    /// Extended verified creator roster for Search idle rotation & 0ms local lookup,
+    /// keeping `creators` at 12 for Discover's lightweight curation pass.
+    public static let searchSpotlightCreators: [DiscoveryCreator] = creators + [
+        DiscoveryCreator(personID: 17491, name: "高桥李依", role: "声优", signature: "灵动百变主役", defaultAvatarURL: "https://lain.bgm.tv/r/400/pic/crt/l/bd/56/17491_prsn_1PkIP.jpg"),
+        DiscoveryCreator(personID: 4895, name: "早见沙织", role: "声优", signature: "清澈治愈名演", defaultAvatarURL: "https://lain.bgm.tv/r/400/pic/crt/l/a6/95/4895_prsn_M2Nm0.jpg"),
+        DiscoveryCreator(personID: 5764, name: "松冈祯丞", role: "声优", signature: "热血爆发声线", defaultAvatarURL: "https://lain.bgm.tv/r/400/pic/crt/l/91/77/5764_prsn_njsm3.jpg"),
+        DiscoveryCreator(personID: 5076, name: "悠木碧", role: "声优", signature: "张力拉满演技派", defaultAvatarURL: "https://lain.bgm.tv/r/400/pic/crt/l/b9/be/5076_prsn_l44k5.jpg"),
+        DiscoveryCreator(personID: 4513, name: "杉田智和", role: "声优", signature: "吐槽之魂名台词", defaultAvatarURL: "https://lain.bgm.tv/r/400/pic/crt/l/72/98/4513_prsn_o6DbE.jpg"),
+        DiscoveryCreator(personID: 4697, name: "宫野真守", role: "声优", signature: "舞台感染力声线", defaultAvatarURL: "https://lain.bgm.tv/r/400/pic/crt/l/fa/cc/4697_prsn_1t8UM.jpg"),
+        DiscoveryCreator(personID: 4244, name: "泽城美雪", role: "声优", signature: "御姐少年全能声线", defaultAvatarURL: "https://lain.bgm.tv/r/400/pic/crt/l/96/b0/4244_prsn_Igahi.jpg"),
+        DiscoveryCreator(personID: 7575, name: "种崎敦美", role: "声优", signature: "芙莉莲与阿尼亚", defaultAvatarURL: "https://lain.bgm.tv/r/400/pic/crt/l/7a/a7/7575_prsn_8TJlL.jpg"),
+        DiscoveryCreator(personID: 6724, name: "内田真礼", role: "声优", signature: "元气少女代表声线", defaultAvatarURL: "https://lain.bgm.tv/r/400/pic/crt/l/4c/23/6724_prsn_DIyje.jpg"),
+        DiscoveryCreator(personID: 692, name: "新房昭之", role: "监督", signature: "先锋演出与45度角", defaultAvatarURL: "https://lain.bgm.tv/r/400/pic/crt/l/b6/64/692_prsn_l90y8.jpg")
     ]
 
     /// Big editorial covers. The first shelf keeps its top title. Each later

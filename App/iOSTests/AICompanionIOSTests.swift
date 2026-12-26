@@ -2245,6 +2245,103 @@ final class AICompanionIOSTests: XCTestCase {
         attachment.lifetime = .keepAlways
         add(attachment)
     }
+
+    @MainActor
+    func testIOSSearchAISectionAndDynamicStudiosSnapshots() async throws {
+        let suiteName = "com.doki.ios.ai-search-snapshots.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let model = AppModel(
+            defaults: defaults,
+            environment: .testing(credentials: InMemoryCredentialStore())
+        )
+        model.usesFixtures = true
+
+        struct SearchSnapshotHarness: View {
+            @Bindable var model: AppModel
+            @Namespace private var zoomNS
+            @State private var coordinator = IOSZoomCoordinator()
+            var body: some View {
+                NavigationStack {
+                    IOSSearchView(model: model, zoomNamespace: zoomNS, zoomCoordinator: coordinator)
+                }
+            }
+        }
+
+        // 1. Idle search stage with active persona avatar: AI toggle OFF vs ON
+        let avatarPersona = AIPersona(
+            id: "persona-search-yui",
+            name: "平沢唯",
+            sourceCharacterID: 88889,
+            customAvatarData: Self.makeSnapshotAvatarData(),
+            workTitle: "轻音少女"
+        )
+        model.ai.upsertPersona(avatarPersona, activate: true)
+        model.ai.aiSearchEnabled = false
+        model.searchQuery = ""
+        try await attachSnapshot(
+            of: SearchSnapshotHarness(model: model),
+            name: "ios-search-idle-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: SearchSnapshotHarness(model: model),
+            name: "ios-search-idle-dark",
+            scheme: .dark
+        )
+
+        model.ai.aiSearchEnabled = true
+        try await attachSnapshot(
+            of: SearchSnapshotHarness(model: model),
+            name: "ios-search-idle-avatar-on-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: SearchSnapshotHarness(model: model),
+            name: "ios-search-idle-avatar-on-dark",
+            scheme: .dark
+        )
+
+        // 2. Results stage with AI Search ON: dedicated top "AI 搜索结果" row above normal results
+        model.ai.aiSearchEnabled = true
+        model.searchScope = .all
+        model.searchQuery = "兵库北"
+        let hanazawa = try XCTUnwrap(
+            EntitySearchMatcher.localCuratedMatches(for: "花泽香菜", scope: .voiceActors, limit: 1).first
+        )
+        let ufotable = try XCTUnwrap(
+            EntitySearchMatcher.localCuratedMatches(for: "ufotable", scope: .studios, limit: 1).first
+        )
+        let sampleSubject = try XCTUnwrap(model.library.subjects.first)
+        model.aiSearchSummary = "「兵库北」→ 声优花泽香菜（花澤香菜）及相关代表作"
+        model.aiSearchResults = [
+            AISearchResultItem(entity: hanazawa, reason: "知名昵称"),
+            AISearchResultItem(subject: sampleSubject, reason: "代表主役"),
+            AISearchResultItem(entity: ufotable, reason: "合作厂牌")
+        ]
+        model.completedAISearchKey = AppModel.aiSearchKey(scope: .all, query: "兵库北")
+        model.completedSearchQuery = "兵库北"
+        model.completedEntitySearchKey = AppModel.entitySearchKey(scope: .all, query: "兵库北")
+
+        try await attachSnapshot(
+            of: SearchSnapshotHarness(model: model),
+            name: "ios-search-ai-top-row-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: SearchSnapshotHarness(model: model),
+            name: "ios-search-ai-top-row-dark",
+            scheme: .dark
+        )
+
+        // 3. Settings page includes iOS "智能搜索" section
+        try await attachSnapshot(
+            of: NavigationStack { SharedAISettingsView(model: model) },
+            name: "ios-ai-settings-search-light",
+            scheme: .light
+        )
+    }
 }
 
 
