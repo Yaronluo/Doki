@@ -237,20 +237,17 @@ final class AICompanionWalkthroughUITests: XCTestCase {
             }
         }
 
-        // 14. Open Conversations Sheet
-        let convBtn = app.buttons["ios-ai-conversations-button"].firstMatch
-        if convBtn.waitForExistence(timeout: 4) {
-            convBtn.tap()
-            RunLoop.current.run(until: Date().addingTimeInterval(0.6))
-            snap("20-conversations-sheet")
-            // Dismiss sheet
-            let closeConv = app.buttons["关闭"].firstMatch
-            if closeConv.waitForExistence(timeout: 3) {
-                closeConv.tap()
-            } else {
-                app.swipeDown()
-            }
+        // 14. Open Inline Timeline Search
+        let searchBtn = app.buttons["ios-ai-search-button"].firstMatch
+        if searchBtn.waitForExistence(timeout: 4) && searchBtn.isEnabled {
+            searchBtn.tap()
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            snap("20-timeline-search")
+            let cancelBtn = app.buttons["ios-ai-search-cancel-button"].firstMatch
+            if cancelBtn.waitForExistence(timeout: 3) {
+                cancelBtn.tap()
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
         }
 
         // 15. Type in composer with keyboard up!
@@ -424,11 +421,11 @@ final class AICompanionWalkthroughUITests: XCTestCase {
             }
         }
 
-        let convBtn = app.buttons["ios-ai-conversations-button"].firstMatch
-        if convBtn.waitForExistence(timeout: 3) {
-            convBtn.tap()
+        let searchBtn = app.buttons["ios-ai-search-button"].firstMatch
+        if searchBtn.waitForExistence(timeout: 3) && searchBtn.isEnabled {
+            searchBtn.tap()
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
-            snap("40-dark-conversations-sheet")
+            snap("40-dark-timeline-search")
         }
     }
 
@@ -493,20 +490,20 @@ final class AICompanionWalkthroughUITests: XCTestCase {
         XCTAssertFalse(banner.exists, "Cleared context banner must disappear")
         snap("53-ai-context-cleared")
 
-        // New chat also starts unbound.
-        app.buttons["ios-ai-new-chat-button"].firstMatch.tap()
+        // Starting a new topic also clears any page context association without wiping the timeline.
+        app.buttons["ios-ai-new-topic-button"].firstMatch.tap()
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
-        XCTAssertFalse(banner.exists, "New chat must not inherit the old work context")
+        XCTAssertFalse(banner.exists, "New topic must not inherit the old work context")
     }
 
     @MainActor
-    func testAISwipeDeleteRevealsRedDestructiveActionWithoutOuterBox() throws {
+    func testAIUnifiedTimelineSearchAndNewTopic() throws {
         XCUIDevice.shared.orientation = .portrait
 
         for (modeArg, prefix) in [("--demo-dark", "60-dark"), ("--demo-light", "61-light")] {
             let app = XCUIApplication()
             app.launchEnvironment["DOKI_UI_TESTING"] = "1"
-            app.launchEnvironment["DOKI_TEST_CREDENTIAL_NAMESPACE"] = "ai-swipe-check-\(prefix)"
+            app.launchEnvironment["DOKI_TEST_CREDENTIAL_NAMESPACE"] = "ai-unified-check-\(prefix)"
             app.launchArguments = [
                 "--demo-fixtures", "--demo-skip-auth", modeArg,
                 "--demo-open-ai-chat", "--demo-ai-sample-messages"
@@ -518,24 +515,46 @@ final class AICompanionWalkthroughUITests: XCTestCase {
                 app.descendants(matching: .any)["ios-ai-chat-root"].waitForExistence(timeout: 15),
                 "AI chat root should appear"
             )
-            let convBtn = app.buttons["ios-ai-conversations-button"].firstMatch
-            XCTAssertTrue(convBtn.waitForExistence(timeout: 6), "History button should exist")
-            convBtn.tap()
-            RunLoop.current.run(until: Date().addingTimeInterval(0.6))
 
-            let firstCell = app.cells.firstMatch
-            XCTAssertTrue(firstCell.waitForExistence(timeout: 6), "Conversation cell should exist")
-            snap("\(prefix)-history-rest")
+            // 1. Tap top-right "开启新话题" to insert an inline soft divider without wiping history.
+            let newTopicBtn = app.buttons["ios-ai-new-topic-button"].firstMatch
+            XCTAssertTrue(newTopicBtn.waitForExistence(timeout: 6), "New topic button should exist")
+            newTopicBtn.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
 
-            // Controlled partial left swipe so the trailing destructive action stays open.
-            let start = firstCell.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
-            let end = firstCell.coordinate(withNormalizedOffset: CGVector(dx: 0.38, dy: 0.5))
-            start.press(forDuration: 0.05, thenDragTo: end)
-            RunLoop.current.run(until: Date().addingTimeInterval(0.6))
-            snap("\(prefix)-history-swiped")
+            let undoBtn = app.buttons["ios-ai-undo-new-topic-button"].firstMatch
+            XCTAssertTrue(undoBtn.waitForExistence(timeout: 5), "Trailing new topic divider should offer undo")
+            snap("\(prefix)-unified-new-topic")
 
-            let deleteBtn = app.buttons["删除"].firstMatch
-            XCTAssertTrue(deleteBtn.waitForExistence(timeout: 3), "Destructive swipe delete button should be visible")
+            // Undo removes the unused trailing divider seamlessly.
+            undoBtn.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+            XCTAssertFalse(undoBtn.exists, "Undo should dismiss trailing topic divider")
+
+            // 2. Tap top-leading search button to open inline liquid-glass timeline search.
+            let searchBtn = app.buttons["ios-ai-search-button"].firstMatch
+            XCTAssertTrue(searchBtn.waitForExistence(timeout: 5), "Timeline search button should exist")
+            searchBtn.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+
+            let searchField = app.textFields["ios-ai-timeline-search-field"].firstMatch
+            XCTAssertTrue(searchField.waitForExistence(timeout: 5), "Inline search field should appear")
+            searchField.tap()
+            searchField.typeText("厂牌")
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            snap("\(prefix)-unified-search-hits")
+
+            let firstHit = app.buttons.matching(
+                NSPredicate(format: "identifier BEGINSWITH 'ios-ai-search-hit-'")
+            ).firstMatch
+            XCTAssertTrue(firstHit.waitForExistence(timeout: 5), "Search hit row should appear")
+            firstHit.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertFalse(
+                app.descendants(matching: .any)["ios-ai-search-panel"].exists,
+                "Selecting a search hit should close the inline search panel"
+            )
+            snap("\(prefix)-unified-search-jumped")
         }
     }
 }

@@ -123,15 +123,27 @@ final class AICompanionIOSTests: XCTestCase {
             scheme: .dark
         )
 
-        // 5. Conversations history sheet (light & dark)
+        // 5. Inline timeline search overlay over main chat (light & dark)
         try await attachSnapshot(
-            of: IOSAIConversationsSheet(ai: model.ai, onDismiss: {}),
-            name: "ai-history-light",
+            of: IOSAIChatView(
+                model: model,
+                initiallyOpenSearchOverlay: true,
+                initialSearchQuery: "高木",
+                onClose: {},
+                onOpenSettings: {}
+            ),
+            name: "ai-timeline-search-light",
             scheme: .light
         )
         try await attachSnapshot(
-            of: IOSAIConversationsSheet(ai: model.ai, onDismiss: {}),
-            name: "ai-history-dark",
+            of: IOSAIChatView(
+                model: model,
+                initiallyOpenSearchOverlay: true,
+                initialSearchQuery: "高木",
+                onClose: {},
+                onOpenSettings: {}
+            ),
+            name: "ai-timeline-search-dark",
             scheme: .dark
         )
 
@@ -751,7 +763,7 @@ final class AICompanionIOSTests: XCTestCase {
             AIConversationRecord(
                 id: "hist-3",
                 title: "无剧透安利一下《轻音少女》，适合什么口味的观众？",
-                personaID: persona.id,
+                personaID: AIPersona.defaultBuiltInID,
                 updatedAt: now.addingTimeInterval(-15 * 3600)
             ),
             AIConversationRecord(
@@ -760,32 +772,134 @@ final class AICompanionIOSTests: XCTestCase {
                 updatedAt: now.addingTimeInterval(-26 * 3600)
             )
         ]
-        model.ai.activeConversationID = "hist-1"
+        // Unified single timeline: prior chat + player watch-along divider/turns + trailing undoable "新话题" divider
+        let mainConvID = AICompanionModel.unifiedConversationID
+        model.ai.activeConversationID = mainConvID
+        model.ai.messages = [
+            AIMessageRecord(
+                id: "ut-1",
+                conversationID: mainConvID,
+                role: .user,
+                content: "帮我查一下《轻音少女》适合什么口味的观众？",
+                personaID: AIPersona.defaultBuiltInID,
+                createdAt: now.addingTimeInterval(-3600)
+            ),
+            AIMessageRecord(
+                id: "ut-2",
+                conversationID: mainConvID,
+                role: .assistant,
+                content: "轻松治愈的放学后喝茶日常番，节奏轻快、角色互动极有温度。",
+                personaID: AIPersona.defaultBuiltInID,
+                state: .completed,
+                createdAt: now.addingTimeInterval(-3580)
+            ),
+            AIMessageRecord(
+                id: "ut-div-player",
+                conversationID: mainConvID,
+                role: .system,
+                content: "陪看 · 《某科学的超电磁炮》第 14 话",
+                state: .completed,
+                createdAt: now.addingTimeInterval(-900),
+                topicDividerKind: .playerWatchAlong,
+                resetsModelContext: true,
+                contextSubjectID: "bgm-railgun",
+                contextEpisodeLabel: "第 14 话",
+                isPlayerMessage: true
+            ),
+            AIMessageRecord(
+                id: "ut-3",
+                conversationID: mainConvID,
+                role: .user,
+                content: "这一幕登场的黑长直学姐是谁来着？",
+                personaID: persona.id,
+                createdAt: now.addingTimeInterval(-890),
+                contextSubjectID: "bgm-railgun",
+                contextEpisodeLabel: "第 14 话",
+                isPlayerMessage: true
+            ),
+            AIMessageRecord(
+                id: "ut-4",
+                conversationID: mainConvID,
+                role: .assistant,
+                content: "是婚后光子，常盘台中学的航空力学能力者，外表傲娇但很讲义气！",
+                personaID: persona.id,
+                state: .completed,
+                createdAt: now.addingTimeInterval(-870),
+                contextSubjectID: "bgm-railgun",
+                contextEpisodeLabel: "第 14 话",
+                isPlayerMessage: true
+            ),
+            AIMessageRecord(
+                id: "ut-div-new",
+                conversationID: mainConvID,
+                role: .system,
+                content: "新话题",
+                state: .completed,
+                createdAt: now.addingTimeInterval(-10),
+                topicDividerKind: .newTopic,
+                resetsModelContext: true
+            )
+        ]
 
         try await attachSnapshot(
-            of: IOSAIConversationsSheet(ai: model.ai, onDismiss: {}),
-            name: "ai-chat-history-personas-light",
+            of: IOSAIChatView(
+                model: model,
+                onClose: {},
+                onOpenSettings: {}
+            ),
+            name: "ai-unified-timeline-dividers-light",
             scheme: .light
         )
         try await attachSnapshot(
-            of: IOSAIConversationsSheet(ai: model.ai, onDismiss: {}),
-            name: "ai-chat-history-personas-dark",
+            of: IOSAIChatView(
+                model: model,
+                onClose: {},
+                onOpenSettings: {}
+            ),
+            name: "ai-unified-timeline-dividers-dark",
             scheme: .dark
         )
         try await attachSnapshot(
-            of: IOSAIConversationsSheet(ai: model.ai, onDismiss: {})
-                .environment(\.dynamicTypeSize, .accessibility1),
-            name: "ai-chat-history-large-text-light",
+            of: IOSAIChatView(
+                model: model,
+                initiallyOpenSearchOverlay: true,
+                initialSearchQuery: "婚后光子",
+                onClose: {},
+                onOpenSettings: {}
+            ),
+            name: "ai-unified-search-hit-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: IOSAIChatView(
+                model: model,
+                initiallyOpenSearchOverlay: true,
+                initialSearchQuery: "不存在的番名",
+                onClose: {},
+                onOpenSettings: {}
+            ),
+            name: "ai-unified-search-empty-light",
             scheme: .light
         )
 
-        model.ai.conversations = []
-        model.ai.activeConversationID = nil
-        try await attachSnapshot(
-            of: IOSAIConversationsSheet(ai: model.ai, onDismiss: {}),
-            name: "ai-chat-history-empty-light",
-            scheme: .light
+        // Verify timestamp formatting across today / yesterday / earlier dates.
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+        let anchorNow = cal.date(from: DateComponents(year: 2026, month: 12, day: 26, hour: 15, minute: 30))!
+        XCTAssertEqual(IOSAIChatTimestamp.compact(for: anchorNow.addingTimeInterval(-20), now: anchorNow, calendar: cal), "刚刚")
+        XCTAssertEqual(IOSAIChatTimestamp.compact(for: anchorNow.addingTimeInterval(-600), now: anchorNow, calendar: cal), "10 分钟前")
+        XCTAssertTrue(
+            IOSAIChatTimestamp.compact(
+                for: cal.date(byAdding: .day, value: -1, to: anchorNow)!,
+                now: anchorNow,
+                calendar: cal
+            ).hasPrefix("昨天 ")
         )
+
+        // Verify timeline search locates both regular and player watch-along messages.
+        XCTAssertEqual(model.ai.searchMessages(query: "轻音").map(\.id), ["ut-1"])
+        XCTAssertEqual(model.ai.searchMessages(query: "婚后光子").map(\.id), ["ut-4"])
+        XCTAssertEqual(model.ai.playerMessages(forSubjectID: "bgm-railgun").count, 3)
 
         // Circular custom avatar on the ready empty state (local upload wins over remote artwork).
         model.ai.messages = []
@@ -987,6 +1101,7 @@ final class AICompanionIOSTests: XCTestCase {
         )
 
         // Player watch-along drawer renders the shared compact Markdown view too.
+        _ = model.ai.saveAPIKey("sk-demo-player", for: model.ai.activeProfile)
         let subject = Subject(
             id: "bgm-400602",
             bgmSubjectId: 400602,
@@ -1020,15 +1135,36 @@ final class AICompanionIOSTests: XCTestCase {
             airDate: .now,
             availability: .available
         )
-        let playerConv = AIConversationRecord(title: "陪看笔记", personaID: yui.id)
+        let playerConv = AIConversationRecord(id: AICompanionModel.unifiedConversationID, title: "主对话", personaID: yui.id)
         model.ai.conversations = [playerConv]
         model.ai.activeConversationID = playerConv.id
         model.ai.messages = [
+            // Unrelated main-chat message that must stay filtered out of the player watch-along slice.
+            AIMessageRecord(
+                conversationID: playerConv.id,
+                role: .user,
+                content: "主线里聊过的无关日常话题",
+                personaID: yui.id
+            ),
+            AIMessageRecord(
+                conversationID: playerConv.id,
+                role: .system,
+                content: "陪看 · 《\(subject.title)》第 1 话",
+                state: .completed,
+                topicDividerKind: .playerWatchAlong,
+                resetsModelContext: true,
+                contextSubjectID: subject.id,
+                contextEpisodeLabel: "第 1 话",
+                isPlayerMessage: true
+            ),
             AIMessageRecord(
                 conversationID: playerConv.id,
                 role: .user,
                 content: "帮我整理一下本集出场的几位主要角色",
-                personaID: yui.id
+                personaID: yui.id,
+                contextSubjectID: subject.id,
+                contextEpisodeLabel: "第 1 话",
+                isPlayerMessage: true
             ),
             AIMessageRecord(
                 conversationID: playerConv.id,
@@ -1049,7 +1185,10 @@ final class AICompanionIOSTests: XCTestCase {
                 modelID: "deepseek-flash",
                 providerKind: .deepseek,
                 personaID: yui.id,
-                state: .completed
+                state: .completed,
+                contextSubjectID: subject.id,
+                contextEpisodeLabel: "第 1 话",
+                isPlayerMessage: true
             )
         ]
 

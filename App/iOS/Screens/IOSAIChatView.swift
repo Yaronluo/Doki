@@ -36,6 +36,10 @@ struct IOSAIChatView: View {
     var deferInitialStream: Bool = false
     /// Optional test/preview hook to start a specific message's reasoning panel expanded.
     var initiallyExpandedReasoningMessageID: String? = nil
+    /// Optional test/preview hook to open the inline timeline search bar initially.
+    var initiallyOpenSearchOverlay: Bool = false
+    /// Optional test/preview hook to prefill the inline timeline search query.
+    var initialSearchQuery: String = ""
     var onClose: () -> Void
     var onOpenSettings: () -> Void
     var onNavigateRoute: ((AppRoute) -> Void)? = nil
@@ -56,7 +60,11 @@ struct IOSAIChatView: View {
     @Namespace private var aiSheetZoom
 
     @State private var inputText = ""
-    @State private var showConversationsSheet = false
+    @State private var showSearchOverlay: Bool
+    @State private var searchQuery: String
+    @State private var pendingScrollTargetMessageID: String?
+    @State private var highlightedMessageID: String?
+    @State private var highlightClearTask: Task<Void, Never>?
     @State private var showPersonaSheet = false
     @State private var personaSheetZoomSource = "ai-sheet-header-menu"
     @State private var showModelPickerSheet = false
@@ -91,6 +99,7 @@ struct IOSAIChatView: View {
     @State private var dismissHapticTrigger = 0
     @State private var richCardHapticTrigger = 0
     @FocusState private var isInputFocused: Bool
+    @FocusState private var isSearchFieldFocused: Bool
 
     init(
         model: AppModel,
@@ -102,6 +111,8 @@ struct IOSAIChatView: View {
         canPullToDismiss: Bool = false,
         deferInitialStream: Bool = false,
         initiallyExpandedReasoningMessageID: String? = nil,
+        initiallyOpenSearchOverlay: Bool = false,
+        initialSearchQuery: String = "",
         onClose: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void,
         onNavigateRoute: ((AppRoute) -> Void)? = nil,
@@ -118,13 +129,17 @@ struct IOSAIChatView: View {
         self.canPullToDismiss = canPullToDismiss
         self.deferInitialStream = deferInitialStream
         self.initiallyExpandedReasoningMessageID = initiallyExpandedReasoningMessageID
+        self.initiallyOpenSearchOverlay = initiallyOpenSearchOverlay
+        self.initialSearchQuery = initialSearchQuery
         self.onClose = onClose
         self.onOpenSettings = onOpenSettings
         self.onNavigateRoute = onNavigateRoute
         self.onExpandFullScreen = onExpandFullScreen
         self.onClearPageContext = onClearPageContext
         self.onClearStagedContext = onClearStagedContext
-        let streamInitiallyReady = !deferInitialStream || model.ai.messages.isEmpty
+        self._showSearchOverlay = State(initialValue: initiallyOpenSearchOverlay)
+        self._searchQuery = State(initialValue: initialSearchQuery)
+        let streamInitiallyReady = !deferInitialStream || !model.ai.hasSubstantiveMessages
         self._isMessageStreamReady = State(initialValue: streamInitiallyReady)
         self._isMessageStreamVisible = State(initialValue: streamInitiallyReady)
         self._baselineMessageIDs = State(initialValue: Set(model.ai.messages.map(\.id)))
@@ -155,8 +170,47 @@ struct IOSAIChatView: View {
         IOSAIMotion.dismissProgress(for: pullDismissOffset)
     }
 
+    private func toggleSearchOverlay() {
+        isInputFocused = false
+        withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
+            if showSearchOverlay {
+                showSearchOverlay = false
+                isSearchFieldFocused = false
+                searchQuery = ""
+            } else {
+                showSearchOverlay = true
+            }
+        }
+        if showSearchOverlay {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(80))
+                isSearchFieldFocused = true
+            }
+        }
+    }
+
+    private func closeSearchOverlay() {
+        withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
+            showSearchOverlay = false
+            isSearchFieldFocused = false
+            searchQuery = ""
+        }
+    }
+
+    private func jumpToTimelineMessage(_ target: AIMessageRecord) {
+        closeSearchOverlay()
+        isAutoFollowEnabled = false
+        if let idx = ai.messages.firstIndex(where: { $0.id == target.id }) {
+            let neededFromTail = ai.messages.count - idx + 6
+            if neededFromTail > visibleMessageLimit {
+                visibleMessageLimit = neededFromTail
+            }
+        }
+        pendingScrollTargetMessageID = target.id
+    }
+
     private var scrollSessionID: String {
-        ai.activeConversationID ?? "__unsaved__"
+        ai.activeConversationID ?? AICompanionModel.unifiedConversationID
     }
 
     var body: some View {
@@ -174,7 +228,7 @@ struct IOSAIChatView: View {
             Group {
                 if !ai.isActiveProviderReady {
                     unconfiguredEmptyState
-                } else if ai.messages.isEmpty {
+                } else if !ai.hasSubstantiveMessages {
                     readyEmptyState
                 } else if isMessageStreamReady {
                     messageList
@@ -199,25 +253,6 @@ struct IOSAIChatView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItem, matching: .images)
-        .sheet(isPresented: $showConversationsSheet) {
-            IOSAIConversationsSheet(
-                ai: ai,
-                onConversationChanged: {
-                    onClearStagedContext?()
-                },
-                onDismiss: {
-                    showConversationsSheet = false
-                }
-            )
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-            .presentationBackground(.clear)
-            .iosAISheetZoomDestination(
-                sourceID: "ai-sheet-conversations",
-                in: aiSheetZoom,
-                reduceMotion: reduceMotion
-            )
-        }
         .sheet(isPresented: $showPersonaSheet) {
             IOSAIPersonaSheet(model: model) {
                 showPersonaSheet = false
@@ -381,6 +416,8 @@ struct IOSAIChatView: View {
         .onDisappear {
             subscriptionQueueTask?.cancel()
             subscriptionQueueTask = nil
+            highlightClearTask?.cancel()
+            highlightClearTask = nil
             pullDismissOffset = 0
         }
         .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.65), trigger: sendHapticTrigger)
@@ -398,7 +435,25 @@ struct IOSAIChatView: View {
         VStack(spacing: 4) {
             chatHeader
 
-            if let ctx = currentContext {
+            if showSearchOverlay {
+                IOSAIChatInlineSearchPanel(
+                    ai: ai,
+                    query: $searchQuery,
+                    isFocused: $isSearchFieldFocused,
+                    onSelectResult: { hit in
+                        jumpToTimelineMessage(hit)
+                    },
+                    onDismiss: closeSearchOverlay
+                )
+                .padding(.horizontal, IOSMetrics.horizontalPadding)
+                .padding(.top, 4)
+                .padding(.bottom, 6)
+                .transition(
+                    reduceMotion
+                        ? .opacity
+                        : .move(edge: .top).combined(with: .opacity)
+                )
+            } else if let ctx = currentContext {
                 contextBanner(ctx)
                     .transition(
                         reduceMotion
@@ -407,6 +462,7 @@ struct IOSAIChatView: View {
                     )
             }
         }
+        .animation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion), value: showSearchOverlay)
         .animation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion), value: currentContext != nil)
         .animation(IOSAIMotion.animation(.stage, reduceMotion: reduceMotion), value: isContextSheet)
         .background(
@@ -457,25 +513,26 @@ struct IOSAIChatView: View {
         return ZStack(alignment: .top) {
             HStack(alignment: .center, spacing: 10) {
                 Button {
-                    isInputFocused = false
-                    showConversationsSheet = true
+                    toggleSearchOverlay()
                 } label: {
-                    Image(systemName: "equal")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(.primary)
+                    Image(systemName: showSearchOverlay ? "xmark" : "magnifyingglass")
+                        .font(.system(size: showSearchOverlay ? 15.5 : 17, weight: .semibold))
+                        .contentTransition(.symbolEffect(.replace))
+                        .foregroundStyle(showSearchOverlay ? IOSPalette.accent : Color.primary)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(IOSAIPressableStyle(pressedScale: 0.90))
+                .disabled(!ai.hasSubstantiveMessages && !showSearchOverlay)
+                .opacity((!ai.hasSubstantiveMessages && !showSearchOverlay) ? 0.42 : 1)
                 .iosDetailGlassSurface(
                     in: Circle(),
                     interactive: true,
                     reduceTransparency: reduceTransparency,
                     scheme: scheme
                 )
-                .iosAISheetZoomSource(id: "ai-sheet-conversations", in: aiSheetZoom)
-                .accessibilityLabel("历史会话")
-                .accessibilityIdentifier("ios-ai-conversations-button")
+                .accessibilityLabel(showSearchOverlay ? "关闭搜索" : "搜索聊天记录")
+                .accessibilityIdentifier("ios-ai-search-button")
 
                 Spacer(minLength: 0)
 
@@ -494,23 +551,23 @@ struct IOSAIChatView: View {
                         .accessibilityIdentifier("ios-ai-expand-fullscreen")
                     } else {
                         Button {
-                            // Start a fresh unbound chat while preserving the previous
-                            // conversation's remembered work context for later revisits.
+                            closeSearchOverlay()
                             onClearStagedContext?()
-                            ai.createNewConversation(context: nil)
+                            isAutoFollowEnabled = true
+                            ai.startNewTopic(context: nil)
                             isInputFocused = false
                         } label: {
-                            Image(systemName: "square.and.pencil")
+                            Image(systemName: "plus.bubble")
                                 .font(.system(size: 17, weight: .medium))
                                 .foregroundStyle(.primary)
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(IOSAIPressableStyle(pressedScale: 0.90))
-                        .disabled(ai.messages.isEmpty && !ai.isStreaming)
+                        .disabled(!ai.hasSubstantiveMessages || ai.hasTrailingTopicDivider || ai.isStreaming)
                         .transition(.opacity.combined(with: .scale(scale: 0.85)))
-                        .accessibilityLabel("新建对话")
-                        .accessibilityIdentifier("ios-ai-new-chat-button")
+                        .accessibilityLabel("开启新话题")
+                        .accessibilityIdentifier("ios-ai-new-topic-button")
                     }
 
                     Button(action: onClose) {
@@ -1193,6 +1250,33 @@ struct IOSAIChatView: View {
                         scrollToBottom(proxy, animated: !ai.isStreaming)
                     }
                 }
+                .onChange(of: pendingScrollTargetMessageID) { _, targetID in
+                    guard let targetID else { return }
+                    pendingScrollTargetMessageID = nil
+                    Task { @MainActor in
+                        await Task.yield()
+                        if reduceMotion {
+                            proxy.scrollTo(targetID, anchor: .center)
+                        } else {
+                            withAnimation(IOSAIMotion.animation(.smooth, reduceMotion: false)) {
+                                proxy.scrollTo(targetID, anchor: .center)
+                            }
+                        }
+                        highlightClearTask?.cancel()
+                        withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
+                            highlightedMessageID = targetID
+                        }
+                        highlightClearTask = Task { @MainActor in
+                            try? await Task.sleep(for: .seconds(1.8))
+                            guard !Task.isCancelled else { return }
+                            if highlightedMessageID == targetID {
+                                withAnimation(.easeOut(duration: 0.35)) {
+                                    highlightedMessageID = nil
+                                }
+                            }
+                        }
+                    }
+                }
                 .onChange(of: ai.messages.last?.richCards.count ?? 0) { _, count in
                     if count > 0 && isAutoFollowEnabled && scrollPhase == .idle {
                         scheduleAutoFollowScroll(proxy, immediate: true, animated: true)
@@ -1262,100 +1346,250 @@ struct IOSAIChatView: View {
         prevRole: AIRole?,
         isLastMessage: Bool
     ) -> some View {
-        let topGap: CGFloat = {
-            guard let prevRole else { return 0 }
-            return prevRole == message.role ? 10 : 18
-        }()
-        let rowPersona = ai.persona(for: message.personaID)
-        let showSpeakerHeader = isMultiPersonaConversation
-            || (message.personaID != nil && rowPersona.id != activePersona.id)
-        let isNewlyAdded = !baselineMessageIDs.contains(message.id)
+        if message.isTopicDivider {
+            topicDividerRow(
+                message: message,
+                hasPreviousRow: prevRole != nil,
+                isTrailing: isLastMessage
+            )
+            .id(message.id)
+        } else {
+            let topGap: CGFloat = {
+                guard let prevRole else { return 0 }
+                if prevRole == .system { return 12 }
+                return prevRole == message.role ? 10 : 18
+            }()
+            let rowPersona = ai.persona(for: message.personaID)
+            let showSpeakerHeader = isMultiPersonaConversation
+                || (message.personaID != nil && rowPersona.id != activePersona.id)
+            let isNewlyAdded = !baselineMessageIDs.contains(message.id)
 
-        IOSAIMessageRow(
-            model: model,
-            message: message,
-            activeStream: (isLastMessage && message.state == .streaming) ? ai.activeStream : nil,
-            persona: rowPersona,
-            showSpeakerHeader: showSpeakerHeader,
-            fallbackActiveToolStatus: (isLastMessage && message.state == .streaming) ? ai.activeToolStatus : nil,
-            scheme: scheme,
-            isCopied: copiedMessageID == message.id,
-            animateEntrance: isNewlyAdded,
-            initiallyExpandedReasoning: initiallyExpandedReasoningMessageID == message.id,
-            zoomNamespace: zoomNamespace,
-            zoomCoordinator: zoomCoordinator,
-            imageZoomNamespace: aiSheetZoom,
-            onCopy: {
-                let copyText: String = {
-                    if isLastMessage && message.state == .streaming && ai.activeStream.messageID == message.id {
-                        return ai.activeStream.content
-                    }
-                    return message.visibleText
-                }()
-                UIPasteboard.general.string = copyText
-                withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
-                    copiedMessageID = message.id
-                }
-                Task {
-                    try? await Task.sleep(for: .seconds(1.5))
-                    if copiedMessageID == message.id {
-                        withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
-                            copiedMessageID = nil
+            IOSAIMessageRow(
+                model: model,
+                message: message,
+                activeStream: (isLastMessage && message.state == .streaming) ? ai.activeStream : nil,
+                persona: rowPersona,
+                showSpeakerHeader: showSpeakerHeader,
+                fallbackActiveToolStatus: (isLastMessage && message.state == .streaming) ? ai.activeToolStatus : nil,
+                scheme: scheme,
+                isCopied: copiedMessageID == message.id,
+                isSearchHighlighted: highlightedMessageID == message.id,
+                animateEntrance: isNewlyAdded,
+                initiallyExpandedReasoning: initiallyExpandedReasoningMessageID == message.id,
+                zoomNamespace: zoomNamespace,
+                zoomCoordinator: zoomCoordinator,
+                imageZoomNamespace: aiSheetZoom,
+                onCopy: {
+                    let copyText: String = {
+                        if isLastMessage && message.state == .streaming && ai.activeStream.messageID == message.id {
+                            return ai.activeStream.content
                         }
+                        return message.visibleText
+                    }()
+                    UIPasteboard.general.string = copyText
+                    withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
+                        copiedMessageID = message.id
                     }
-                }
-            },
-            onOpenImage: { att, sourceID in
-                if let img = IOSPlayerAttachmentImageCache.image(for: message.id, base64Data: att.base64Data) {
-                    imagePreviewPayload = IOSAIImagePreviewPayload(
-                        image: img,
-                        caption: att.caption,
-                        sourceID: sourceID
-                    )
-                }
-            },
-            onRetry: isLastMessage && message.role == .assistant && !ai.isStreaming
-                ? { ai.retryLastMessage() }
-                : nil,
-            onNavigate: { route in
-                handleNavigate(route)
-            },
-            onPlaySubject: { subject in
-                isInputFocused = false
-                if isContextSheet {
-                    onClose()
-                }
-                Task { await model.playSubjectFromAI(subject) }
-            },
-            onPreviewSubscriptions: { selected in
-                beginSubscriptionPreviewQueue(selected)
-            },
-            onRetrySourceKeyword: { subjectID, keyword in
-                isInputFocused = false
-                onClose()
-                model.applySourceDoctorKeyword(keyword, for: subjectID)
-            },
-            onRequestSourceSearch: { subjectTitle in
-                sendPrompt("帮我联网找几个能看《\(subjectTitle)》或新番的公开聚合订阅链接，先在本地实测校验再发我")
-            },
-            onApplyReviewDraft: { draft in
-                isInputFocused = false
-                if model.subject(id: draft.subjectID) != nil {
-                    pendingReviewDraft = draft
-                } else {
                     Task {
-                        if await model.ensureSubjectLoadedForAI(draft.subjectID) != nil {
-                            pendingReviewDraft = draft
-                        } else {
-                            UIPasteboard.general.string = draft.draftText
-                            model.showToast("已复制短评草稿")
+                        try? await Task.sleep(for: .seconds(1.5))
+                        if copiedMessageID == message.id {
+                            withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
+                                copiedMessageID = nil
+                            }
+                        }
+                    }
+                },
+                onOpenImage: { att, sourceID in
+                    if let img = IOSPlayerAttachmentImageCache.image(for: message.id, base64Data: att.base64Data) {
+                        imagePreviewPayload = IOSAIImagePreviewPayload(
+                            image: img,
+                            caption: att.caption,
+                            sourceID: sourceID
+                        )
+                    }
+                },
+                onRetry: isLastMessage && message.role == .assistant && !ai.isStreaming
+                    ? { ai.retryLastMessage() }
+                    : nil,
+                onDelete: message.state != .streaming
+                    ? {
+                        withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
+                            ai.deleteMessage(message.id)
+                        }
+                    }
+                    : nil,
+                onNavigate: { route in
+                    handleNavigate(route)
+                },
+                onPlaySubject: { subject in
+                    isInputFocused = false
+                    if isContextSheet {
+                        onClose()
+                    }
+                    Task { await model.playSubjectFromAI(subject) }
+                },
+                onPreviewSubscriptions: { selected in
+                    beginSubscriptionPreviewQueue(selected)
+                },
+                onRetrySourceKeyword: { subjectID, keyword in
+                    isInputFocused = false
+                    onClose()
+                    model.applySourceDoctorKeyword(keyword, for: subjectID)
+                },
+                onRequestSourceSearch: { subjectTitle in
+                    sendPrompt("帮我联网找几个能看《\(subjectTitle)》或新番的公开聚合订阅链接，先在本地实测校验再发我")
+                },
+                onApplyReviewDraft: { draft in
+                    isInputFocused = false
+                    if model.subject(id: draft.subjectID) != nil {
+                        pendingReviewDraft = draft
+                    } else {
+                        Task {
+                            if await model.ensureSubjectLoadedForAI(draft.subjectID) != nil {
+                                pendingReviewDraft = draft
+                            } else {
+                                UIPasteboard.general.string = draft.draftText
+                                model.showToast("已复制短评草稿")
+                            }
                         }
                     }
                 }
+            )
+            .padding(.top, topGap)
+            .id(message.id)
+        }
+    }
+
+    @ViewBuilder
+    private func topicDividerRow(
+        message: AIMessageRecord,
+        hasPreviousRow: Bool,
+        isTrailing: Bool
+    ) -> some View {
+        let kind = message.topicDividerKind ?? .newTopic
+        let iconName: String? = {
+            switch kind {
+            case .playerWatchAlong: "play.rectangle.fill"
+            case .contextSwitch: "sparkles"
+            case .newTopic: nil
             }
-        )
-        .padding(.top, topGap)
-        .id(message.id)
+        }()
+        let timeLabel = IOSAIChatTimestamp.compact(for: message.createdAt)
+        let displayTitle: String = {
+            if kind == .newTopic && message.content == "新话题" {
+                return "新话题 · \(timeLabel)"
+            }
+            return message.content
+        }()
+        let lineColor = scheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.08)
+
+        VStack(spacing: 12) {
+            HStack(spacing: 10) {
+                Rectangle()
+                    .fill(lineColor)
+                    .frame(minWidth: 12, maxWidth: .infinity)
+                    .frame(height: 0.5)
+
+                HStack(spacing: 5) {
+                    if let iconName {
+                        Image(systemName: iconName)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(IOSPalette.accent)
+                    }
+                    Text(displayTitle)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+
+                    if isTrailing && !ai.isStreaming {
+                        Button {
+                            withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
+                                ai.undoTrailingTopicDivider()
+                            }
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .padding(.leading, 2)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("继续刚才的话题")
+                        .accessibilityIdentifier("ios-ai-undo-new-topic-button")
+                    }
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 5)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(
+                            reduceTransparency
+                                ? IOSPalette.surface(for: scheme)
+                                : (scheme == .dark ? Color.white.opacity(0.07) : Color.white.opacity(0.58))
+                        )
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(lineColor, lineWidth: 0.5)
+                )
+                .layoutPriority(1)
+
+                Rectangle()
+                    .fill(lineColor)
+                    .frame(minWidth: 12, maxWidth: .infinity)
+                    .frame(height: 0.5)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("ios-ai-topic-divider-\(message.id)")
+
+            if isTrailing && !ai.isStreaming && kind == .newTopic {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(defaultStarterPrompts.prefix(3), id: \.title) { item in
+                            Button {
+                                sendPrompt(item.prompt)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: item.icon)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(IOSPalette.accent)
+                                    Text(item.title)
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(
+                                            IOSAIChatStyle.assistantBubbleFill(
+                                                scheme: scheme,
+                                                reduceTransparency: reduceTransparency
+                                            )
+                                        )
+                                )
+                                .overlay(
+                                    Capsule(style: .continuous)
+                                        .strokeBorder(
+                                            IOSAIChatStyle.assistantBubbleBorder(
+                                                scheme: scheme,
+                                                reduceTransparency: reduceTransparency
+                                            ),
+                                            lineWidth: 0.55
+                                        )
+                                )
+                            }
+                            .buttonStyle(IOSAIPressableStyle(pressedScale: 0.96))
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .transition(.opacity)
+            }
+        }
+        .padding(.top, hasPreviousRow ? 22 : 6)
+        .padding(.bottom, 4)
     }
 
     static let reengageAutoFollowThreshold: CGFloat = 24
@@ -1780,6 +2014,7 @@ private struct IOSAIMessageRow: View {
     let fallbackActiveToolStatus: String?
     let scheme: ColorScheme
     let isCopied: Bool
+    let isSearchHighlighted: Bool
     let animateEntrance: Bool
     var initiallyExpandedReasoning: Bool = false
     var zoomNamespace: Namespace.ID? = nil
@@ -1788,6 +2023,7 @@ private struct IOSAIMessageRow: View {
     let onCopy: () -> Void
     let onOpenImage: (AIImageAttachment, String) -> Void
     let onRetry: (() -> Void)?
+    let onDelete: (() -> Void)?
     let onNavigate: (AppRoute) -> Void
     let onPlaySubject: (Subject) -> Void
     let onPreviewSubscriptions: ([AISourceCandidateCardData]) -> Void
@@ -1808,6 +2044,7 @@ private struct IOSAIMessageRow: View {
         fallbackActiveToolStatus: String?,
         scheme: ColorScheme,
         isCopied: Bool,
+        isSearchHighlighted: Bool = false,
         animateEntrance: Bool,
         initiallyExpandedReasoning: Bool = false,
         zoomNamespace: Namespace.ID? = nil,
@@ -1816,6 +2053,7 @@ private struct IOSAIMessageRow: View {
         onCopy: @escaping () -> Void,
         onOpenImage: @escaping (AIImageAttachment, String) -> Void,
         onRetry: (() -> Void)?,
+        onDelete: (() -> Void)? = nil,
         onNavigate: @escaping (AppRoute) -> Void,
         onPlaySubject: @escaping (Subject) -> Void,
         onPreviewSubscriptions: @escaping ([AISourceCandidateCardData]) -> Void,
@@ -1831,6 +2069,7 @@ private struct IOSAIMessageRow: View {
         self.fallbackActiveToolStatus = fallbackActiveToolStatus
         self.scheme = scheme
         self.isCopied = isCopied
+        self.isSearchHighlighted = isSearchHighlighted
         self.animateEntrance = animateEntrance
         self.initiallyExpandedReasoning = initiallyExpandedReasoning
         self.zoomNamespace = zoomNamespace
@@ -1839,6 +2078,7 @@ private struct IOSAIMessageRow: View {
         self.onCopy = onCopy
         self.onOpenImage = onOpenImage
         self.onRetry = onRetry
+        self.onDelete = onDelete
         self.onNavigate = onNavigate
         self.onPlaySubject = onPlaySubject
         self.onPreviewSubscriptions = onPreviewSubscriptions
@@ -1944,13 +2184,18 @@ private struct IOSAIMessageRow: View {
                             .overlay(
                                 RoundedRectangle(cornerRadius: 21, style: .continuous)
                                     .strokeBorder(
-                                        scheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.45),
-                                        lineWidth: 0.5
+                                        isSearchHighlighted
+                                            ? IOSPalette.accent
+                                            : (scheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.45)),
+                                        lineWidth: isSearchHighlighted ? 1.8 : 0.5
                                     )
                             )
                     )
                     .contextMenu {
                         Button("复制", systemImage: "doc.on.doc", action: onCopy)
+                        if let onDelete {
+                            Button("删除", systemImage: "trash", role: .destructive, action: onDelete)
+                        }
                     }
             }
         }
@@ -2029,8 +2274,10 @@ private struct IOSAIMessageRow: View {
                             .overlay(
                                 RoundedRectangle(cornerRadius: 22, style: .continuous)
                                     .strokeBorder(
-                                        IOSAIChatStyle.assistantBubbleBorder(scheme: scheme, reduceTransparency: reduceTransparency),
-                                        lineWidth: 0.6
+                                        isSearchHighlighted
+                                            ? IOSPalette.accent
+                                            : IOSAIChatStyle.assistantBubbleBorder(scheme: scheme, reduceTransparency: reduceTransparency),
+                                        lineWidth: isSearchHighlighted ? 1.8 : 0.6
                                     )
                             )
                     )
@@ -2040,6 +2287,9 @@ private struct IOSAIMessageRow: View {
                         }
                         if let onRetry {
                             Button("重新生成", systemImage: "arrow.clockwise", action: onRetry)
+                        }
+                        if let onDelete {
+                            Button("删除", systemImage: "trash", role: .destructive, action: onDelete)
                         }
                     }
 
@@ -2425,246 +2675,252 @@ private struct IOSAIReasoningScrollBox: View {
     }
 }
 
-// MARK: - Conversations History Sheet
+// MARK: - Inline Timeline Search & Timestamp Formatting
 
-struct IOSAIConversationsSheet: View {
+enum IOSAIChatTimestamp {
+    static func compact(
+        for date: Date,
+        now: Date = .now,
+        calendar: Calendar = .current
+    ) -> String {
+        let elapsed = now.timeIntervalSince(date)
+        if calendar.isDate(date, inSameDayAs: now) {
+            if elapsed < 60 && elapsed >= 0 {
+                return "刚刚"
+            }
+            if elapsed < 3600 && elapsed >= 0 {
+                return "\(max(1, Int(elapsed / 60))) 分钟前"
+            }
+            return date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
+        }
+        let startOfToday = calendar.startOfDay(for: now)
+        let startOfYesterday = calendar.date(byAdding: .day, value: -1, to: startOfToday) ?? startOfToday
+        if calendar.isDate(date, inSameDayAs: startOfYesterday) {
+            return "昨天 " + date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
+        }
+        if calendar.component(.year, from: date) == calendar.component(.year, from: now) {
+            return date.formatted(.dateTime.month(.defaultDigits).day(.defaultDigits))
+        }
+        return date.formatted(.dateTime.year().month(.twoDigits).day(.twoDigits))
+    }
+}
+
+/// Lightweight inline liquid-glass search bar & results panel anchored directly beneath
+/// the top-leading search button on the unified main timeline.
+struct IOSAIChatInlineSearchPanel: View {
     @Bindable var ai: AICompanionModel
-    var onConversationChanged: (() -> Void)? = nil
+    @Binding var query: String
+    var isFocused: FocusState<Bool>.Binding
+    let onSelectResult: (AIMessageRecord) -> Void
     let onDismiss: () -> Void
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.dokiPureBlackDark) private var pureBlack
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
 
-    var body: some View {
-        VStack(spacing: 0) {
-            header
+    private var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
-            if ai.conversations.isEmpty {
-                emptyState
-            } else {
-                historyList
-                Text("左滑可删除对话")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .padding(.top, 8)
-                    .padding(.bottom, 10)
+    private var results: [AIMessageRecord] {
+        ai.searchMessages(query: trimmedQuery)
+    }
+
+    var body: some View {
+        let panelShape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                HStack(spacing: 7) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.secondary)
+
+                    TextField("搜索聊天记录、番剧或角色", text: $query)
+                        .font(.subheadline)
+                        .foregroundStyle(.primary)
+                        .focused(isFocused)
+                        .submitLabel(.search)
+                        .autocorrectionDisabled(true)
+                        .textInputAutocapitalization(.never)
+                        .accessibilityIdentifier("ios-ai-timeline-search-field")
+
+                    if !query.isEmpty {
+                        Button {
+                            query = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.footnote)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("清除搜索")
+                    }
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 36)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(
+                            reduceTransparency
+                                ? IOSPalette.surface(for: scheme)
+                                : (scheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.055))
+                        )
+                )
+
+                Button("取消", action: onDismiss)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("ios-ai-search-cancel-button")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+
+            if !trimmedQuery.isEmpty {
+                IOSAIPanelDivider(leadingInset: 12)
+
+                if results.isEmpty {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.footnote)
+                            .foregroundStyle(.tertiary)
+                        Text("没有找到“\(trimmedQuery)”相关记录")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 18)
+                    .padding(.horizontal, 16)
+                } else {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("找到 \(results.count) 条记录")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                            .monospacedDigit()
+                            .padding(.horizontal, 14)
+                            .padding(.top, 8)
+                            .padding(.bottom, 4)
+
+                        let cappedResults = Array(results.prefix(30))
+                        if cappedResults.count <= 3 {
+                            VStack(spacing: 0) {
+                                ForEach(Array(cappedResults.enumerated()), id: \.element.id) { index, hit in
+                                    if index > 0 {
+                                        IOSAIPanelDivider(leadingInset: 44)
+                                    }
+                                    searchResultRow(hit)
+                                }
+                            }
+                        } else {
+                            ScrollView {
+                                LazyVStack(spacing: 0) {
+                                    ForEach(Array(cappedResults.enumerated()), id: \.element.id) { index, hit in
+                                        if index > 0 {
+                                            IOSAIPanelDivider(leadingInset: 44)
+                                        }
+                                        searchResultRow(hit)
+                                    }
+                                }
+                            }
+                            .frame(height: 248)
+                            .scrollIndicators(.hidden)
+                        }
+                    }
+                    .padding(.bottom, 6)
+                }
             }
         }
-        .background(
-            IOSAIGlassStage(
-                scheme: scheme,
-                pureBlack: pureBlack,
-                reduceTransparency: reduceTransparency
+        .background {
+            if reduceTransparency {
+                panelShape.fill(IOSPalette.surface(for: scheme))
+            } else {
+                ZStack {
+                    panelShape.fill(.regularMaterial)
+                    panelShape.fill(
+                        scheme == .dark
+                            ? Color(white: 0.10).opacity(0.55)
+                            : Color.white.opacity(0.56)
+                    )
+                }
+            }
+        }
+        .overlay(
+            panelShape.strokeBorder(
+                reduceTransparency
+                    ? IOSPalette.hairline(for: scheme)
+                    : (scheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.80)),
+                lineWidth: 0.65
             )
         )
-        .tint(Color.primary)
+        .shadow(color: .black.opacity(scheme == .dark ? 0.32 : 0.10), radius: 16, y: 6)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("ios-ai-search-panel")
     }
 
-    // MARK: Header
-
-    private var header: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Button(action: onDismiss) {
-                Image(systemName: "xmark")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(IOSAIPressableStyle(pressedScale: 0.90))
-            .iosDetailGlassSurface(
-                in: Circle(),
-                interactive: true,
-                reduceTransparency: reduceTransparency,
-                scheme: scheme
-            )
-            .accessibilityLabel("关闭")
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("历史对话")
-                    .font(.title2.weight(.bold))
-                    .foregroundStyle(.primary)
-                Text(headerSubtitle)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 0)
-
-            Button {
-                onConversationChanged?()
-                ai.createNewConversation()
-                onDismiss()
-            } label: {
-                Image(systemName: "square.and.pencil")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(IOSAIPressableStyle(pressedScale: 0.90))
-            .iosDetailGlassSurface(
-                in: Circle(),
-                interactive: true,
-                reduceTransparency: reduceTransparency,
-                scheme: scheme
-            )
-            .accessibilityLabel("新建对话")
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
-    }
-
-    private var headerSubtitle: String {
-        ai.conversations.isEmpty
-            ? "记录只保存在这台设备"
-            : "最近对话 · \(ai.conversations.count) 条"
-    }
-
-    // MARK: History List
-
-    private var historyList: some View {
-        List {
-            ForEach(Array(ai.conversations.enumerated()), id: \.element.id) { index, conversation in
-                let isActive = conversation.id == ai.activeConversationID
-                VStack(spacing: 0) {
-                    conversationRow(conversation)
-                    if index < ai.conversations.count - 1 {
-                        IOSAIPanelDivider(leadingInset: 64)
-                    }
-                }
-                .listRowInsets(EdgeInsets())
-                .listRowBackground(
-                    IOSAICardTone.rowBackground(
-                        isHighlighted: isActive,
-                        scheme: scheme,
-                        reduceTransparency: reduceTransparency
-                    )
-                )
-                .listRowSeparator(.hidden)
-                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                    Button(role: .destructive) {
-                        ai.deleteConversation(conversation.id)
-                    } label: {
-                        Label("删除", systemImage: "trash")
-                    }
-                    .tint(.red)
-                }
-            }
-        }
-        .listStyle(.insetGrouped)
-        .listRowSpacing(0)
-        .scrollContentBackground(.hidden)
-        .scrollIndicators(.hidden)
-        .environment(\.defaultMinListRowHeight, 0)
-    }
-
-    private func conversationRow(_ conversation: AIConversationRecord) -> some View {
-        let isActive = conversation.id == ai.activeConversationID
-        let persona = resolvedPersona(for: conversation)
-        let relativeTime = conversation.updatedAt.formatted(.relative(presentation: .named))
+    private func searchResultRow(_ hit: AIMessageRecord) -> some View {
+        let isUser = hit.role == .user
+        let speaker = isUser ? "我" : ai.persona(for: hit.personaID).name
+        let timeText = IOSAIChatTimestamp.compact(for: hit.createdAt)
+        let preview = hit.visibleText
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
 
         return Button {
-            onConversationChanged?()
-            ai.selectConversation(conversation.id)
-            onDismiss()
+            onSelectResult(hit)
         } label: {
-            HStack(alignment: .center, spacing: 12) {
-                leadingBadge(persona: persona, isActive: isActive)
+            HStack(alignment: .top, spacing: 10) {
+                if isUser {
+                    ZStack {
+                        Circle()
+                            .fill(IOSPalette.accent.opacity(scheme == .dark ? 0.24 : 0.16))
+                        Image(systemName: "person.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(IOSPalette.accent)
+                    }
+                    .frame(width: 22, height: 22)
+                    .padding(.top, 1)
+                } else {
+                    IOSAIAvatar(persona: ai.persona(for: hit.personaID), size: 22)
+                        .padding(.top, 1)
+                }
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(conversation.title)
-                        .font(.callout.weight(isActive ? .semibold : .medium))
+                    Text(preview.isEmpty ? "（含卡片或图片内容）" : preview)
+                        .font(.subheadline)
                         .foregroundStyle(.primary)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
 
-                    Text(relativeTime)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
+                    HStack(spacing: 5) {
+                        Text(speaker)
+                            .lineLimit(1)
+                        if hit.isPlayerMessage == true, let ep = hit.contextEpisodeLabel {
+                            Text("·")
+                            Label("陪看 \(ep)", systemImage: "play.rectangle.fill")
+                                .lineLimit(1)
+                        }
+                        Text("·")
+                        Text(timeText)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
                 }
 
-                Spacer(minLength: 8)
+                Spacer(minLength: 4)
 
-                if isActive {
-                    Image(systemName: "checkmark")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(IOSPalette.accent)
-                        .padding(.trailing, 2)
-                        .accessibilityHidden(true)
-                }
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .padding(.top, 4)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 13)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(
-            isActive
-                ? "\(conversation.title)，\(relativeTime)，当前对话"
-                : "\(conversation.title)，\(relativeTime)"
-        )
-    }
-
-    @ViewBuilder
-    private func leadingBadge(persona: AIPersona?, isActive: Bool) -> some View {
-        if let persona {
-            IOSAIAvatar(persona: persona, size: 36)
-        } else {
-            ZStack {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(
-                        isActive
-                            ? IOSPalette.accent.opacity(scheme == .dark ? 0.22 : 0.14)
-                            : Color.primary.opacity(scheme == .dark ? 0.08 : 0.05)
-                    )
-                Image(systemName: isActive ? "bubble.left.and.text.bubble.right.fill" : "bubble.left")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(isActive ? IOSPalette.accent : .secondary)
-            }
-            .frame(width: 36, height: 36)
-        }
-    }
-
-    private func resolvedPersona(for conversation: AIConversationRecord) -> AIPersona? {
-        guard let id = conversation.personaID, !id.isEmpty else { return nil }
-        return ai.personas.first(where: { $0.id == id })
-    }
-
-    // MARK: Empty State
-
-    private var emptyState: some View {
-        VStack(spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(IOSPalette.accent.opacity(scheme == .dark ? 0.16 : 0.10))
-                Image(systemName: "bubble.left.and.bubble.right")
-                    .font(.title2.weight(.medium))
-                    .foregroundStyle(IOSPalette.accent)
-            }
-            .frame(width: 76, height: 76)
-
-            VStack(spacing: 5) {
-                Text("还没有历史对话")
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-                Text("发出第一条消息后，这里会自动保存至本机。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.horizontal, 24)
-        .padding(.top, 36)
-        .padding(.bottom, 48)
-        .accessibilityElement(children: .combine)
+        .buttonStyle(IOSAIPressableStyle(pressedScale: 0.985, pressedOpacity: 0.85))
+        .accessibilityIdentifier("ios-ai-search-hit-\(hit.id)")
     }
 }
 

@@ -243,16 +243,22 @@ struct IOSPlayerAICompanionDrawer: View {
             Spacer(minLength: 4)
 
             Button {
-                ai.createNewConversation(context: playerContext)
+                ai.startNewTopic(
+                    label: "新陪看 · \(episodeLabel)",
+                    kind: .playerWatchAlong,
+                    context: playerContext
+                )
             } label: {
-                Image(systemName: "square.and.pencil")
+                Image(systemName: "plus.bubble")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.82))
                     .frame(width: 30, height: 30)
                     .background(Circle().fill(Color.white.opacity(0.10)))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("新开陪看对话")
+            .disabled(!scopedMessages.contains(where: { !$0.isTopicDivider }) || ai.isStreaming)
+            .accessibilityLabel("开启新陪看话题")
+            .accessibilityIdentifier("ios-player-ai-new-topic-button")
 
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
@@ -361,17 +367,26 @@ struct IOSPlayerAICompanionDrawer: View {
 
     // MARK: - Compact Message Stream
 
+    private var scopedMessages: [AIMessageRecord] {
+        if ai.unifiedTimelineEnabled {
+            return ai.playerMessages(forSubjectID: subject.id)
+        }
+        return ai.messages
+    }
+
     private struct DrawerScrollSnapshot: Equatable {
         let isNearBottom: Bool
         let isAwayFromBottom: Bool
     }
 
     private var compactMessageList: some View {
-        ScrollViewReader { proxy in
+        let currentSlice = scopedMessages
+        let hasSubstantive = currentSlice.contains(where: { !$0.isTopicDivider })
+        return ScrollViewReader { proxy in
             ZStack(alignment: .bottomTrailing) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        if ai.messages.isEmpty {
+                        if !hasSubstantive {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("随时点「截帧问 AI」认角色、看懂画面日文或识梗，也可以直接提问。")
                                     .font(.caption)
@@ -404,25 +419,30 @@ struct IOSPlayerAICompanionDrawer: View {
                                 }
                             }
                         } else {
-                            let lastID = ai.messages.last?.id
-                            let hasRecentUserImage = ai.messages.last(where: { $0.role == .user })?.imageAttachment != nil
-                            ForEach(ai.messages) { msg in
-                                IOSPlayerCompactMessageRow(
-                                    message: msg,
-                                    speakerName: ai.persona(for: msg.personaID).name,
-                                    activeStream: (msg.id == lastID && msg.state == .streaming) ? ai.activeStream : nil,
-                                    fallbackActiveToolStatus: (msg.id == lastID && msg.state == .streaming) ? ai.activeToolStatus : nil,
-                                    hasRecentUserImage: hasRecentUserImage,
-                                    canRetry: msg.id == lastID && !ai.isStreaming,
-                                    onRetry: {
-                                        isAutoFollowEnabled = true
-                                        ai.retryLastMessage()
-                                    },
-                                    compactRichCardSummary: { cards in
-                                        compactRichCardSummary(cards)
-                                    }
-                                )
-                                .id(msg.id)
+                            let lastID = currentSlice.last?.id
+                            let hasRecentUserImage = currentSlice.last(where: { $0.role == .user })?.imageAttachment != nil
+                            ForEach(currentSlice) { msg in
+                                if msg.isTopicDivider {
+                                    playerTopicDividerRow(msg)
+                                        .id(msg.id)
+                                } else {
+                                    IOSPlayerCompactMessageRow(
+                                        message: msg,
+                                        speakerName: ai.persona(for: msg.personaID).name,
+                                        activeStream: (msg.id == lastID && msg.state == .streaming) ? ai.activeStream : nil,
+                                        fallbackActiveToolStatus: (msg.id == lastID && msg.state == .streaming) ? ai.activeToolStatus : nil,
+                                        hasRecentUserImage: hasRecentUserImage,
+                                        canRetry: msg.id == lastID && !ai.isStreaming,
+                                        onRetry: {
+                                            isAutoFollowEnabled = true
+                                            ai.retryLastMessage()
+                                        },
+                                        compactRichCardSummary: { cards in
+                                            compactRichCardSummary(cards)
+                                        }
+                                    )
+                                    .id(msg.id)
+                                }
                             }
                         }
                         Color.clear.frame(height: 8).id("player-ai-bottom")
@@ -473,7 +493,7 @@ struct IOSPlayerAICompanionDrawer: View {
                     pendingAutoScrollTask?.cancel()
                     pendingAutoScrollTask = nil
                 }
-                .onChange(of: ai.messages.count) { _, _ in
+                .onChange(of: currentSlice.count) { _, _ in
                     if isAutoFollowEnabled && scrollPhase == .idle {
                         proxy.scrollTo("player-ai-bottom", anchor: .bottom)
                     }
@@ -533,6 +553,31 @@ struct IOSPlayerAICompanionDrawer: View {
                 proxy.scrollTo("player-ai-bottom", anchor: .bottom)
             }
         }
+    }
+
+    @ViewBuilder
+    private func playerTopicDividerRow(_ message: AIMessageRecord) -> some View {
+        let label = message.contextEpisodeLabel ?? message.content
+        HStack(spacing: 8) {
+            Rectangle()
+                .fill(Color.white.opacity(0.14))
+                .frame(height: 0.5)
+            Text(label)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.white.opacity(0.62))
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(Color.white.opacity(0.08))
+                )
+            Rectangle()
+                .fill(Color.white.opacity(0.14))
+                .frame(height: 0.5)
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder

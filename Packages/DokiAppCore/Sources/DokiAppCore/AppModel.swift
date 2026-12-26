@@ -1127,7 +1127,8 @@ public final class AppModel {
             scopeProvider: { [weak self] in
                 self?.accountScope ?? "device"
             },
-            toolExecutor: AppModelAIToolExecutor(model: self)
+            toolExecutor: AppModelAIToolExecutor(model: self),
+            unifiedTimelineEnabled: true
         )
         storedAICompanion = created
         return created

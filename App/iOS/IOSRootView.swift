@@ -231,7 +231,7 @@ struct IOSRootView: View {
             aiOverlay.stagedContext = context
             aiOverlay.contextSheetPath = []
             aiOverlay.contextSheetDetent = .medium
-            model.ai.createNewConversation(context: context)
+            model.ai.stagePageContext(context)
             aiOverlay.isContextSheetPresented = true
         }
         .onAppear {
@@ -437,7 +437,7 @@ struct IOSRootView: View {
                 aiOverlay.stagedContext = context
                 aiOverlay.contextSheetPath = []
                 aiOverlay.contextSheetDetent = .medium
-                model.ai.createNewConversation(context: context)
+                model.ai.stagePageContext(context)
                 aiOverlay.isContextSheetPresented = true
                 return
             case .settingsRoute(let route):

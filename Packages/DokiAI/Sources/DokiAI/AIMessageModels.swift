@@ -288,6 +288,15 @@ public struct AIWatchAlongCue: Codable, Sendable, Identifiable, Equatable, Hasha
     }
 }
 
+public enum AITopicDividerKind: String, Codable, Sendable, Equatable, Hashable {
+    /// Manual "新话题", automatic time-gap (>4h / new day), or migrated legacy boundary.
+    case newTopic
+    /// Auto-inserted when chatting from an anime detail / studio / broadcast page context.
+    case contextSwitch
+    /// Auto-inserted when chatting inside the player watch-along drawer.
+    case playerWatchAlong
+}
+
 public struct AIMessageRecord: Codable, Sendable, Identifiable, Equatable, Hashable {
     public var id: String
     public var conversationID: String
@@ -305,6 +314,17 @@ public struct AIMessageRecord: Codable, Sendable, Identifiable, Equatable, Hasha
     public var imageAttachment: AIImageAttachment?
     public var state: AIMessageState
     public var createdAt: Date
+    /// Non-nil on persisted timeline topic divider markers (`role == .system`).
+    public var topicDividerKind: AITopicDividerKind?
+    /// For topic dividers: `true` (default) truncates prior context sent to the LLM;
+    /// `false` keeps model continuity (e.g. episode change within the same anime).
+    public var resetsModelContext: Bool?
+    /// Associated anime subject ID when created from a detail page or player watch-along.
+    public var contextSubjectID: String?
+    /// Associated episode short label (e.g. "第 14 话") when created in player watch-along.
+    public var contextEpisodeLabel: String?
+    /// True when the message or divider originated inside the player watch-along drawer.
+    public var isPlayerMessage: Bool?
 
     public init(
         id: String = UUID().uuidString,
@@ -320,7 +340,12 @@ public struct AIMessageRecord: Codable, Sendable, Identifiable, Equatable, Hasha
         richCards: [AIRichCard] = [],
         imageAttachment: AIImageAttachment? = nil,
         state: AIMessageState = .completed,
-        createdAt: Date = .now
+        createdAt: Date = .now,
+        topicDividerKind: AITopicDividerKind? = nil,
+        resetsModelContext: Bool? = nil,
+        contextSubjectID: String? = nil,
+        contextEpisodeLabel: String? = nil,
+        isPlayerMessage: Bool? = nil
     ) {
         self.id = id
         self.conversationID = conversationID
@@ -336,12 +361,18 @@ public struct AIMessageRecord: Codable, Sendable, Identifiable, Equatable, Hasha
         self.imageAttachment = imageAttachment
         self.state = state
         self.createdAt = createdAt
+        self.topicDividerKind = topicDividerKind
+        self.resetsModelContext = resetsModelContext
+        self.contextSubjectID = contextSubjectID
+        self.contextEpisodeLabel = contextEpisodeLabel
+        self.isPlayerMessage = isPlayerMessage
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, conversationID, role, content, displayContent, reasoningContent
         case modelID, providerKind, personaID, toolStatusNotes, richCards, imageAttachment
         case state, createdAt
+        case topicDividerKind, resetsModelContext, contextSubjectID, contextEpisodeLabel, isPlayerMessage
     }
 
     public init(from decoder: any Decoder) throws {
@@ -360,10 +391,23 @@ public struct AIMessageRecord: Codable, Sendable, Identifiable, Equatable, Hasha
         imageAttachment = try c.decodeIfPresent(AIImageAttachment.self, forKey: .imageAttachment)
         state = try c.decode(AIMessageState.self, forKey: .state)
         createdAt = try c.decode(Date.self, forKey: .createdAt)
+        topicDividerKind = try c.decodeIfPresent(AITopicDividerKind.self, forKey: .topicDividerKind)
+        resetsModelContext = try c.decodeIfPresent(Bool.self, forKey: .resetsModelContext)
+        contextSubjectID = try c.decodeIfPresent(String.self, forKey: .contextSubjectID)
+        contextEpisodeLabel = try c.decodeIfPresent(String.self, forKey: .contextEpisodeLabel)
+        isPlayerMessage = try c.decodeIfPresent(Bool.self, forKey: .isPlayerMessage)
     }
 
     public var visibleText: String {
         displayContent ?? content
+    }
+
+    public var isTopicDivider: Bool {
+        role == .system && topicDividerKind != nil
+    }
+
+    public var breaksModelContext: Bool {
+        isTopicDivider && (resetsModelContext ?? true)
     }
 }
 

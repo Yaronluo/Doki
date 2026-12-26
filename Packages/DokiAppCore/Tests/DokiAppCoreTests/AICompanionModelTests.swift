@@ -3141,4 +3141,188 @@ struct AICompanionModelTests {
         #expect(reply.content == "御坂美琴是《某科学的超电磁炮》的主角，学园都市仅有的七名 Level 5 超能力者之一。")
         #expect(reply.toolStatusNotes == ["已查询站内「御坂美琴」角色档案"])
     }
+
+    @Test("renameConversation trims, persists, preserves ordering, and rejects blank or unknown IDs")
+    func renameConversationBehaviorAndPersistence() throws {
+        let dbURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("doki-ai-rename-\(UUID().uuidString).sqlite")
+        let suiteName = "doki.ai.rename.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let db = DokiUserDB(fileURL: dbURL)
+
+        let olderTime = Date(timeIntervalSince1970: 1_700_000_000)
+        let newerTime = Date(timeIntervalSince1970: 1_700_010_000)
+        let convOlder = AIConversationRecord(id: "conv-older", title: "旧对话", createdAt: olderTime, updatedAt: olderTime)
+        let convNewer = AIConversationRecord(id: "conv-newer", title: "新对话", createdAt: newerTime, updatedAt: newerTime)
+        for rec in [convNewer, convOlder] {
+            let data = try JSONEncoder().encode(rec)
+            db.upsertAIConversationPayload(data, id: rec.id, scope: "device", updatedAt: rec.updatedAt)
+        }
+        db.flush()
+
+        let model = AICompanionModel(
+            defaults: defaults,
+            credentialStore: InMemoryCredentialStore(),
+            userDBProvider: { db },
+            scopeProvider: { "device" }
+        )
+        #expect(model.conversations.map(\.id) == ["conv-newer", "conv-older"])
+
+        // Reject blank / whitespace-only titles and unknown conversation IDs.
+        #expect(model.renameConversation("conv-older", title: "   \n  ") == false)
+        #expect(model.renameConversation("does-not-exist", title: "有效标题") == false)
+        #expect(model.conversations.last?.title == "旧对话")
+
+        // Rename normalizes newlines, trims whitespace, clamps length, and preserves chronological order.
+        let renamed = model.renameConversation("conv-older", title: "  京阿尼代表作\n整理清单  ")
+        #expect(renamed == true)
+        #expect(model.conversations.map(\.id) == ["conv-newer", "conv-older"])
+        #expect(model.conversations.last?.title == "京阿尼代表作 整理清单")
+        #expect(model.conversations.last?.updatedAt == olderTime)
+        db.flush()
+
+        // Persisted title survives fresh model reload from the same DB.
+        let reloaded = AICompanionModel(
+            defaults: defaults,
+            credentialStore: InMemoryCredentialStore(),
+            userDBProvider: { db },
+            scopeProvider: { "device" }
+        )
+        #expect(reloaded.conversations.first(where: { $0.id == "conv-older" })?.title == "京阿尼代表作 整理清单")
+    }
+
+    @Test("Unified timeline migrates legacy sessions without loss, segments LLM context via soft dividers, slices player messages, and searches full history")
+    func unifiedTimelineMigrationDividersPlayerSliceAndSearch() async throws {
+        let dbURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("doki-ai-unified-\(UUID().uuidString).sqlite")
+        let suiteName = "doki.ai.unified.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let db = DokiUserDB(fileURL: dbURL)
+
+        // Seed two legacy conversations in SQLite before enabling unified timeline.
+        let t1 = Date.now.addingTimeInterval(-8 * 3600)
+        let t2 = Date.now.addingTimeInterval(-6 * 3600)
+        let c1 = AIConversationRecord(id: "legacy-1", title: "御坂美琴介绍", createdAt: t1, updatedAt: t1.addingTimeInterval(60))
+        let c2 = AIConversationRecord(id: "legacy-2", title: "高桥李依作品", createdAt: t2, updatedAt: t2.addingTimeInterval(60))
+        for rec in [c1, c2] {
+            db.upsertAIConversationPayload(try JSONEncoder().encode(rec), id: rec.id, scope: "device", updatedAt: rec.updatedAt)
+        }
+        let m1 = AIMessageRecord(id: "lm-1", conversationID: c1.id, role: .user, content: "介绍下御坂美琴", createdAt: t1)
+        let m2 = AIMessageRecord(id: "lm-2", conversationID: c1.id, role: .assistant, content: "常盘台的超电磁炮。", createdAt: t1.addingTimeInterval(10))
+        let m3 = AIMessageRecord(id: "lm-3", conversationID: c2.id, role: .user, content: "聊聊高桥李依", createdAt: t2)
+        let m4 = AIMessageRecord(id: "lm-4", conversationID: c2.id, role: .assistant, content: "配过惠惠和爱蜜莉雅。", createdAt: t2.addingTimeInterval(10))
+        for msg in [m1, m2, m3, m4] {
+            db.upsertAIMessagePayload(try JSONEncoder().encode(msg), id: msg.id, conversationID: msg.conversationID, scope: "device", createdAt: msg.createdAt)
+        }
+        db.flush()
+
+        final class PromptRecorder: @unchecked Sendable {
+            let lock = NSLock()
+            var requests: [[AIChatInputMessage]] = []
+            func record(_ msgs: [AIChatInputMessage]) { lock.withLock { requests.append(msgs) } }
+            func last() -> [AIChatInputMessage] { lock.withLock { requests.last ?? [] } }
+        }
+        let recorder = PromptRecorder()
+        let transport = StubAIHTTPTransport(streamHandler: { req in
+            if let body = req.httpBody,
+               let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+               let rawMsgs = json["messages"] as? [[String: Any]] {
+                let mapped = rawMsgs.compactMap { dict -> AIChatInputMessage? in
+                    guard let roleStr = dict["role"] as? String,
+                          let role = AIRole(rawValue: roleStr),
+                          let content = dict["content"] as? String else { return nil }
+                    return AIChatInputMessage(role: role, text: content)
+                }
+                recorder.record(mapped)
+            }
+            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"明白，这是新回复。\"}}]}\n\ndata: [DONE]\n\n"
+            return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                c.yield(Data(sse.utf8)); c.finish()
+            })
+        })
+
+        let model = AICompanionModel(
+            defaults: defaults,
+            credentialStore: InMemoryCredentialStore(),
+            userDBProvider: { db },
+            scopeProvider: { "device" },
+            client: AIProviderClient(transport: transport),
+            unifiedTimelineEnabled: true
+        )
+        _ = model.saveAPIKey("sk-unified", for: model.activeProfile)
+
+        // 1. Legacy sessions merged into single main timeline with soft divider between them.
+        #expect(model.conversations.count == 1)
+        #expect(model.activeConversationID == AICompanionModel.unifiedConversationID)
+        #expect(model.messages.filter { !$0.isTopicDivider }.map(\.id) == ["lm-1", "lm-2", "lm-3", "lm-4"])
+        #expect(model.messages.contains(where: { $0.isTopicDivider && $0.content == "高桥李依作品" }))
+
+        // 2. Manual new topic divider + undo + dedup.
+        let div = model.startNewTopic()
+        #expect(div != nil)
+        #expect(model.hasTrailingTopicDivider == true)
+        let countAfterFirst = model.messages.count
+        _ = model.startNewTopic(label: "今晚看点啥")
+        #expect(model.messages.count == countAfterFirst) // updated in place, no stacked duplicate
+        #expect(model.messages.last?.content == "今晚看点啥")
+        model.undoTrailingTopicDivider()
+        #expect(model.hasTrailingTopicDivider == false)
+
+        // 3. Player watch-along writes to the same unified timeline and slices cleanly per subject.
+        let ep14Ctx = AIPageContext.player(
+            subjectID: "bgm-railgun",
+            subjectTitle: "某科学的超电磁炮",
+            episodeID: "ep-14",
+            episodeLabel: "第 14 话",
+            episodeTitle: "特别讲习",
+            episodeSort: 14,
+            currentTimeSeconds: 320
+        )
+        model.openPlayerConversation(context: ep14Ctx)
+        #expect(model.activeConversationID == AICompanionModel.unifiedConversationID)
+        model.sendMessage("这画面里是谁？", pageContext: ep14Ctx)
+        for _ in 0..<80 where model.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        // Prior 6h-old legacy history must NOT leak into the player LLM request.
+        let ep14Sent = recorder.last().filter { $0.role != .system }
+        #expect(ep14Sent.count == 1)
+        #expect(ep14Sent.first?.text == "这画面里是谁？")
+
+        // Next episode of the same anime keeps model continuity (visual episode marker only).
+        let ep15Ctx = AIPageContext.player(
+            subjectID: "bgm-railgun",
+            subjectTitle: "某科学的超电磁炮",
+            episodeID: "ep-15",
+            episodeLabel: "第 15 话",
+            episodeTitle: "武装无能力集团",
+            episodeSort: 15,
+            currentTimeSeconds: 120
+        )
+        model.sendMessage("那她这一集为啥黑化了？", pageContext: ep15Ctx)
+        for _ in 0..<80 where model.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let ep15Sent = recorder.last().filter { $0.role != .system }
+        #expect(ep15Sent.count == 3) // ep14 user + ep14 assistant + ep15 user
+
+        // Player slice contains only this anime's watch-along markers & turns (not legacy chats).
+        let railgunSlice = model.playerMessages(forSubjectID: "bgm-railgun")
+        #expect(railgunSlice.filter { !$0.isTopicDivider }.count == 4)
+        #expect(railgunSlice.filter { $0.isTopicDivider }.count == 2)
+        #expect(model.playerMessages(forSubjectID: "bgm-other").isEmpty)
+
+        // Leaving player keeps messages on main timeline so user can continue chatting seamlessly.
+        model.leavePlayerConversation(subjectID: "bgm-railgun", episodeSort: 15)
+        #expect(model.messages.last?.role == .assistant)
+        #expect(model.messages.last?.contextSubjectID == "bgm-railgun")
+
+        // 4. Full-text search locates both migrated legacy messages and recent player messages.
+        #expect(model.searchMessages(query: "御坂美琴").map(\.id) == ["lm-1"])
+        #expect(model.searchMessages(query: "黑化").first?.contextEpisodeLabel == "第 15 话")
+
+        // 5. Deleting a single message removes it cleanly without corrupting timeline.
+        model.deleteMessage("lm-1")
+        #expect(!model.messages.contains(where: { $0.id == "lm-1" }))
+    }
 }

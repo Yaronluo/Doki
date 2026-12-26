@@ -182,6 +182,11 @@ public final class AICompanionModel {
     @ObservationIgnored private var pendingCollectedCards: [(round: Int, card: AIRichCard)] = []
     @ObservationIgnored private var watchAlongGeneration: Int = 0
     @ObservationIgnored private var messageLoadTask: Task<Void, Never>?
+    public static let unifiedConversationID = "doki-main-timeline"
+    public static let autoTopicGapInterval: TimeInterval = 4 * 3600
+
+    public let unifiedTimelineEnabled: Bool
+
     @ObservationIgnored private var conversationPageContexts: [String: AIPageContext] = [:]
     @ObservationIgnored private var connectionTestGeneration: Int = 0
     @ObservationIgnored private var modelDiscoveryGeneration: Int = 0
@@ -195,7 +200,8 @@ public final class AICompanionModel {
         userDBProvider: @escaping () -> DokiUserDB,
         scopeProvider: @escaping () -> String,
         client: AIProviderClient = AIProviderClient(),
-        toolExecutor: (any AICompanionToolExecuting)? = nil
+        toolExecutor: (any AICompanionToolExecuting)? = nil,
+        unifiedTimelineEnabled: Bool = false
     ) {
         self.defaults = defaults
         self.credentialStore = credentialStore
@@ -205,6 +211,7 @@ public final class AICompanionModel {
         self.translationService = AITranslationService(client: client)
         self.sourceDiscoveryService = AISourceDiscoveryService()
         self.toolExecutor = toolExecutor
+        self.unifiedTimelineEnabled = unifiedTimelineEnabled
         hydrateProfiles()
         hydratePrivacyPreferences()
         reloadForCurrentScopeIfNeeded(force: true)
@@ -1348,15 +1355,488 @@ public final class AICompanionModel {
         let loaded = db.loadAIConversationPayloads(scope: scope)
             .compactMap { try? decoder.decode(AIConversationRecord.self, from: $0) }
             .sorted { $0.updatedAt > $1.updatedAt }
-        conversations = loaded
 
-        if let first = loaded.first {
-            activeConversationID = first.id
-            messages = []
-            loadMessagesForConversation(conversationID: first.id, scope: scope)
+        if unifiedTimelineEnabled {
+            hydrateUnifiedTimeline(from: loaded, scope: scope)
         } else {
-            activeConversationID = nil
-            messages = []
+            conversations = loaded
+            if let first = loaded.first {
+                activeConversationID = first.id
+                messages = []
+                loadMessagesForConversation(conversationID: first.id, scope: scope)
+            } else {
+                activeConversationID = nil
+                messages = []
+            }
+        }
+    }
+
+    /// Merges any legacy multi-conversation history into a single continuous main timeline
+    /// (`doki-main-timeline`), inserting soft `newTopic` dividers between former sessions so
+    /// zero history is ever lost while keeping LLM context cleanly segmented.
+    private func hydrateUnifiedTimeline(from loaded: [AIConversationRecord], scope: String) {
+        let db = userDBProvider()
+        let legacyConversations = loaded.filter { $0.id != Self.unifiedConversationID }
+
+        if legacyConversations.isEmpty {
+            conversations = loaded
+            activeConversationID = Self.unifiedConversationID
+            if loaded.contains(where: { $0.id == Self.unifiedConversationID }) {
+                messages = []
+                loadMessagesForConversation(conversationID: Self.unifiedConversationID, scope: scope)
+            } else {
+                messages = []
+            }
+            return
+        }
+
+        // Migrate legacy sessions + any existing unified messages into one chronological stream.
+        let orderedSessions = loaded.sorted { $0.createdAt < $1.createdAt }
+        var mergedMessages: [AIMessageRecord] = []
+        var earliestDate: Date = orderedSessions.first?.createdAt ?? .now
+        var latestDate: Date = orderedSessions.last?.updatedAt ?? .now
+        var latestPersonaID: String? = activePersonaID
+
+        for session in orderedSessions {
+            let sessionMessages = loadMessagesFromDB(conversationID: session.id, scope: scope)
+            guard !sessionMessages.isEmpty else { continue }
+            if let firstDate = sessionMessages.first?.createdAt, firstDate < earliestDate {
+                earliestDate = firstDate
+            }
+            if let lastDate = sessionMessages.last?.createdAt, lastDate > latestDate {
+                latestDate = lastDate
+            }
+            if let pid = session.personaID, !pid.isEmpty {
+                latestPersonaID = pid
+            }
+
+            if !mergedMessages.isEmpty,
+               mergedMessages.last?.isTopicDivider != true,
+               sessionMessages.first?.isTopicDivider != true {
+                let firstTs = sessionMessages.first?.createdAt ?? session.createdAt
+                let dividerLabel: String = {
+                    let trimmed = session.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty || trimmed == "新对话" || trimmed == "主对话" {
+                        return "新话题"
+                    }
+                    return trimmed
+                }()
+                let divider = AIMessageRecord(
+                    conversationID: Self.unifiedConversationID,
+                    role: .system,
+                    content: dividerLabel,
+                    state: .completed,
+                    createdAt: firstTs.addingTimeInterval(-0.001),
+                    topicDividerKind: .newTopic,
+                    resetsModelContext: true
+                )
+                mergedMessages.append(divider)
+            }
+
+            for var msg in sessionMessages {
+                msg.conversationID = Self.unifiedConversationID
+                mergedMessages.append(msg)
+            }
+        }
+
+        let unifiedRecord = AIConversationRecord(
+            id: Self.unifiedConversationID,
+            title: "主对话",
+            personaID: latestPersonaID,
+            createdAt: earliestDate,
+            updatedAt: latestDate
+        )
+        persistConversation(unifiedRecord, scope: scope)
+        for msg in mergedMessages {
+            persistMessage(msg, scope: scope)
+        }
+        for legacy in legacyConversations {
+            db.deleteAIConversation(id: legacy.id, scope: scope)
+        }
+        db.flush()
+
+        conversations = [unifiedRecord]
+        activeConversationID = Self.unifiedConversationID
+        messages = mergedMessages
+    }
+
+    public var hasTrailingTopicDivider: Bool {
+        messages.last?.isTopicDivider == true
+    }
+
+    public var hasSubstantiveMessages: Bool {
+        messages.contains(where: { !$0.isTopicDivider })
+    }
+
+    /// Updates the live page context banner without clearing or replacing the main timeline.
+    public func stagePageContext(_ context: AIPageContext?) {
+        reloadForCurrentScopeIfNeeded()
+        activePageContext = context
+    }
+
+    /// Appends a soft topic divider marker on the timeline that truncates LLM context
+    /// without clearing visible chat history.
+    @discardableResult
+    public func startNewTopic(
+        label: String? = nil,
+        kind: AITopicDividerKind = .newTopic,
+        context: AIPageContext? = nil,
+        resetsModelContext: Bool = true
+    ) -> AIMessageRecord? {
+        reloadForCurrentScopeIfNeeded()
+        if isStreaming {
+            stopStreaming()
+        }
+        lastChatError = nil
+        activePageContext = context
+        let scope = currentScope()
+        let conversationID = ensureActiveTimelineConversationID(scope: scope, now: .now)
+        hydratePendingMessageLoadIfNeeded(conversationID: conversationID, scope: scope)
+
+        let meta = Self.contextMetadata(for: context)
+        let resolvedLabel: String = {
+            if let label, !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return label.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if let contextLabel = Self.defaultDividerLabel(for: context) {
+                return contextLabel
+            }
+            return "新话题"
+        }()
+
+        // Keep empty timelines clean (no leading orphan divider).
+        guard hasSubstantiveMessages else { return nil }
+
+        // Avoid stacking duplicate consecutive dividers; update the trailing one in place.
+        if let lastIdx = messages.indices.last, messages[lastIdx].isTopicDivider {
+            messages[lastIdx].content = resolvedLabel
+            messages[lastIdx].topicDividerKind = kind
+            messages[lastIdx].resetsModelContext = resetsModelContext
+            messages[lastIdx].contextSubjectID = meta.subjectID
+            messages[lastIdx].contextEpisodeLabel = meta.episodeLabel
+            messages[lastIdx].isPlayerMessage = meta.isPlayer ? true : nil
+            messages[lastIdx].createdAt = .now
+            persistMessage(messages[lastIdx], scope: scope)
+            return messages[lastIdx]
+        }
+
+        let divider = AIMessageRecord(
+            conversationID: conversationID,
+            role: .system,
+            content: resolvedLabel,
+            state: .completed,
+            createdAt: .now,
+            topicDividerKind: kind,
+            resetsModelContext: resetsModelContext,
+            contextSubjectID: meta.subjectID,
+            contextEpisodeLabel: meta.episodeLabel,
+            isPlayerMessage: meta.isPlayer ? true : nil
+        )
+        messages.append(divider)
+        persistMessage(divider, scope: scope)
+        return divider
+    }
+
+    /// Removes an unused trailing topic divider so the user can seamlessly continue the prior context.
+    public func undoTrailingTopicDivider() {
+        reloadForCurrentScopeIfNeeded()
+        guard !isStreaming, let last = messages.last, last.isTopicDivider else { return }
+        let scope = currentScope()
+        messages.removeLast()
+        userDBProvider().deleteAIMessage(id: last.id, scope: scope)
+    }
+
+    /// Deletes a single message from the timeline and cleans up any adjacent redundant dividers.
+    public func deleteMessage(_ id: String) {
+        reloadForCurrentScopeIfNeeded()
+        guard let idx = messages.firstIndex(where: { $0.id == id }) else { return }
+        if isStreaming, activeStream.messageID == id {
+            stopStreaming()
+        }
+        let scope = currentScope()
+        let removed = messages.remove(at: idx)
+        userDBProvider().deleteAIMessage(id: removed.id, scope: scope)
+        pruneRedundantTopicDividers(scope: scope)
+    }
+
+    /// Returns the watch-along slice of the unified timeline belonging to a specific anime.
+    public func playerMessages(forSubjectID subjectID: String) -> [AIMessageRecord] {
+        messages.filter { msg in
+            msg.isPlayerMessage == true && msg.contextSubjectID == subjectID
+        }
+    }
+
+    /// Full-text search across substantive timeline messages (body, rich cards, persona, episode tag).
+    /// Returns newest matches first.
+    public func searchMessages(query: String) -> [AIMessageRecord] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        var results: [AIMessageRecord] = []
+        for msg in messages.reversed() {
+            guard !msg.isTopicDivider else { continue }
+            if msg.visibleText.localizedCaseInsensitiveContains(trimmed) {
+                results.append(msg)
+                continue
+            }
+            if let ep = msg.contextEpisodeLabel, ep.localizedCaseInsensitiveContains(trimmed) {
+                results.append(msg)
+                continue
+            }
+            if msg.role == .assistant,
+               persona(for: msg.personaID).name.localizedCaseInsensitiveContains(trimmed) {
+                results.append(msg)
+                continue
+            }
+            if msg.richCards.contains(where: { Self.richCardMatches($0, query: trimmed) }) {
+                results.append(msg)
+            }
+        }
+        return results
+    }
+
+    private static func richCardMatches(_ card: AIRichCard, query: String) -> Bool {
+        switch card {
+        case .subject(let s):
+            return s.title.localizedCaseInsensitiveContains(query)
+                || (s.originalTitle?.localizedCaseInsensitiveContains(query) ?? false)
+                || (s.subtitle?.localizedCaseInsensitiveContains(query) ?? false)
+        case .studio(let st):
+            return st.name.localizedCaseInsensitiveContains(query)
+                || (st.subtitle?.localizedCaseInsensitiveContains(query) ?? false)
+        case .credit(let c):
+            return c.name.localizedCaseInsensitiveContains(query)
+                || (c.aliases?.contains(where: { $0.localizedCaseInsensitiveContains(query) }) ?? false)
+                || (c.subtitle?.localizedCaseInsensitiveContains(query) ?? false)
+        case .sourceCandidate(let sc):
+            return sc.suggestedName.localizedCaseInsensitiveContains(query)
+                || sc.url.localizedCaseInsensitiveContains(query)
+        case .sourceDoctor(let sd):
+            return sd.subjectTitle.localizedCaseInsensitiveContains(query)
+                || sd.headline.localizedCaseInsensitiveContains(query)
+                || sd.detail.localizedCaseInsensitiveContains(query)
+        case .seriesRoadmap(let sr):
+            return sr.seriesTitle.localizedCaseInsensitiveContains(query)
+        case .castOverlap(let co):
+            return co.subjectTitle.localizedCaseInsensitiveContains(query)
+                || co.items.contains(where: { $0.personName.localizedCaseInsensitiveContains(query) })
+        case .reviewDraft(let rd):
+            return rd.subjectTitle.localizedCaseInsensitiveContains(query)
+                || rd.draftText.localizedCaseInsensitiveContains(query)
+        case .watchReport(let wr):
+            return wr.periodTitle.localizedCaseInsensitiveContains(query)
+                || wr.headline.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    private func pruneRedundantTopicDividers(scope: String) {
+        var i = 0
+        while i < messages.count {
+            let current = messages[i]
+            guard current.isTopicDivider else {
+                i += 1
+                continue
+            }
+            let isLeadingOrphan = (i == 0 && !(current.isPlayerMessage ?? false))
+            let isConsecutiveDuplicate = (i + 1 < messages.count && messages[i + 1].isTopicDivider)
+            let isTrailingAfterDelete = (i == messages.count - 1 && !hasSubstantiveMessages)
+            if isLeadingOrphan || isConsecutiveDuplicate || isTrailingAfterDelete {
+                let removed = messages.remove(at: i)
+                userDBProvider().deleteAIMessage(id: removed.id, scope: scope)
+            } else {
+                i += 1
+            }
+        }
+    }
+
+    private func ensureActiveTimelineConversationID(scope: String, now: Date) -> String {
+        if unifiedTimelineEnabled {
+            let id = Self.unifiedConversationID
+            activeConversationID = id
+            if !conversations.contains(where: { $0.id == id }) {
+                let mainRecord = AIConversationRecord(
+                    id: id,
+                    title: "主对话",
+                    personaID: activePersona.id,
+                    createdAt: now,
+                    updatedAt: now
+                )
+                conversations.insert(mainRecord, at: 0)
+                persistConversation(mainRecord, scope: scope)
+            }
+            return id
+        }
+        if let existing = activeConversationID, conversations.contains(where: { $0.id == existing }) {
+            return existing
+        }
+        let newConv = AIConversationRecord(
+            title: "新对话",
+            personaID: activePersona.id,
+            createdAt: now,
+            updatedAt: now
+        )
+        conversations.insert(newConv, at: 0)
+        activeConversationID = newConv.id
+        persistConversation(newConv, scope: scope)
+        return newConv.id
+    }
+
+    private static func contextMetadata(for pageContext: AIPageContext?) -> (subjectID: String?, episodeLabel: String?, isPlayer: Bool) {
+        guard let pageContext else { return (nil, nil, false) }
+        switch pageContext {
+        case .player(let subjectID, _, _, let episodeLabel, _, _, _):
+            return (subjectID, episodeLabel, true)
+        case .subject(let id, _, _, _, _, _, _, _, _):
+            return (id, nil, false)
+        case .studio, .broadcast:
+            return (nil, nil, false)
+        }
+    }
+
+    private static func defaultDividerLabel(for pageContext: AIPageContext?) -> String? {
+        guard let pageContext else { return nil }
+        switch pageContext {
+        case .player(_, let subjectTitle, _, let episodeLabel, _, _, _):
+            return "陪看 · 《\(subjectTitle)》\(episodeLabel)"
+        case .subject(_, let title, _, _, _, _, _, _, _):
+            return "关于《\(title)》"
+        case .studio(_, _, let name, _):
+            return "关于厂牌 · \(name)"
+        case .broadcast(_, let dateLabel, _):
+            return "\(dateLabel)放送"
+        }
+    }
+
+    private func insertAutomaticTopicDividerIfNeeded(
+        conversationID: String,
+        scope: String,
+        effectiveContext: AIPageContext?,
+        now: Date
+    ) {
+        guard unifiedTimelineEnabled else { return }
+        let meta = Self.contextMetadata(for: effectiveContext)
+
+        // When the very first message on an empty timeline comes from the player drawer,
+        // tag it with a subtle player watch-along header so it stands out in the main timeline.
+        guard let lastReal = messages.last(where: { !$0.isTopicDivider }) else {
+            if meta.isPlayer, let label = Self.defaultDividerLabel(for: effectiveContext),
+               messages.last?.isTopicDivider != true {
+                let divider = AIMessageRecord(
+                    conversationID: conversationID,
+                    role: .system,
+                    content: label,
+                    state: .completed,
+                    createdAt: now.addingTimeInterval(-0.001),
+                    topicDividerKind: .playerWatchAlong,
+                    resetsModelContext: true,
+                    contextSubjectID: meta.subjectID,
+                    contextEpisodeLabel: meta.episodeLabel,
+                    isPlayerMessage: true
+                )
+                messages.append(divider)
+                persistMessage(divider, scope: scope)
+            }
+            return
+        }
+
+        // Respect an explicit trailing divider the user just placed; only enrich it if a
+        // player/subject context arrived afterwards.
+        if let lastIdx = messages.indices.last, messages[lastIdx].isTopicDivider {
+            if meta.isPlayer, messages[lastIdx].isPlayerMessage != true {
+                messages[lastIdx].content = Self.defaultDividerLabel(for: effectiveContext) ?? messages[lastIdx].content
+                messages[lastIdx].topicDividerKind = .playerWatchAlong
+                messages[lastIdx].contextSubjectID = meta.subjectID
+                messages[lastIdx].contextEpisodeLabel = meta.episodeLabel
+                messages[lastIdx].isPlayerMessage = true
+                persistMessage(messages[lastIdx], scope: scope)
+            } else if case .subject(let sid, let title, _, _, _, _, _, _, _) = effectiveContext,
+                      messages[lastIdx].contextSubjectID == nil,
+                      messages[lastIdx].content == "新话题" {
+                messages[lastIdx].content = "关于《\(title)》"
+                messages[lastIdx].topicDividerKind = .contextSwitch
+                messages[lastIdx].contextSubjectID = sid
+                persistMessage(messages[lastIdx], scope: scope)
+            }
+            return
+        }
+
+        let isTimeGap = now.timeIntervalSince(lastReal.createdAt) >= Self.autoTopicGapInterval
+            || !Calendar.current.isDate(lastReal.createdAt, inSameDayAs: now)
+
+        var newDivider: AIMessageRecord?
+
+        if meta.isPlayer, let label = Self.defaultDividerLabel(for: effectiveContext) {
+            let sameAnimePlayer = (lastReal.isPlayerMessage == true && lastReal.contextSubjectID == meta.subjectID)
+            if !sameAnimePlayer || isTimeGap {
+                newDivider = AIMessageRecord(
+                    conversationID: conversationID,
+                    role: .system,
+                    content: label,
+                    state: .completed,
+                    createdAt: now.addingTimeInterval(-0.001),
+                    topicDividerKind: .playerWatchAlong,
+                    resetsModelContext: true,
+                    contextSubjectID: meta.subjectID,
+                    contextEpisodeLabel: meta.episodeLabel,
+                    isPlayerMessage: true
+                )
+            } else if lastReal.contextEpisodeLabel != meta.episodeLabel {
+                // Same anime, next episode: insert a visual episode marker while preserving
+                // continuity so earlier episode context still helps answer follow-ups.
+                newDivider = AIMessageRecord(
+                    conversationID: conversationID,
+                    role: .system,
+                    content: label,
+                    state: .completed,
+                    createdAt: now.addingTimeInterval(-0.001),
+                    topicDividerKind: .playerWatchAlong,
+                    resetsModelContext: false,
+                    contextSubjectID: meta.subjectID,
+                    contextEpisodeLabel: meta.episodeLabel,
+                    isPlayerMessage: true
+                )
+            }
+        } else if case .subject(let sid, let title, _, _, _, _, _, _, _) = effectiveContext {
+            if lastReal.contextSubjectID != sid || isTimeGap {
+                newDivider = AIMessageRecord(
+                    conversationID: conversationID,
+                    role: .system,
+                    content: "关于《\(title)》",
+                    state: .completed,
+                    createdAt: now.addingTimeInterval(-0.001),
+                    topicDividerKind: .contextSwitch,
+                    resetsModelContext: true,
+                    contextSubjectID: sid
+                )
+            }
+        } else if case .studio(_, _, let name, _) = effectiveContext {
+            let label = "关于厂牌 · \(name)"
+            let latestDividerLabel = messages.last(where: { $0.isTopicDivider })?.content
+            if latestDividerLabel != label || isTimeGap {
+                newDivider = AIMessageRecord(
+                    conversationID: conversationID,
+                    role: .system,
+                    content: label,
+                    state: .completed,
+                    createdAt: now.addingTimeInterval(-0.001),
+                    topicDividerKind: .contextSwitch,
+                    resetsModelContext: true
+                )
+            }
+        } else if isTimeGap {
+            newDivider = AIMessageRecord(
+                conversationID: conversationID,
+                role: .system,
+                content: "新话题",
+                state: .completed,
+                createdAt: now.addingTimeInterval(-0.001),
+                topicDividerKind: .newTopic,
+                resetsModelContext: true
+            )
+        }
+
+        if let divider = newDivider {
+            messages.append(divider)
+            persistMessage(divider, scope: scope)
         }
     }
 
@@ -1385,6 +1865,10 @@ public final class AICompanionModel {
     /// otherwise starts a fresh player conversation so unrelated main-chat history never leaks in.
     public func openPlayerConversation(context: AIPageContext) {
         reloadForCurrentScopeIfNeeded()
+        if unifiedTimelineEnabled {
+            activePageContext = context
+            return
+        }
         guard case .player(let subjectID, _, _, _, _, _, _) = context else {
             activePageContext = context
             return
@@ -1477,6 +1961,23 @@ public final class AICompanionModel {
         }
     }
 
+    @discardableResult
+    public func renameConversation(_ id: String, title rawTitle: String) -> Bool {
+        reloadForCurrentScopeIfNeeded()
+        let normalized = rawTitle
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return false }
+        guard let idx = conversations.firstIndex(where: { $0.id == id }) else { return false }
+        let clamped = String(normalized.prefix(60))
+        guard conversations[idx].title != clamped else { return true }
+        conversations[idx].title = clamped
+        persistConversation(conversations[idx], scope: currentScope())
+        return true
+    }
+
     public func deleteConversation(_ id: String) {
         reloadForCurrentScopeIfNeeded()
         if activeConversationID == id {
@@ -1556,9 +2057,20 @@ public final class AICompanionModel {
         lastChatError = nil
         let now = Date.now
         let persona = activePersona
+        let effectiveContext = pageContext ?? activePageContext
+        let meta = Self.contextMetadata(for: effectiveContext)
 
         let conversationID: String
-        if let existing = activeConversationID, conversations.contains(where: { $0.id == existing }) {
+        if unifiedTimelineEnabled {
+            conversationID = ensureActiveTimelineConversationID(scope: scope, now: now)
+            hydratePendingMessageLoadIfNeeded(conversationID: conversationID, scope: scope)
+            insertAutomaticTopicDividerIfNeeded(
+                conversationID: conversationID,
+                scope: scope,
+                effectiveContext: effectiveContext,
+                now: now
+            )
+        } else if let existing = activeConversationID, conversations.contains(where: { $0.id == existing }) {
             conversationID = existing
         } else {
             let titleSource = displayText ?? effectiveText
@@ -1585,13 +2097,16 @@ public final class AICompanionModel {
             personaID: persona.id,
             imageAttachment: imageAttachment,
             state: .completed,
-            createdAt: now
+            createdAt: now,
+            contextSubjectID: meta.subjectID,
+            contextEpisodeLabel: meta.episodeLabel,
+            isPlayerMessage: meta.isPlayer ? true : nil
         )
         messages.append(userMessage)
         persistMessage(userMessage, scope: scope)
         touchConversation(id: conversationID, scope: scope, titleIfDefault: displayText ?? effectiveText, personaID: persona.id)
 
-        startAssistantTurn(conversationID: conversationID, scope: scope, pageContext: pageContext ?? activePageContext)
+        startAssistantTurn(conversationID: conversationID, scope: scope, pageContext: effectiveContext)
     }
 
     public func retryLastMessage() {
@@ -1841,6 +2356,7 @@ public final class AICompanionModel {
             : []
 
         let assistantID = UUID().uuidString
+        let turnMeta = Self.contextMetadata(for: pageContext)
         let placeholder = AIMessageRecord(
             id: assistantID,
             conversationID: conversationID,
@@ -1853,7 +2369,10 @@ public final class AICompanionModel {
             toolStatusNotes: [],
             richCards: [],
             state: .streaming,
-            createdAt: .now
+            createdAt: .now,
+            contextSubjectID: turnMeta.subjectID,
+            contextEpisodeLabel: turnMeta.episodeLabel,
+            isPlayerMessage: turnMeta.isPlayer ? true : nil
         )
         messages.append(placeholder)
 
@@ -2173,7 +2692,10 @@ public final class AICompanionModel {
                         providerKind: profile.providerKind,
                         personaID: partner.id,
                         state: .streaming,
-                        createdAt: .now
+                        createdAt: .now,
+                        contextSubjectID: turnMeta.subjectID,
+                        contextEpisodeLabel: turnMeta.episodeLabel,
+                        isPlayerMessage: turnMeta.isPlayer ? true : nil
                     )
                     self.messages.append(partnerPlaceholder)
 
@@ -2312,7 +2834,14 @@ public final class AICompanionModel {
         maxHistoryCharacters: Int,
         personaName: (String?) -> String = { _ in "" }
     ) -> [AIChatInputMessage] {
-        let eligibleHistory = messages.filter { msg in
+        // Soft topic dividers truncate prior LLM context while preserving full visible history.
+        let activeSlice: [AIMessageRecord]
+        if let lastResetIndex = messages.lastIndex(where: { $0.breaksModelContext }) {
+            activeSlice = Array(messages[(lastResetIndex + 1)...])
+        } else {
+            activeSlice = messages
+        }
+        let eligibleHistory = activeSlice.filter { msg in
             guard msg.role == .user || msg.role == .assistant else { return false }
             if msg.role == .assistant {
                 if case .failed = msg.state { return false }

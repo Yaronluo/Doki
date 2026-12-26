@@ -2,6 +2,48 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-17）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2026-12-26 · IOS-AI-UNIFIED-TIMELINE-001 · iOS 看板娘升级为 Muse 式全局单一主对话流与播放器同源切片
+
+- 需求与背景：用户进一步审视私人助理产品范式，确认看板娘更适合类似 Muse 的「单一持续主对话流」（不区分多会话文件夹/历史列表），同时要求播放器陪看同源写入主时间线、在陪看抽屉内按当前番剧切片展示，全局共用一条主时间线（不同契约角色气泡各自标识）。
+- 核心改动：
+  - **消息模型扩展（[`AIMessageModels.swift`](../../Packages/DokiAI/Sources/DokiAI/AIMessageModels.swift)）**：新增 `AITopicDividerKind`（`newTopic` / `contextSwitch` / `playerWatchAlong`）及 `AIMessageRecord` 五项向后兼容可选字段（`topicDividerKind`、`resetsModelContext`、`contextSubjectID`、`contextEpisodeLabel`、`isPlayerMessage`），提供 `isTopicDivider` 与 `breaksModelContext` 语义属性，零破坏旧 JSON 解码。
+  - **单一主线与软上下文引擎（[`AICompanionModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AICompanionModel.swift)、[`AppModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AppModel.swift)）**：
+    - `AppModel` 开启 `unifiedTimelineEnabled: true`，启动加载时自动把旧多会话按时间顺序零丢失合并进 `doki-main-timeline` 并在原会话间插入软分隔线。
+    - `buildWorkingMessages` 严格从最近一条 `breaksModelContext == true` 分隔线之后截取历史发给大模型，既保留完整可回看时间线，又防止跨话题串台与 Token 浪费。
+    - 新增 `stagePageContext`、`startNewTopic`（防重复堆叠）、`undoTrailingTopicDivider`、`deleteMessage`（自动清理冗余分隔线）、`playerMessages(forSubjectID:)` 与 `searchMessages(query:)`（覆盖正文、全部 9 类富卡片、发言角色与陪看集标）；`sendMessage` 自动在跨 4 小时/跨自然日、详情页换番或进入播放器陪看时落分隔线，同部番剧连播跨集插入 `resetsModelContext: false` 视觉小节标保持剧情连续。
+    - `openPlayerConversation` / `leavePlayerConversation` 在单主线下不再另建/切换空白会话，退出播放器后陪看问答自然接在主时间线最底部。
+  - **iOS 主聊天页、半屏入口与播放器陪看抽屉（[`IOSAIChatView.swift`](../../App/iOS/Screens/IOSAIChatView.swift)、[`IOSRootView.swift`](../../App/iOS/IOSRootView.swift)、[`IOSPlayerAICompanionDrawer.swift`](../../App/iOS/Player/IOSPlayerAICompanionDrawer.swift)）**：
+    - 移除多会话历史侧边栏抽屉；顶栏左上角换为 `44×44` 液态玻璃轻搜索钮，点击在顶栏下方原地展开自适应高度的 `IOSAIChatInlineSearchPanel`（≤ 3 条紧贴内容零留白），点选命中结果自动扩窗滚动至目标消息并触发 1.8 秒樱花色脉冲高光描边；右上角换为「开启新话题」（`plus.bubble`），原地落分隔线并附可撤销 `×` 与轻巧快捷话题胶囊；单条消息长按菜单补齐破坏性「删除」。
+    - 详情/厂牌/放送半屏入口改调 `stagePageContext` 不再清空主时间线；播放器陪看抽屉改为读取 `ai.playerMessages(forSubjectID:)` 同源切片，渲染暗色集数小节胶囊并屏蔽主线无关日常消息，右上角改「开启新陪看话题」。
+  - **测试与首轮看图精修（[`AICompanionModelTests.swift`](../../Packages/DokiAppCore/Tests/DokiAppCoreTests/AICompanionModelTests.swift)、[`AICompanionIOSTests.swift`](../../App/iOSTests/AICompanionIOSTests.swift)、[`AICompanionWalkthroughUITests.swift`](../../App/iOSUITests/AICompanionWalkthroughUITests.swift)）**：新增 `unifiedTimelineMigrationDividersPlayerSliceAndSearch` 主机单测、多组浅/深色单主线分隔线/轻搜索/播放器切片快照与 `testAIUnifiedTimelineSearchAndNewTopic` 端到端 UITest；首轮实看截图后修复陪看分隔胶囊被左右发丝线挤压截断（补 `.layoutPriority(1)`）与少量搜索结果下方留白（≤ 3 条改紧凑 `VStack`）。
+- 验证：
+  - 主机共享包（`python3 scripts/acceptance.py test IOS-AI-UNIFIED-TIMELINE-001 --host`）：`DokiAI` **33/33**、`DokiAppCore` **272/272** 全绿。
+  - iOS 单元测试与快照（`DokiiOSTests/AICompanionIOSTests`）：**12/12** 全绿（`runs/xctest-c5864bfe6091.json`）。
+  - iOS 交互 UITest（`DokiiOSUITests/AICompanionWalkthroughUITests/testAIUnifiedTimelineSearchAndNewTopic`）：**1/1** 浅/深色全绿（`runs/xctest-8aec83b18918.json`）。
+  - macOS 构建（`scripts/mac-lane.sh build-app`）：**BUILD SUCCEEDED**。
+  - 终图实看：实看浅/深色单一主线分隔线、轻搜索紧凑浮窗、真实模拟器浅/深色新话题+撤销+搜索跳转樱花脉冲高光及播放器同源切片 Markdown 截图（夹具数据），确认无截断、无多余空白、无无关主线泄露。
+  - 收口门禁：`acceptance.py review` / `acceptance.py check IOS-AI-UNIFIED-TIMELINE-001`（`verified`）、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check` 全绿。
+
+## 2026-12-26 · IOS-AI-HISTORY-DRAWER-001 · iOS 看板娘历史对话重设计为左侧滑出液态玻璃侧边栏
+
+- 需求与背景：用户截图反馈点击看板娘聊天页左上角 `=` 按钮后，历史对话卡片却从屏幕最底部弹出半屏，空间因果割裂；且旧版 `.sheet` + `.insetGrouped` 存在顶栏与拖拽条拥挤、列表留白失衡、每行重复 36pt 头像制造噪音、整行浅粉选中底发脏、底部孤零零飘着「左滑可删除对话」补丁小字以及缺少搜索与重命名等问题。
+- 方案确认与核心改动：
+  - **持久化重命名接口（[`AICompanionModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AICompanionModel.swift)、[`AICompanionModelTests.swift`](../../Packages/DokiAppCore/Tests/DokiAppCoreTests/AICompanionModelTests.swift)）**：新增 `renameConversation(_ id: String, title:)`，折叠换行并裁剪首尾空白（上限 60 字）、拒绝空白标题与未知 ID、保持原时间顺序稳定不篡改 `updatedAt` 并落盘 SQLite；补齐持久化单测 `renameConversationBehaviorAndPersistence`。
+  - **左侧滑出液态玻璃抽屉容器（[`IOSAIChatView.swift`](../../App/iOS/Screens/IOSAIChatView.swift)）**：移除底部 `.sheet(isPresented: $showConversationsSheet)`，在 `IOSAIChatView` 容器内改用自适应宽度（`82%`，范围 `268–324pt`）左侧滑出抽屉 `IOSAIConversationsDrawer`，全屏与半屏上下文态统一可用无 sheet 套娃；主聊天层轻柔右移并叠加柔和遮罩，支持点击右侧遮罩、遮罩/顶底栏向左拖动收起与全屏态左边缘右滑拉出（手势避让 `List` 区域确保原生左滑删除零冲突），全面遵循 `dokiReduceMotion`、`dokiReduceTransparency` 与 `dokiPureBlackDark`。
+  - **抽屉排版重设计（[`IOSAIChatView.swift`](../../App/iOS/Screens/IOSAIChatView.swift)）**：
+    - 顶栏改为胶囊搜索框（支持按对话标题与角色名实时过滤）+ 等高 `38×38` 玻璃新建圆钮（无对话时收为轻量标题 + 新建）。
+    - 新增确定性时间分组工具 `IOSAIHistoryGrouping`（`今天` / `昨天` / `最近 7 天` / `更早` 与紧凑时间戳），改用通透 `List(.plain)` 消除顶部大留白。
+    - 单角色场景去除每行重复 36pt 大头像，仅在历史跨多个契约角色时于副标按需显示 `14pt` 迷你头像与角色名；选中行改用 `12pt` 连续圆角霜面玻璃胶囊 + 内侧 `3×18pt` 樱花细竖条，且首轮看图后将分组头与选中/未选中标题左边缘像素级对齐。
+    - 移除底部「左滑可删除对话」补丁文案，保留原生左滑红底删除（显式 `.tint(.red)`，无外层矩形套娃）并补齐长按 `.contextMenu`（重命名 / 删除）+ 原生 `.alert` 重命名弹窗；底部贴合安全区增加当前看板娘头像/名称/当前模型名 + 设置齿轮快捷锚点。
+  - **快照与交互测试（[`AICompanionIOSTests.swift`](../../App/iOSTests/AICompanionIOSTests.swift)、[`AICompanionWalkthroughUITests.swift`](../../App/iOSUITests/AICompanionWalkthroughUITests.swift)）**：新增整页抽屉展开浅/深色、多角色、搜索命中、搜索无结果、大字号与空态快照，以及 `IOSAIHistoryGrouping` 分组与搜索过滤断言；更新左滑删除 UITest 精准定位 `ios-ai-history-row-*` 对话行（修复 `app.cells.firstMatch` 误中 26pt 分组头）并验证点击右侧遮罩 `ios-ai-drawer-scrim` 干净收起。
+- 验证：
+  - 主机共享包（`python3 scripts/acceptance.py test IOS-AI-HISTORY-DRAWER-001 --host`）：`DokiAppCore` **271/271** 全绿（首次运行出现 1 次无关 `StudioProfileModelTests` 熔断时序偶发失败，重跑全绿）。
+  - iOS 单元测试与快照（`scripts/ios-lane.sh --task IOS-AI-HISTORY-DRAWER-001 verify --skip-opt-in -- -only-testing:DokiiOSTests/AICompanionIOSTests`）：**12/12** 全绿（首次运行暴露 `isDateInYesterday` 依赖系统实时时钟而非传入锚点 `now`，已根治为相对 `startOfYesterday` 比对后全绿）。
+  - iOS 左滑删除与遮罩收起 UITest（`scripts/ios-lane.sh --task IOS-AI-HISTORY-DRAWER-001 verify --skip-opt-in -- -only-testing:DokiiOSUITests/AICompanionWalkthroughUITests/testAISwipeDeleteRevealsRedDestructiveActionWithoutOuterBox`）：**1/1** 深浅色全绿。
+  - macOS 构建（`scripts/mac-lane.sh build-app`）：**BUILD SUCCEEDED**。
+  - 终图实看：实看浅/深色全屏抽屉（单角色与多角色）、搜索命中/无结果、大字号、空态与真实模拟器浅/深色左滑红底删除截图（夹具数据），确认左侧贴合安全区、标题与分组头左缘严格对齐、左滑露出原生红底删除胶囊无外层套娃。
+  - 收口门禁：`acceptance.py review` / `acceptance.py check IOS-AI-HISTORY-DRAWER-001`（`verified`）、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`local-cleanup.sh --check` 全绿。
+
 ## 2026-12-26 · IOS-AI-STREAMING-UX-PERF-001 · 重构 iOS 看板娘流式思考/工具面板并根治掉帧与思考区消失跳动
 
 - 需求与背景：用户截图反馈 iOS 看板娘生成阶段气泡内上下叠放两排三点与矛盾文案（「深度思考中 · 已完成 1 项查询」+「正在生成回复…」），且 Agent 页面普遍卡顿掉帧，尤其展开思考内容上下滑动时非常卡，思考内容还会不断消失重现。
@@ -913,61 +955,3 @@
   - macOS：`scripts/mac-lane.sh --task LIBRARY-ACTIVITY-SORT-001 verify --skip-opt-in -- -only-testing:DokiMacTests/BrowseModelTests` **12/12**（`runs/xctest-7e9feec70f47.json`）。
   - iOS 模拟器：`scripts/ios-lane.sh --task LIBRARY-ACTIVITY-SORT-001 verify --skip-build --skip-opt-in -- -only-testing:DokiiOSTests/BrowseModelTests` **20/20**（`runs/xctest-5b81b6fb1c57.json`），验证共享排序改动在 iOS 端编译与回归正常。
   - 收口门禁：`acceptance.py check LIBRARY-ACTIVITY-SORT-001` → **verified**、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`scripts/local-cleanup.sh --check` 通过；未提交 Git，未重装实体 iPhone / Apple TV 与 `~/Applications/Doki.app`。
-
-## 2026-12-17 · IOS-HERO-CROSSFADE-FIX-003 · 修复 iPhone 发现页轮播跨页透底亮块与中断滑动未收口
-
-- 需求与背景：用户反馈 iPhone 发现页顶部 Hero 轮播滑动（尤其切上一张）时标题区出现白色透底块/两侧竖条亮块，松手停稳后消失；对照映匣 `DiscoverView.swift` 的 `DiscoverHeroBackground` / `DiscoverNativeHeroPager` 定位两大根因：1）`IOSHeroPosterRenderer` 自 `5e10262` 起把 62%–96% 底部渐隐烘入每张位图 alpha，`IOSHeroArtworkBackground` 跨页时对两张半透明 poster 逐层 `opacity` source-over（`base` 不透明垫底 + `incoming.opacity(fraction)`），反向滑动 `base` 为新页、旧页以近满不透明度叠在已渐隐的新页上，透明区域透出下层新页与独立渐变主题形成亮块/竖缝（`c3b0098` 原设计为不透明位图 + 整组统一 `posterFadeMask`）；2）`IOSNativeHeroPager.Coordinator` 缺 `didMoveToWindow` 恢复，且未记录拖动目标页，滑动减速或圆点动画被切 Tab/进详情打断时 UIKit 不发结束回调，停在页间半混合态并因 `programmaticScroll` 阻塞 `applyContentIfIdle`。
-- 核心改动（[ADR-280](../architecture/DECISIONS.md)）：
-  1. **不透明位图 + 整组统一渐隐**：[`IOSDesignTokens.swift`](../../App/iOS/DesignSystem/IOSDesignTokens.swift) 移除 `IOSHeroPosterRenderer.applyBottomFadeMask` / `makeBottomFadeMask`（保留降采样高斯柔焦），输出 alpha 恒不透明的 `CGImage`；[`IOSDiscoverView.swift`](../../App/iOS/Screens/IOSDiscoverView.swift) 在 `IOSHeroArtworkBackground` 包含 `ForEach(visible)` 的内层 `ZStack` 上统一 `.mask { IOSHeroArtworkMetrics.posterFadeMask }`，asset 回退分支移除单独 `.mask`；[`IOSSubjectDetailView.swift`](../../App/iOS/Screens/IOSSubjectDetailView.swift) `IOSDetailPosterBackdrop` 把 mask 提到 `Group` 外层，单张渐隐曲线不变。
-  2. **中断恢复与选择同步**：[`IOSDiscoverView.swift`](../../App/iOS/Screens/IOSDiscoverView.swift) `IOSHeroPagingView.didMoveToWindow` 触发 `Coordinator.settleIfInterrupted()`，新增 `moving`/`heading` 与 `scrollViewWillEndDragging` 记录目标页，离窗/回窗时按 `heading ?? 最近页` 无动画对齐并 `settle`（清 `programmaticScroll`、同步 `pageControl` 与 `onSelect`）；`applyContentIfIdle` 跟踪 `parent.selection` 外部变化，`settle` 内以 `syncSelection: false` 防旧 parent 快照回拉；`resize()` 在拖动/减速期间不重置偏移；`IOSHeroPage`/`IOSHeroAppearance`/`IOSNativeHeroPager`/`IOSHeroPagingView` 去 `fileprivate` 供模块内单测。
-  3. **回归测试**：[`IOSDesignSystemTests.swift`](../../App/iOSTests/IOSDesignSystemTests.swift) 新增 `testHeroPosterRendererKeepsBitmapOpaqueForGroupedCrossfadeMask`（底/中/顶行 alpha=255）与 `testIOSHeroPagerSettlesInterruptedDragAndSyncsExternalSelection`（中断拖动 settle 到目标页、圆点动画中断落到目标页、外部 selection 对齐与外观刷新）。
-- 验证结果：
-  - iOS 单测：`scripts/ios-lane.sh --task IOS-HERO-CROSSFADE-FIX-003 verify --skip-opt-in -- -only-testing:DokiiOSTests/IOSDesignSystemTests` **23/23**（`runs/xctest-58cdcca689dc.json`）。
-  - iOS UI 回归：`BrowseSmokeUITests` `testHeroCrossfadeAndTextSlideMotion` / `testHeroWrapsAroundInBothDirections` / `testHeroSwitchesInstantlyWithReduceMotion` / `testHeroPageControlCanJumpPastAdjacentPages` / `testHeroReturnsToSamePageAfterDeepPull` **5/5**（`runs/xctest-ccbec46ebb5c.json`，截图 `screens/final/`），覆盖正反向滑动、循环、圆点跳页、取消拖动、减少动态效果与深浅色下拉回弹。
-  - 动效抽帧与实网复核：fixture 录屏 `hero-fixture-motion.mp4` 慢拖反向停帧 `screens/motion/f029.00.png` 与正反向过渡帧亮度剖面平滑无亮条/透底；实网临时诊断用例（运行后已还原，不留在源码）录屏 `hero-live-motion.mp4` 与 `screens/live/` 截图（`screens/live-motion/f036.25.png` 停在《正相反的你与我》→《学生会也有洞！》回滑中间态，标题带列亮度连续；settle 回第 1 页 `学生会也有洞！`，点入详情顶图渐隐正常，返回仍第 1 页）。
-  - 收口门禁：`acceptance.py review IOS-HERO-CROSSFADE-FIX-003 visual passed`、`acceptance.py check IOS-HERO-CROSSFADE-FIX-003` → `verified`、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`scripts/local-cleanup.sh --check` 通过；未提交 Git，未重装实体 iPhone 17。
-
-## 2026-12-17 · CREDIT-CAST-SCOPE-001 · 角色页声优卡作品数标明「本角色」范围
-
-- 需求与背景：用户实看 iPhone 四宮かぐや（character 66899）角色页指出，配音声优卡「古賀葵 · 动画 7 · 游戏 2」容易让人误以为古賀葵整个生涯只有 7 部动画、2 部游戏。实际上 `CharacterCastGrouping` 按角色统计覆盖数——四宮かぐや在 7 部动画与 2 部游戏中有古賀葵配音记录（用于区分主役声优与幼少期/中配），古賀葵全部动画作品需进入人物页查看。
-- 核心改动（[ADR-279](../architecture/DECISIONS.md)）：
-  1. **共享文案前置范围（[`CharacterCast.swift`](../../Packages/DokiCore/Sources/DokiCore/CharacterCast.swift)）**：`CharacterCastEntry.detail` 改为「本角色 动画 7 部 · 游戏 2 部」、`compactDetail` 改为「本角色 动画 7 · 游戏 2」（无任何计数时仍返回空串）；iOS 单行头像轨、macOS 声优卡、tvOS `DetailCreditCard` 与无障碍文案统一复用，不增加网络请求。
-  2. **Mac 卡片宽度适配（[`MacSecondaryPages.swift`](../../App/macOS/Screens/MacSecondaryPages.swift)）**：`MacCreditActorCard` 固定宽度由 248pt 扩至 280pt，避免新前缀在单行内被截断。
-  3. **回归测试**：更新 [`CharacterCastTests.swift`](../../Packages/DokiCore/Tests/DokiCoreTests/CharacterCastTests.swift) 文案断言及三端实网 UI 用例（iOS/Mac `BrowseSmokeUITests`、tvOS `DetailUITests`）中的「动画 7 部 · 游戏 2 部」期望。
-- 验证结果：
-  - 主机：`python3 scripts/acceptance.py test CREDIT-CAST-SCOPE-001 --host`：`DokiAppCore` **205/205**（`runs/host-31fbefdcfd7e.json`）、`DokiCore` **544/544**（`runs/host-e1e417e55823.json`）、`DokiPlayback` **59/59**（`runs/host-c843827daefc.json`）、`DokiUI` **5/5**（`runs/host-774213e5e962.json`），合计 **813/813**。
-  - iOS 模拟器：`scripts/ios-lane.sh --task CREDIT-CAST-SCOPE-001 verify --skip-opt-in -- -only-testing:DokiiOSTests/BrowseModelTests` **20/20**（`runs/xctest-08b3e12caad7.json`）；实网启动 `com.doki.ios --demo-skip-auth --demo-dark --demo-credit 66899` 截取四宮かぐや角色页（`screens/ios/ios-character-66899.png`），OCR 确认声优卡显示「古賀葵 本角色 动画 7 · 游戏 2」。
-  - macOS：`scripts/mac-lane.sh --task CREDIT-CAST-SCOPE-001 verify --skip-opt-in -- -only-testing:DokiMacTests/BrowseModelTests` **12/12**（`runs/xctest-71c4e05dbbff.json`）；实网测试窗口截取四宮かぐや角色页（`screens/mac/mac-character-66899.png`），OCR 确认「古賀葵 本角色 动画 7 部 · 游戏 2 部」单行完整未截断。
-  - tvOS 模拟器：`scripts/tv-lane.sh --task CREDIT-CAST-SCOPE-001 verify --skip-opt-in -- -only-testing:DokiTVTests/OptimizationAppTests/testTVCreditDetailEditorialPersonWithCollageAndDualShelves` **1/1**（`runs/xctest-ee2c525eb0c0.json`）。
-  - 收口门禁：`acceptance.py check CREDIT-CAST-SCOPE-001` → **verified**、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`scripts/local-cleanup.sh --check` 通过；未提交 Git，未重装实体 iPhone / Apple TV 与 `~/Applications/Doki.app`。
-
-## 2026-12-17 · PERSON-VOICED-WORKS-001 · 人物页合并声优配音动画与制作人员条目
-
-- 需求与背景：用户反馈人物页（富田美憂）标为「音乐人 · 声优 · 19 部作品」，下方却只显示《上伊那牡丹》《约会大作战 第五季》等「主题歌演出」作品，缺少配音番剧；而《学生会也有洞！》角色页陸奥こまろ能显示配音声优富田美憂（动画 1）。根因：共享 `CreditDetailModel` 人物模式只请求 `/v0/persons/{id}/subjects`；Bangumi 该接口仅返回制作人员/staff 关系，不包含声优配音关系，声优作品挂在角色↔人物关系 `GET /v0/persons/{id}/characters`。实测富田美憂（20701）`/subjects` 动画仅 19 部且全为主题歌演出，`/characters` 返回 217 行、其中动画（`subject_type = 2`）180 行 / 176 部去重条目（含《学生会也有洞！》主角 陸奥こまろ）。
-- 核心改动（[ADR-278](../architecture/DECISIONS.md)）：
-  1. **共享协议与模型（[`CatalogPeople.swift`](../../Packages/DokiCore/Sources/DokiCore/CatalogPeople.swift)）**：新增 `CatalogPersonCharacter`（解码 `id`/`name`/`subject_id`/`subject_type`/`subject_name`/`subject_name_cn`/`staff`）与 `CatalogClient.personCharacters(_:force:)`（直连 `/v0/persons/{id}/characters`、Hub 代理 `v1/persons/{id}/characters`）；`ContentFreshness` 现有 `persons`/`characters` 24h 缓存与 Cloudflare Relay `/v0/persons/` 86400s 边缘缓存自动生效。
-  2. **人物页合并与降级（[`CreditDetailModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/CreditDetailModel.swift)）**：人物模式并发请求 `personCharacters`（`try?` 容错，旧 Hub/镜像无路由时降级为仅 staff 作品；不按 `type == 2` 跳过合并——公司调用该接口返回空数组，而梅田修一朗等个别个人声优在 Bangumi 被误标为 `type == 2`，跳过会导致整页无配音作品），仅收 `subject_type == 2` 动画并按 `subject_id` 与 `/subjects` 条目去重合并：既有 staff 条目保留条目封面，角色行补充角色关系标签（空值回退「配音」），同作品职务由 `CreditStaffRoleHelper.prioritizedRoles` 合并排序（如「主角 · 主题歌演出」）；角色行按 `subject_id` 降序排列。同步修正 [`StudioLogoResolver.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/StudioLogoResolver.swift) 将 `type == 2` 且职业为纯声优的个人视为个人，不再进入公司 Logo 解析。
-  3. **限流内首屏 + 下滑自动分批补全**：角色条目不含条目封面、年月与评分，首屏仍按 `bgmSubjectId` 降序自动补全 48 部；`CreditDetailModel.enrichNextBatchIfNeeded(model:limit: 24)` 在用户下滑进入更早未补全区域时按 24 部/批自动继续补全（iOS 未补全时间轴行、海报墙未补全卡片与底部提示，Mac `.newest` 编年史尾部年份组 + 逐条未补全卡片（评分排序不再因单一 `year == nil` 分组误触发）、海报墙未补全行与底部提示，tvOS 未补全焦点与仅在全部作品末尾出现的「加载更早作品资料」控件），`attemptedEnrichmentIDs` 防止无开播日期条目循环，单条持续失败两次后停止重试，整批多条目失败（如 HTTP 429）退避 16 秒后自动重试，结果写入 catalog 缓存/SQLite。
-  4. **Hub 历史接口对齐**：`Server/` 同步新增 `GET /v1/persons/{id}/characters`（`CatalogService.personCharacters` + `creditsSchema` 校验）、OpenAPI 文档路径与测试路径清单。
-  5. **回归测试**：[`CharacterCastTests.swift`](../../Packages/DokiCore/Tests/DokiCoreTests/CharacterCastTests.swift) 新增 `/v0/persons/{id}/characters` 解码断言；[`CreditDetailModelTests.swift`](../../Packages/DokiAppCore/Tests/DokiAppCoreTests/CreditDetailModelTests.swift) 新增声优合并/职务去重/非动画过滤、角色接口失败降级、首屏 48 部上限与下滑下一批 24 部、无开播日期条目防循环、被误标为 `type == 2` 的个人声优（梅田修一朗）正常合并、单条持续失败两次后停止重试共 6 条用例。
-- 验证结果：
-  - 主机：`python3 scripts/acceptance.py test PERSON-VOICED-WORKS-001 --host`：`DokiAppCore` **205/205**（`runs/host-a1cd7fec46a5.json`）、`DokiCore` **544/544**（`runs/host-5a5e4b3aac23.json`）、`DokiPlayback` **59/59**（`runs/host-ea0ce5e8a583.json`）、`DokiUI` **5/5**（`runs/host-917605cf9d79.json`），合计 **813/813**。
-  - iOS 模拟器：`scripts/ios-lane.sh --task PERSON-VOICED-WORKS-001 verify --skip-opt-in -- -only-testing:DokiiOSTests/BrowseModelTests` **20/20**（`runs/xctest-0bfa659bad39.json`）；实网启动 `com.doki.ios --demo-skip-auth --demo-dark --demo-person 41073` 截取梅田修一朗人物页（`screens/ios/ios-person-41073.png`），OCR 确认「声优 · 60 部作品」及 2027 作品《我与悠兄》（主角 BGM 7.0）、《一式小姐想要知晓恋爱》（主角 BGM 6.0）、《赛博朋克：边缘行者2》（闲角 BGM 5.5）展示正常；先前实网 `--demo-person 20701` 富田美憂页（`screens/ios/ios-scroll-top.png`）显示「音乐人 · 声优 · 178 部作品」。
-  - macOS：`scripts/mac-lane.sh --task PERSON-VOICED-WORKS-001 verify --skip-opt-in -- -only-testing:DokiMacTests/BrowseModelTests` **12/12**（`runs/xctest-3909b19e5cbe.json`）；`scripts/mac-lane.sh build-app` 通过；`Doki --demo-skip-auth --demo-credit-page-live` 实网截取花澤香菜人物页（`screens/mac/mac-credit-page.png`），并用 `cua-driver` 后台滚动窗口验证下滑自动加载（`screens/mac/mac-credit-scroll-after.png`）：顶部「参与 499 部动画 · 在追/已看 11/499 部」与 2026–2027 作品正常，滚动后 2022–2023 配音作品（含「主角／主题歌演出」合并职务与 BGM 评分）已自动补全展示。
-  - tvOS 模拟器：`scripts/tv-lane.sh --task PERSON-VOICED-WORKS-001 verify --skip-opt-in -- -only-testing:DokiTVTests/OptimizationAppTests/testTVCreditDetailEditorialPersonWithCollageAndDualShelves` **1/1**（`runs/xctest-251bcb85df5e.json`）。
-  - 收口门禁：`acceptance.py check PERSON-VOICED-WORKS-001` → **verified**、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`scripts/local-cleanup.sh --check` 通过；`Server/` 历史 Hub 路由与 OpenAPI 同步更新（未安装 node_modules，未跑 pnpm vitest）；未提交 Git，未重装实体 iPhone / Apple TV 与 `~/Applications/Doki.app`。
-
-## 2026-12-17 · CALENDAR-WATCHING-FILTER-001 · 放送我的在追与追更时刻表仅统计在看状态
-
-- 需求与背景：用户反馈 Mac 放送页顶部「我的在追」中出现了仅标记「想看」的作品并被标为「在追」。根因：共享 `AppModel.calendarIsFollowed` 在真实数据分支判断 `followOverrides[subject.id] != nil || accountCollectionIDs.contains(subject.id)`，把全部 Bangumi 收藏类型（想看/看过/在看/搁置/抛弃）与任意本地覆盖都算作在追；发现页/侧栏/菜单栏 `discoverSchedule` 又直接用 `allFollowedSubjects` 生成个人追更时刻表；iOS 放送页另有一份私有判断与共享层不一致。
-- 核心改动（[ADR-277](../architecture/DECISIONS.md)）：
-  1. **共享在追筛选（[`CalendarTimesModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/CalendarTimesModel.swift)）**：`calendarIsFollowed` 真实数据分支改为 `resolvedFollowState(for: subject.id) == .watching`（fixtures 保持 `subject.followState == .watching`），本地 `followOverrides` 与已同步 `accountCollectionTypes` 均即时生效；片库 `allFollowedSubjects` / `accountCollectionIDs` 保持不变。
-  2. **追更时刻表收敛（[`DiscoveryCurationModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/DiscoveryCurationModel.swift)）**：`discoverSchedule` 的 `followed` 改为 `allFollowedSubjects.filter { calendarIsFollowed($0) }`；想看继续由 `discoverWishAlerts` 独立展示，无在看番时自动回退「今日放送时刻」。
-  3. **iOS 去重（[`IOSBroadcastView.swift`](../../App/iOS/Screens/IOSBroadcastView.swift)）**：删除私有 `isFollowed` 分支，直接调用 `model.calendarIsFollowed(subject)`；Mac / tvOS 放送页与菜单栏追更排期共用同一判断自动一致。
-  4. **回归测试（[`CalendarWatchlistTests.swift`](../../Packages/DokiAppCore/Tests/DokiAppCoreTests/CalendarWatchlistTests.swift)）**：新增 4 条 Swift Testing 用例覆盖 Bangumi 1–5 类型矩阵、本地 override 即时生效与回退、`discoverSchedule` 仅在看个人追更 / 无在看回退、fixtures 行为。
-- 验证结果：
-  - 主机：`python3 scripts/acceptance.py test CALENDAR-WATCHING-FILTER-001 --host`：`DokiAppCore` **199/199**（`runs/host-e9a5525283bf.json`）。
-  - iOS 模拟器：`scripts/ios-lane.sh --task CALENDAR-WATCHING-FILTER-001 verify --skip-opt-in -- -only-testing:DokiiOSTests/BrowseModelTests` **20/20**（`runs/xctest-6f9e2df94151.json`）。
-  - tvOS 模拟器：`scripts/tv-lane.sh --task CALENDAR-WATCHING-FILTER-001 verify --skip-opt-in -- -only-testing:DokiTVTests/CalendarTimesModelTests` **2/2**（`runs/xctest-8bcf18f26ed3.json`）。
-  - macOS：`scripts/mac-lane.sh --task CALENDAR-WATCHING-FILTER-001 verify --skip-opt-in -- -only-testing:DokiMacTests/BrowseModelTests` **12/12**（`runs/xctest-bbd7fb26c70a.json`）；离屏快照 `BrowseRenderingSnapshotTests/testMacCalendarViewRendersLightDarkCompactAndList` **1/1**（`runs/xctest-65dd3cd2aab6.json`），导出 `screens/mac/mac-calendar-{light,dark,compact,list}.png` 并经 Vision OCR 复核：标题「放送」、我的在追、在追胶囊、下方全量放送列表与时刻布局正常。
-  - 收口门禁：`acceptance.py check CALENDAR-WATCHING-FILTER-001` → `verified`、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`scripts/local-cleanup.sh --check` 通过；未提交 Git，未重装实体 iPhone / Apple TV。按用户授权追加安装：`scripts/mac-lane.sh install-personal --launch ARCHS=arm64 ONLY_ACTIVE_ARCH=YES` 构建 `Personal` 包（96 MB，arm64，显式限 arm64 避免 Personal 配置下 SwiftPM 包编 x86_64 触发 `DokiVideoEnhance` 的 `Float16` 不可用错误），原子安装至 `~/Applications/Doki.app`，`codesign --verify --deep --strict` 通过，新版进程（PID `85256`）已启动。
