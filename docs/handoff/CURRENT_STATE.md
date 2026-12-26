@@ -1,6 +1,6 @@
 # 当前状态（唯一实时事实摘要）
 
-> 最后更新：2026-12-26（`IOS-AI-UNIFIED-TIMELINE-001` 将 iOS 看板娘升级为 Muse 式全局单一持续主对话流：移除多会话历史列表/抽屉，左上角改为顶栏原地展开的液态玻璃轻搜索浮层 `IOSAIChatInlineSearchPanel`（支持正文/富卡片/角色名/陪看标签检索，点击直达滚动并樱花色脉冲高光气泡），右上角改为原地软切「开启新话题」（插入可撤销的 `新话题` 分隔线并附轻巧话题胶囊，不清空历史）；`AIMessageRecord` 新增向后兼容的 `topicDividerKind`/`resetsModelContext`/`contextSubjectID`/`contextEpisodeLabel`/`isPlayerMessage`，`AICompanionModel` 新增 `unifiedTimelineEnabled`（自动零丢失合并旧多会话、跨 4 小时/跨日/切换详情上下文自动落分隔线、`buildWorkingMessages` 严格在最新截断分隔线后取上下文省 Token 防串台、支持单条消息长按删除）；播放器陪看同源写入主时间线且在 `IOSPlayerAICompanionDrawer` 按当前番剧切片展示（同番跨集插视觉小节标不断上文），退出播放器后陪看记录自然衔接在主时间线底部；`DokiAI` 33/33、`DokiAppCore` 272/272、iOS `AICompanionIOSTests` 12/12 + `testAIUnifiedTimelineSearchAndNewTopic` 1/1、macOS 构建与浅/深色终图实看全绿）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
+> 最后更新：2026-12-26（`IOS-AI-SEARCH-PERF-001` 消除 iOS 看板娘轻搜索弹出与输入掉帧：将 `IOSAIChatInlineSearchPanel` 移出 `.safeAreaInset(edge: .top)` 改为顶层 `ZStack` 独立浮层（按 `chatHeaderHeight` 静态锚定，展开/打字/出结果不再触动背后 30 条消息流与 `IOSAIEdgeBlurVeil` 逐帧重排重模糊），将 `query` 与 `@FocusState` 彻底下沉至面板内部隔离主视图重算，去除第三层 `.regularMaterial` 动态模糊改用零重影实面浮卡 + 轻暗幕，去掉 `80ms` 延迟同步聚焦并在搜索态对底栏与主列表隔离键盘安全区挤压；iOS `AICompanionIOSTests` 12/12 + `testAIUnifiedTimelineSearchAndNewTopic` 1/1 与浅/深色终图实看全绿）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
 
 ## 1. 三端与共享模块状态
 
@@ -23,6 +23,7 @@
 
 | 日期 | 任务 ID | 状态 | 一句话摘要 | 详情 |
 |---|---|---|---|---|
+| 2026-12-26 | `IOS-AI-SEARCH-PERF-001` | `verified` | 消除 iOS 看板娘轻搜索弹出与输入掉帧：搜索面板移出 `.safeAreaInset(edge: .top)` 改为顶层 `ZStack` 独立浮层（背后消息流与顶部模糊带零重排），`query`/`FocusState` 下沉至面板内部隔离主视图重算，去除第三层 `.regularMaterial` 改用零重影高对比实面浮卡 + 柔和轻暗幕，同步聚焦且搜索态屏蔽键盘对底栏/主列表挤压；iOS 12/12 + UITest 1/1 与浅/深色终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-26 | `IOS-AI-UNIFIED-TIMELINE-001` | `verified` | 将 iOS 看板娘升级为 Muse 式全局单一主对话流：移除多会话历史列表，左上角改为顶栏原地液态玻璃轻搜索（命中滚动直达+樱花脉冲高光）、右上角改为原地软切「新话题」分隔线（可撤销、跨 4 小时/跨日/换番自动落线截断模型上下文）、旧多会话零丢失自动合并迁移、支持单条消息长按删除；播放器陪看同源写入主时间线并在陪看抽屉按当前番剧切片展示（同番跨集不断上文）、详情半屏保留主时间线不清空；`DokiAI` 33/33、`DokiAppCore` 272/272、iOS 12/12 + UITest 1/1、macOS 构建与浅/深色终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-26 | `IOS-AI-HISTORY-DRAWER-001` | `verified` | 重设计 iOS 看板娘历史对话为左侧滑出液态玻璃侧边栏 `IOSAIConversationsDrawer`：解决点左上角 `=` 却从底部弹出半屏卡片的空间割裂与 `.insetGrouped` 排版杂乱（重复大头像、脏粉选中底、底部补丁文案）；新增实时搜索过滤、时间分组（今天/昨天/最近 7 天/更早）、多角色按需 14pt 微徽章、柔和圆角选中胶囊+3pt 樱花左竖条、原生左滑红底删除+长按重命名/删除（补齐持久化 `AICompanionModel.renameConversation`）与底部看板娘/模型/设置锚点；`DokiAppCore` 271/271、iOS 单元/快照 12/12 + 左滑删除 UITest 1/1、macOS 构建与浅/深色终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-26 | `IOS-AI-STREAMING-UX-PERF-001` | `verified` | 重构 iOS 看板娘流式思考/工具面板并消除页面掉帧与思考区消失跳动：在 `AICompanionModel` 新增独立 `@Observable` 热通道 `AIActiveStreamState`（66ms 节流只刷当前流式行、多轮思考 `\n\n` 分段），移除全屏玻璃流式模糊动画/头像离屏模糊/双份扫光遮罩与逐像素 `offsetY` 滚动监听；将思考与工具查询合并为持久挂载单头部 `IOSAIProcessSection`（消除双排三点与“深度思考中+正在生成回复”矛盾叠放、工具调用期间展开的思考内容原地保留不消失），思考展开区改用限高按段渲染+顶部羽化独立滚动 `IOSAIReasoningScrollBox` 并同步更新播放器陪看抽屉；`DokiAppCore` 主机 270/270、iOS `AICompanionIOSTests` 12/12、macOS 构建与浅/深色终图实看全绿 | [WORK_LOG](WORK_LOG.md) |

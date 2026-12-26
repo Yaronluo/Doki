@@ -61,7 +61,7 @@ struct IOSAIChatView: View {
 
     @State private var inputText = ""
     @State private var showSearchOverlay: Bool
-    @State private var searchQuery: String
+    @State private var chatHeaderHeight: CGFloat = 76
     @State private var pendingScrollTargetMessageID: String?
     @State private var highlightedMessageID: String?
     @State private var highlightClearTask: Task<Void, Never>?
@@ -99,7 +99,6 @@ struct IOSAIChatView: View {
     @State private var dismissHapticTrigger = 0
     @State private var richCardHapticTrigger = 0
     @FocusState private var isInputFocused: Bool
-    @FocusState private var isSearchFieldFocused: Bool
 
     init(
         model: AppModel,
@@ -138,7 +137,6 @@ struct IOSAIChatView: View {
         self.onClearPageContext = onClearPageContext
         self.onClearStagedContext = onClearStagedContext
         self._showSearchOverlay = State(initialValue: initiallyOpenSearchOverlay)
-        self._searchQuery = State(initialValue: initialSearchQuery)
         let streamInitiallyReady = !deferInitialStream || !model.ai.hasSubstantiveMessages
         self._isMessageStreamReady = State(initialValue: streamInitiallyReady)
         self._isMessageStreamVisible = State(initialValue: streamInitiallyReady)
@@ -172,28 +170,15 @@ struct IOSAIChatView: View {
 
     private func toggleSearchOverlay() {
         isInputFocused = false
-        withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
-            if showSearchOverlay {
-                showSearchOverlay = false
-                isSearchFieldFocused = false
-                searchQuery = ""
-            } else {
-                showSearchOverlay = true
-            }
-        }
-        if showSearchOverlay {
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(80))
-                isSearchFieldFocused = true
-            }
+        withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeOut(duration: 0.20)) {
+            showSearchOverlay.toggle()
         }
     }
 
     private func closeSearchOverlay() {
-        withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
+        guard showSearchOverlay else { return }
+        withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeOut(duration: 0.18)) {
             showSearchOverlay = false
-            isSearchFieldFocused = false
-            searchQuery = ""
         }
     }
 
@@ -243,13 +228,51 @@ struct IOSAIChatView: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 floatingComposerBar
+                    .opacity(showSearchOverlay ? 0 : 1)
+                    .allowsHitTesting(!showSearchOverlay)
             }
+            .ignoresSafeArea(.keyboard, edges: showSearchOverlay ? .bottom : [])
             .scaleEffect(
                 pullDismissOffset > 0 && !reduceMotion ? max(0.94, 1 - pullDismissProgress * 0.06) : 1,
                 anchor: .top
             )
             .offset(y: pullDismissOffset > 0 ? pullDismissOffset * 0.68 : 0)
             .opacity(pullDismissOffset > 0 ? Double(1 - pullDismissProgress * 0.34) : 1)
+
+            // Render inline timeline search as an independent top overlay instead of inside
+            // `.safeAreaInset(edge: .top)` so opening/typing/filtering never reflows the
+            // 30-row message stream or re-blurs `IOSAIEdgeBlurVeil` on every frame.
+            if showSearchOverlay {
+                ZStack(alignment: .top) {
+                    Color.black
+                        .opacity(scheme == .dark ? 0.28 : 0.08)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            closeSearchOverlay()
+                        }
+                        .padding(.top, chatHeaderHeight)
+                        .ignoresSafeArea(edges: .bottom)
+                        .accessibilityHidden(true)
+
+                    IOSAIChatInlineSearchPanel(
+                        ai: ai,
+                        initialQuery: initialSearchQuery,
+                        autoFocus: !initiallyOpenSearchOverlay,
+                        onSelectResult: { hit in
+                            jumpToTimelineMessage(hit)
+                        },
+                        onDismiss: closeSearchOverlay
+                    )
+                    .padding(.horizontal, IOSMetrics.horizontalPadding)
+                    .padding(.top, chatHeaderHeight + 4)
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .opacity.combined(with: .scale(scale: 0.96, anchor: .topLeading))
+                    )
+                }
+                .zIndex(4)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItem, matching: .images)
@@ -434,27 +457,18 @@ struct IOSAIChatView: View {
     private var floatingTopChrome: some View {
         VStack(spacing: 4) {
             chatHeader
+                .onGeometryChange(for: CGFloat.self) { geo in
+                    ceil(geo.size.height)
+                } action: { _, newHeight in
+                    if newHeight > 0 && abs(chatHeaderHeight - newHeight) > 1 {
+                        chatHeaderHeight = newHeight
+                    }
+                }
 
-            if showSearchOverlay {
-                IOSAIChatInlineSearchPanel(
-                    ai: ai,
-                    query: $searchQuery,
-                    isFocused: $isSearchFieldFocused,
-                    onSelectResult: { hit in
-                        jumpToTimelineMessage(hit)
-                    },
-                    onDismiss: closeSearchOverlay
-                )
-                .padding(.horizontal, IOSMetrics.horizontalPadding)
-                .padding(.top, 4)
-                .padding(.bottom, 6)
-                .transition(
-                    reduceMotion
-                        ? .opacity
-                        : .move(edge: .top).combined(with: .opacity)
-                )
-            } else if let ctx = currentContext {
+            if let ctx = currentContext {
                 contextBanner(ctx)
+                    .opacity(showSearchOverlay ? 0 : 1)
+                    .allowsHitTesting(!showSearchOverlay)
                     .transition(
                         reduceMotion
                             ? .opacity
@@ -462,7 +476,6 @@ struct IOSAIChatView: View {
                     )
             }
         }
-        .animation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion), value: showSearchOverlay)
         .animation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion), value: currentContext != nil)
         .animation(IOSAIMotion.animation(.stage, reduceMotion: reduceMotion), value: isContextSheet)
         .background(
@@ -2705,17 +2718,39 @@ enum IOSAIChatTimestamp {
     }
 }
 
-/// Lightweight inline liquid-glass search bar & results panel anchored directly beneath
+/// Lightweight inline frosted search bar & results overlay anchored directly beneath
 /// the top-leading search button on the unified main timeline.
+///
+/// Owns its own `query` and focus state so typing/filtering never invalidates the parent
+/// `IOSAIChatView` body or reflows the message stream, and uses an opaque-tinted frosted
+/// surface rather than stacking a third dynamic `.regularMaterial` blur over `IOSAIGlassStage`.
 struct IOSAIChatInlineSearchPanel: View {
     @Bindable var ai: AICompanionModel
-    @Binding var query: String
-    var isFocused: FocusState<Bool>.Binding
+    var initialQuery: String = ""
+    var autoFocus: Bool = true
     let onSelectResult: (AIMessageRecord) -> Void
     let onDismiss: () -> Void
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
+
+    @State private var query: String
+    @FocusState private var isFocused: Bool
+
+    init(
+        ai: AICompanionModel,
+        initialQuery: String = "",
+        autoFocus: Bool = true,
+        onSelectResult: @escaping (AIMessageRecord) -> Void,
+        onDismiss: @escaping () -> Void
+    ) {
+        self._ai = Bindable(ai)
+        self.initialQuery = initialQuery
+        self.autoFocus = autoFocus
+        self.onSelectResult = onSelectResult
+        self.onDismiss = onDismiss
+        self._query = State(initialValue: initialQuery)
+    }
 
     private var trimmedQuery: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2737,7 +2772,7 @@ struct IOSAIChatInlineSearchPanel: View {
                     TextField("搜索聊天记录、番剧或角色", text: $query)
                         .font(.subheadline)
                         .foregroundStyle(.primary)
-                        .focused(isFocused)
+                        .focused($isFocused)
                         .submitLabel(.search)
                         .autocorrectionDisabled(true)
                         .textInputAutocapitalization(.never)
@@ -2766,11 +2801,14 @@ struct IOSAIChatInlineSearchPanel: View {
                         )
                 )
 
-                Button("取消", action: onDismiss)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("ios-ai-search-cancel-button")
+                Button("取消") {
+                    isFocused = false
+                    onDismiss()
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.secondary)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("ios-ai-search-cancel-button")
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
@@ -2831,28 +2869,26 @@ struct IOSAIChatInlineSearchPanel: View {
             }
         }
         .background {
-            if reduceTransparency {
-                panelShape.fill(IOSPalette.surface(for: scheme))
-            } else {
-                ZStack {
-                    panelShape.fill(.regularMaterial)
-                    panelShape.fill(
-                        scheme == .dark
-                            ? Color(white: 0.10).opacity(0.55)
-                            : Color.white.opacity(0.56)
-                    )
-                }
-            }
+            panelShape.fill(
+                reduceTransparency
+                    ? IOSPalette.surface(for: scheme)
+                    : (scheme == .dark ? Color(white: 0.14) : Color(white: 0.99))
+            )
         }
         .overlay(
             panelShape.strokeBorder(
                 reduceTransparency
                     ? IOSPalette.hairline(for: scheme)
-                    : (scheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.80)),
+                    : (scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.07)),
                 lineWidth: 0.65
             )
         )
-        .shadow(color: .black.opacity(scheme == .dark ? 0.32 : 0.10), radius: 16, y: 6)
+        .shadow(color: .black.opacity(scheme == .dark ? 0.34 : 0.10), radius: 12, y: 5)
+        .onAppear {
+            if autoFocus {
+                isFocused = true
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ios-ai-search-panel")
     }

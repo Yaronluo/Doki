@@ -2,6 +2,20 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-17）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2026-12-26 · IOS-AI-SEARCH-PERF-001 · 消除 iOS 看板娘轻搜索展开与输入掉帧
+
+- 需求与背景：用户实测新版单一主线轻搜索反馈「搜索框弹出来的时候有点掉帧」。
+- 根因定位：1）`IOSAIChatInlineSearchPanel` 位于 `.safeAreaInset(edge: .top)` 内，动画期每帧改写 `ScrollView.contentInsets.top` 强制 30 条富卡片消息流逐帧重排并拉伸重算 `IOSAIEdgeBlurVeil` 高斯模糊；2）`80ms` 延迟拉起键盘在弹簧动画最高速阶段撞上底部 `floatingComposerBar` 键盘安全区重排；3）面板叠加第三层 `.regularMaterial` 动态模糊；4）`searchQuery` 挂在 `IOSAIChatView` 上导致每次键入重算整页 `body`。
+- 核心改动（[`IOSAIChatView.swift`](../../App/iOS/Screens/IOSAIChatView.swift)）：
+  - 将 `IOSAIChatInlineSearchPanel` 移出 `.safeAreaInset(edge: .top)` 改为顶层 `ZStack(alignment: .top)` 独立浮层（锚定于一次性测量的 `chatHeaderHeight` 之下，下方点击轻暗幕即可收起），背后消息流与顶部模糊带零重排。
+  - 将 `query` 与 `@FocusState` 下沉至 `IOSAIChatInlineSearchPanel` 内部隔离主视图 diff；移除第三层 `.regularMaterial`，经首轮看图消除半透文字重影后采用高对比实面浮卡 + 柔和轻暗幕（零动态模糊开销）。
+  - 去掉 `80ms` 延迟改为 `.onAppear` 同步聚焦，同时搜索态隐藏底栏发消息框并对主内容区应用 `.ignoresSafeArea(.keyboard, edges: .bottom)` 彻底消除键盘安全区挤压。
+- 验证：
+  - iOS 单元测试与快照（`DokiiOSTests/AICompanionIOSTests`）：**12/12** 全绿。
+  - iOS 交互 UITest（`DokiiOSUITests/AICompanionWalkthroughUITests/testAIUnifiedTimelineSearchAndNewTopic`）：**1/1** 浅/深色全绿（`runs/xctest-deb32b9f07ff.json`）。
+  - 终图实看：实看浅/深色搜索浮层与模拟器交互命中图（夹具数据），确认零重影、高度贴合、底栏干净隐藏。
+  - 收口门禁：`acceptance.py review` / `acceptance.py check IOS-AI-SEARCH-PERF-001`（`verified`）、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check` 全绿。
+
 ## 2026-12-26 · IOS-AI-UNIFIED-TIMELINE-001 · iOS 看板娘升级为 Muse 式全局单一主对话流与播放器同源切片
 
 - 需求与背景：用户进一步审视私人助理产品范式，确认看板娘更适合类似 Muse 的「单一持续主对话流」（不区分多会话文件夹/历史列表），同时要求播放器陪看同源写入主时间线、在陪看抽屉内按当前番剧切片展示，全局共用一条主时间线（不同契约角色气泡各自标识）。
