@@ -1,6 +1,6 @@
 # 当前状态（唯一实时事实摘要）
 
-> 最后更新：2026-12-26（`IOS-SEARCH-AI-STUDIO-VA-001` 修复声优搜索偶发「找不到」与简体汉字查询兜底、补齐 20 家精选与任意 Bangumi 厂牌透明 Logo、升级动态「热门厂牌与影人」与「换一批」、并落地 iPhone 专属可选 AI 搜索最顶端独立结果行；主机 1,037/1,037、iOS 14/14 + 真联网 1/1、macOS 13/13、tvOS 4/4 与浅/深色真联网及夹具终图实看全绿）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
+> 最后更新：2026-12-26（`IOS-SEARCH-EMPTY-POLISH-001` 移除 iOS 搜索空态重复的空闲「片源直搜」行，修正空态文案并在未开启 AI 时引导一键开启 AI 聚合搜索；`EntitySearchTests` 9/9、iOS `AICompanionIOSTests` 13/13 与浅/深色终图实看全绿）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
 
 ## 1. 三端与共享模块状态
 
@@ -23,6 +23,7 @@
 
 | 日期 | 任务 ID | 状态 | 一句话摘要 | 详情 |
 |---|---|---|---|---|
+| 2026-12-26 | `IOS-SEARCH-EMPTY-POLISH-001` | `verified` | 移除 iOS 搜索空态中重复的空闲「片源直搜」行，修正「下方→上方分类范围」文案，并在未开启 AI 时提供引导说明与一键「开启 AI 聚合搜索」主胶囊；`EntitySearchTests` 9/9、iOS `AICompanionIOSTests` 13/13 与浅/深色终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-26 | `IOS-SEARCH-AI-STUDIO-VA-001` | `verified` | 根治搜索声优偶发「找不到」（禁 30s 失败退避、客户端与 Relay 均不缓存空搜索页、三端等待双通道完成再判空、395 组简体→日文汉字与声优非 career 兜底）、补齐全部 20 家精选与任意 Bangumi 厂牌透明 Logo、升级动态「热门厂牌与影人」与「换一批」，并新增 iPhone 端可选 AI 搜索（顶栏切换 + 设置页开关/缓存清理，结果页最顶端单开「AI 搜索结果」实名落地行）；主机 1,037/1,037、iOS 14/14 + 真联网 1/1、macOS 13/13、tvOS 4/4 与终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-26 | `IOS-AI-SEARCH-SCRIM-FIX-001` | `verified` | 移除搜索浮层下方的分段灰色暗幕彻底消除顶栏下方上下硬切分界线，并清理搜索结果摘要中的 Markdown 星号/反引号标记，同时保留顶层独立浮层与流畅性能优化；iOS 12/12 + UITest 1/1 与浅/深色终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-26 | `IOS-AI-SEARCH-PERF-001` | `verified` | 消除 iOS 看板娘轻搜索弹出与输入掉帧：搜索面板移出 `.safeAreaInset(edge: .top)` 改为顶层 `ZStack` 独立浮层（背后消息流与顶部模糊带零重排），`query`/`FocusState` 下沉至面板内部隔离主视图重算，去除第三层 `.regularMaterial` 改用零重影高对比实面浮卡 + 柔和轻暗幕，同步聚焦且搜索态屏蔽键盘对底栏/主列表挤压；iOS 12/12 + UITest 1/1 与浅/深色终图实看全绿 | [WORK_LOG](WORK_LOG.md) |

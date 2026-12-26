@@ -67,7 +67,7 @@ public enum SearchScope: String, CaseIterable, Identifiable, Hashable, Codable, 
 
     public var emptyDescription: String {
         switch self {
-        case .all: "试试中文名、日文原名或英文简称，或切换下方分类范围。"
+        case .all: "试试中文名、日文原名或英文简称，或切换上方分类范围。"
         case .subjects: "换个关键词试试，或前往番剧库按题材与年份筛选。"
         case .studios: "试试厂牌中英文名或常见简称（如「京都动画」「京阿尼」「MAPPA」）。"
         case .voiceActors: "试试声优中文名或日文原名（如「花泽香菜」「神谷浩史」）。"

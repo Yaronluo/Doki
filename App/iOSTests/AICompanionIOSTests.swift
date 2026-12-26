@@ -2335,7 +2335,26 @@ final class AICompanionIOSTests: XCTestCase {
             scheme: .dark
         )
 
-        // 3. Settings page includes iOS "智能搜索" section
+        // 3. Empty search state with AI Search OFF: guides user to enable AI 聚合搜索 & no duplicate direct-source row
+        model.ai.aiSearchEnabled = false
+        model.searchScope = .all
+        model.searchQuery = "小豆岛"
+        model.aiSearchResults = []
+        model.aiSearchSummary = nil
+        model.completedSearchQuery = "小豆岛"
+        model.completedEntitySearchKey = AppModel.entitySearchKey(scope: .all, query: "小豆岛")
+        try await attachSnapshot(
+            of: SearchSnapshotHarness(model: model),
+            name: "ios-search-empty-ai-off-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: SearchSnapshotHarness(model: model),
+            name: "ios-search-empty-ai-off-dark",
+            scheme: .dark
+        )
+
+        // 4. Settings page includes iOS "智能搜索" section
         try await attachSnapshot(
             of: NavigationStack { SharedAISettingsView(model: model) },
             name: "ios-ai-settings-search-light",

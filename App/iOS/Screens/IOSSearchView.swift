@@ -1001,7 +1001,12 @@ struct IOSSearchView: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("search-ai-results-rail")
             } else if model.completedAISearchKey == currentAIKey {
-                Text("AI 未找到额外关联条目，已展示下方常规结果。")
+                let hasRegularResults = !rawResults.isEmpty || !spotlightEntities.isEmpty || !displayedEntities.isEmpty
+                Text(
+                    hasRegularResults
+                        ? "AI 未找到额外关联条目，已展示下方常规结果。"
+                        : "AI 聚合搜索未找到相关条目，换个关键词或描述试试。"
+                )
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("search-ai-empty")
@@ -1224,7 +1229,7 @@ struct IOSSearchView: View {
                             isEmpty: true,
                             emptyTitle: model.searchScope.emptyTitle,
                             emptySystemImage: "magnifyingglass",
-                            emptyDescription: model.searchScope.emptyDescription,
+                            emptyDescription: emptyStateDescription(for: model.searchScope),
                             retry: {
                                 submittedSearchID += 1
                             }
@@ -1232,21 +1237,58 @@ struct IOSSearchView: View {
                     }
 
                     if !isWaitingForResults, effectiveError == nil {
-                        HStack(spacing: 10) {
-                            Button {
-                                model.selectedTab = .catalog
-                            } label: {
-                                Text("去片库按题材筛选")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(IOSPalette.primaryCTAForeground(for: scheme))
-                                    .padding(.horizontal, 18)
-                                    .padding(.vertical, 9)
+                        VStack(spacing: 10) {
+                            if !model.ai.aiSearchEnabled {
+                                Button {
+                                    toggleAISearch()
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "sparkles")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(IOSAIToolbarButton.sparkleGradient)
+                                        Text("开启 AI 聚合搜索")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(IOSPalette.primaryCTAForeground(for: scheme))
+                                    }
+                                    .padding(.horizontal, 20)
+                                    .padding(.vertical, 10)
                                     .background(IOSPalette.primaryCTABackground(for: scheme), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("search-empty-enable-ai")
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("search-empty-to-catalog")
 
-                            directSourceEscapeButton
+                            HStack(spacing: 10) {
+                                Button {
+                                    model.selectedTab = .catalog
+                                } label: {
+                                    Text("去片库按题材筛选")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(
+                                            model.ai.aiSearchEnabled
+                                                ? IOSPalette.primaryCTAForeground(for: scheme)
+                                                : .primary
+                                        )
+                                        .padding(.horizontal, 18)
+                                        .padding(.vertical, 9)
+                                        .background {
+                                            if model.ai.aiSearchEnabled {
+                                                Capsule().fill(IOSPalette.primaryCTABackground(for: scheme))
+                                            }
+                                        }
+                                        .modifier(
+                                            SearchEmptySecondaryPillModifier(
+                                                useGlass: !model.ai.aiSearchEnabled,
+                                                reduceTransparency: reduceTransparency,
+                                                scheme: scheme
+                                            )
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("search-empty-to-catalog")
+
+                                directSourceEscapeButton
+                            }
                         }
                     } else if !isWaitingForResults {
                         directSourceEscapeButton
@@ -1356,25 +1398,62 @@ struct IOSSearchView: View {
                     isEmpty: true,
                     emptyTitle: model.searchScope.emptyTitle,
                     emptySystemImage: model.searchScope.systemImage,
-                    emptyDescription: model.searchScope.emptyDescription,
+                    emptyDescription: emptyStateDescription(for: model.searchScope),
                     retry: {
                         submittedSearchID += 1
                     }
                 )
 
                 if !awaitingEntityResults, !model.isSearchingEntities, model.entitySearchError == nil {
-                    Button {
-                        model.searchScope = .all
-                    } label: {
-                        Text("在「全部」中搜索")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(IOSPalette.primaryCTAForeground(for: scheme))
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 9)
-                            .background(IOSPalette.primaryCTABackground(for: scheme), in: Capsule())
+                    HStack(spacing: 10) {
+                        if !model.ai.aiSearchEnabled {
+                            Button {
+                                toggleAISearch()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "sparkles")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(IOSAIToolbarButton.sparkleGradient)
+                                    Text("开启 AI 聚合搜索")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(IOSPalette.primaryCTAForeground(for: scheme))
+                                }
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 9)
+                                .background(IOSPalette.primaryCTABackground(for: scheme), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("search-empty-enable-ai")
+                        }
+
+                        Button {
+                            model.searchScope = .all
+                        } label: {
+                            Text("在「全部」中搜索")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(
+                                    model.ai.aiSearchEnabled
+                                        ? IOSPalette.primaryCTAForeground(for: scheme)
+                                        : .primary
+                                )
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 9)
+                                .background {
+                                    if model.ai.aiSearchEnabled {
+                                        Capsule().fill(IOSPalette.primaryCTABackground(for: scheme))
+                                    }
+                                }
+                                .modifier(
+                                    SearchEmptySecondaryPillModifier(
+                                        useGlass: !model.ai.aiSearchEnabled,
+                                        reduceTransparency: reduceTransparency,
+                                        scheme: scheme
+                                    )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("search-entity-empty-all")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("search-entity-empty-all")
                 }
             }
         } else {
@@ -1509,11 +1588,33 @@ struct IOSSearchView: View {
         }
     }
 
+    private func emptyStateDescription(for scope: SearchScope) -> String {
+        guard !model.ai.aiSearchEnabled else {
+            return scope.emptyDescription
+        }
+        switch scope {
+        case .all:
+            return "试试中文名、日文原名或英文简称；开启 AI 聚合搜索可按外号、别名或描述更准确查找。"
+        case .subjects:
+            return "换个关键词试试，或开启 AI 聚合搜索，支持别名与剧情描述查找更准确。"
+        case .studios:
+            return "试试厂牌中英文名，或开启 AI 聚合搜索，用俗称与代表作也能精准定位。"
+        case .voiceActors:
+            return "试试声优中文名或日文原名，或开启 AI 聚合搜索，支持外号与角色反查更准确。"
+        case .staff:
+            return "试试监督、编剧或作曲姓名，或开启 AI 聚合搜索，用代表作查找更准确。"
+        case .characters:
+            return "试试角色中/日/英文名，或开启 AI 聚合搜索，用外号或出处作品查找更准确。"
+        }
+    }
+
     @ViewBuilder
     private var directSourceResultsBlock: some View {
         let trimmed = model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !model.usesFixtures, !trimmed.isEmpty {
-            let matching = model.directSourceSearchQuery == trimmed ? model.directSourceSearchResults : []
+        let matching = model.directSourceSearchQuery == trimmed ? model.directSourceSearchResults : []
+        let hasError = model.directSourceSearchError != nil && model.directSourceSearchQuery == trimmed
+        let shouldShow = model.isSearchingDirectSources || !matching.isEmpty || hasError
+        if !model.usesFixtures, !trimmed.isEmpty, shouldShow {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     Label("片源直搜", systemImage: "antenna.radiowaves.left.and.right")
@@ -1523,7 +1624,7 @@ struct IOSSearchView: View {
                     Button {
                         Task { await model.searchDirectSources(query: trimmed) }
                     } label: {
-                        Text(model.isSearchingDirectSources ? "搜索中…" : (matching.isEmpty ? "直搜已订阅片源" : "重新直搜"))
+                        Text(model.isSearchingDirectSources ? "搜索中…" : "重新直搜")
                             .font(.caption.weight(.semibold))
                     }
                     .buttonStyle(.bordered)
@@ -2230,6 +2331,24 @@ private struct IOSSearchEntityGridCard: View {
         .buttonStyle(IOSPressScaleButtonStyle())
         .simultaneousGesture(TapGesture().onEnded { onNavigate() })
         .accessibilityIdentifier("search-entity-\(entity.id)")
+    }
+}
+
+private struct SearchEmptySecondaryPillModifier: ViewModifier {
+    let useGlass: Bool
+    let reduceTransparency: Bool
+    let scheme: ColorScheme
+
+    func body(content: Content) -> some View {
+        if useGlass {
+            content.iosDetailGlassSurface(
+                in: Capsule(),
+                reduceTransparency: reduceTransparency,
+                scheme: scheme
+            )
+        } else {
+            content
+        }
     }
 }
 #endif

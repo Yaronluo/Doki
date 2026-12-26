@@ -2,6 +2,14 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-18）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2026-12-26 · IOS-SEARCH-EMPTY-POLISH-001 · 移除搜索空态重复「片源直搜」行并优化 AI 聚合搜索引导
+
+- 需求与背景：用户截图反馈两点：① 搜索空态已有「直搜已订阅片源」按钮，下方仍多出一条空闲的「片源直搜 / 直搜已订阅片源」重复行；② 空态副文案误写「切换下方分类范围」，且未开启 AI 搜索时缺少引导用户开启 AI 聚合搜索的提示。
+- 核心改动（[`EntitySearch.swift`](../../Packages/DokiCore/Sources/DokiCore/EntitySearch.swift)、[`IOSSearchView.swift`](../../App/iOS/Screens/IOSSearchView.swift)、[`AICompanionIOSTests.swift`](../../App/iOSTests/AICompanionIOSTests.swift)）：
+  - `directSourceResultsBlock` 改为仅在用户实际触发片源直搜（加载中/有结果/报错）时渲染，彻底消除空态重复行。
+  - 修正共享空态描述「下方分类范围」→「上方分类范围」；iOS 搜索空态在 AI 未开启时按当前范围动态提示开启 AI 聚合搜索更准确，并提供一键「开启 AI 聚合搜索」主胶囊按钮；同步修正 AI 与常规均无结果时的提示文案。
+- 验证：`DokiCore` `EntitySearchTests` **9/9**、iOS `DokiiOSTests/AICompanionIOSTests` **13/13**（`runs/xctest-4b94c682b4df.json`，新增 `ios-search-empty-ai-off-{light,dark}` 浅/深色空态快照实看通过），`acceptance.py check IOS-SEARCH-EMPTY-POLISH-001`（`verified`）、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check` 全绿。
+
 ## 2026-12-26 · IOS-SEARCH-AI-STUDIO-VA-001 · 声优搜索零假空治理、全厂牌透明 Logo 补全、动态热门厂牌影人与 iPhone 可选 AI 搜索顶行
 
 - 需求与背景：用户反馈搜索页四项体验问题：① 搜索声优名（未拼错）时常误报「找不到」，过一会儿再搜又能查到；②「热门厂牌与影人」内容静态不变；③ 多数厂牌 Logo 缺失、退回默认两字文字块；④ 希望在 iPhone 端提供用户可自行开关的 AI 搜索（覆盖声优中/日文名、外号/称号、厂牌昵称与番剧描述语义检索），开启后在搜索结果页最顶端单开一行显示在普通搜索结果上方。
