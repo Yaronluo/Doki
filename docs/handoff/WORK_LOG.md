@@ -2,6 +2,27 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-17）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2026-12-26 · AI-AGENT-SYSTEM-OVERHAUL-001 · 看板娘工具路由、全量已看交集与一体档案卡系统治理
+
+- 需求与背景：用户实测 DeepSeek 询问「丰崎爱生有哪些作品我看过」时，发现人物档案卡消失且同时出现「相关代表作」「相关作品」「追番清单」三个碎裂面板，要求对整个 AI 工具调用与输出/卡片链路做系统性审计与彻底重构，并用真实 DeepSeek 端到端验证多类场景。
+- 根因定位：
+  1. **日本新字体折叠缺失 + 父卡截断**：Bangumi 返回原名 `豊崎愛生`，ICU `Traditional-Simplified` 不转换 `豊→丰`，导致正文简体 `丰崎爱生` 未命中人物卡，叠加 `selectRelevantCards` 的 `relevanceTier` 未给命中子作品组的父 `.credit` 卡提权，人物卡掉入 Tier 1 被 `limit = 10` 截断丢弃。
+  2. **人物/厂牌 × 已看台账交集能力空白**：`get_character_or_person` 与 `get_studio_works` 缺乏全量本地台账交集，迫使模型同时调用人物、追番清单与详情 3 个工具拼凑答案，且 `mergedSubject` 中 `.detail` 优先级高于 `.credit` 把代表作硬拆成第二个「相关作品」面板。
+  3. **多工具盲取 `.first`、空参兜底与免检卡片后门**：7 个工具搜索名称时直接取第 1 条不做字面匹配校验；`selectRelevantCards` 对 `.detail`/`.catalog`/`.recommendation`/`.broadcast` 及专题卡缺乏正文接地剪枝，`.search` 全错未提及时反向兜底放出，且 `activePageContext` 与多轮历史卡片缺乏隔离与限窗。
+- 核心改动：
+  - **日文新字体归一化与数据模型（[`SubjectSearch.swift`](../../Packages/DokiCore/Sources/DokiCore/SubjectSearch.swift)、[`AIToolAndPersonaModels.swift`](../../Packages/DokiAI/Sources/DokiAI/AIToolAndPersonaModels.swift)）**：补齐高频日本新字体→简体映射表（`豊→丰`、`沢→泽`、`桜→樱`、`黒→黑`、`斉/斎→齐` 等）；为 `AICreditCardData`/`AIStudioCardData` 新增向后兼容 `aliases`、为 `AISubjectCardData` 新增 `listHeadline`；在 System Prompt 落地「最少必要调用」「工具排他边界」「专题工具按需触发」与「跨话题忽略当前浏览上下文」纪律。
+  - **工具层全量交集与防盲取（[`AICompanionTools.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AICompanionTools.swift)）**：`get_character_or_person` 与 `get_studio_works` 全量比对本地追番台账返回 `watched_works`/`user_status` 并新增 `only_user_watched: Bool`；`get_user_library` 新增 `tags`/`min_user_rate`/`sort`；新增 `bestSubjectMatch`/`bestEntityMatch` 拒绝弱模糊无关结果；`get_taste_recommendations` 未匹配显式长氛围词时不再静默兜底为 `["日常","治愈"]`。
+  - **统一卡片策展器与 iOS 一体档案卡（[`AICompanionModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AICompanionModel.swift)、[`IOSAIRichCards.swift`](../../App/iOS/Screens/IOSAIRichCards.swift)）**：重构 `selectRelevantCards` 实现全类型正文接地剪枝、父人物/厂牌卡 Tier 0 置顶保护、`.credit`/`.studio` 归属优先于 `.detail`、多工具结果向主实体/唯一番剧面板收敛、专题卡自动抑制冗余零散番剧卡，并将 `[已展示卡片: ...]` 限窗为最近 2 轮助手消息；iOS 落地 `integratedCreditArchivePanel`/`integratedStudioArchivePanel`，将人物/厂牌头部 +「我看过的作品 / 代表作品」列表 + 底部「查看全部作品 ›」融为单张一体档案卡。
+  - **12 场景单测、iOS 快照与实网 DeepSeek 验证（[`SubjectSearchTests.swift`](../../Packages/DokiCore/Tests/DokiCoreTests/SubjectSearchTests.swift)、[`AICompanionModelTests.swift`](../../Packages/DokiAppCore/Tests/DokiAppCoreTests/AICompanionModelTests.swift)、[`AICompanionIOSTests.swift`](../../App/iOSTests/AICompanionIOSTests.swift)）**：新增 12 场景系统回归矩阵、一体档案卡浅/深色快照，并将 opt-in 实网 DeepSeek 评估扩展至 9 题（含「丰崎爱生有哪些作品我看过」、声优介绍、厂牌+跨轮追问、科幻/悬疑双筛选合并、今日放送、治愈推荐、联网查芙莉莲第二季、带无关旧页上下文纯闲聊）。
+- 首次失败与修复：首轮主机测试暴露两处预期差异（`DokiAITests` 校验 Prompt 原文精确短语；`Bug #22` 桩数据用 `"非精选厂牌工作室"` 响应 `"测试声优"` 被新防盲取守卫拦截，以及 `deduplicatedAliases` 按新字体折叠后把 `"丰崎爱生"` 视为与 `"豊崎愛生"` 重复）；同步修正后全部通过。首看一体档案卡快照发现已看行副标里「已看」与下方粉色 `✓ 已看` 角标重复，随即精修并复验快照。
+- 验证：
+  - 主机共享包（`python3 scripts/acceptance.py test AI-AGENT-SYSTEM-OVERHAUL-001 --host`）：`DokiAI` **33/33**、`DokiAppCore` **269/269**、`DokiCore` **556/556**、`DokiPlayback` **59/59**、`DokiUI` **8/8**（共 **925/925** 全绿）。
+  - iOS 模拟器（`scripts/ios-lane.sh --task AI-AGENT-SYSTEM-OVERHAUL-001 verify --skip-opt-in -- -only-testing:DokiiOSTests/AICompanionIOSTests`）：**11/11** 全绿（`runs/xctest-c8d6a270410b.json`）。
+  - 真实 DeepSeek + Bangumi 端到端实测（`DOKI_LIVE_AGENT_TEST=1 swift test --package-path Packages/DokiAppCore -j 4 --no-parallel --filter liveAgentRealQuestionsEvaluation`）：**9/9** 全绿（41.6 秒，全部题目 `番剧分组 <= 1`；「丰崎爱生有哪些作品我看过」单次调用返回 `豊崎愛生` + 3 部已看作品一体卡；携带旧页面上下文纯闲聊 0 工具 0 卡片）。
+  - macOS 构建（`scripts/mac-lane.sh build-app`）：**BUILD SUCCEEDED**。
+  - 终图实看：实看 `ai-integrated-credit-archive-{light,dark}`（夹具快照，单张一体卡层次清晰、零重复「已看」文案）、`ai-credit-cards-order-light` 与 `ai-converged-search-cards-light`。
+  - 收口门禁：`acceptance.py review` / `acceptance.py check AI-AGENT-SYSTEM-OVERHAUL-001`（`verified`）、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check` 与 `local-cleanup.sh --check` 全绿。
+
 ## 2026-12-26 · IOS-AI-CHAT-SCROLL-OFFSET-001 · 根治 iOS 看板娘聊天页首次进入/切换对话消息上移空白
 
 - 需求与背景：用户反馈进入 Agent 聊天界面时消息全部上移出视野，初始看到一片空白，必须手动滑动一下才会显示之前的聊天记录。

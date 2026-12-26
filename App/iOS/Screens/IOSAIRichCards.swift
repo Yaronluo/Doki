@@ -128,12 +128,16 @@ struct IOSAIRichCardsRail: View {
     }
 
     private enum EntityPanelItem: Identifiable {
+        case integratedCredit(AICreditCardData, SubjectCardGroup)
+        case integratedStudio(AIStudioCardData, SubjectCardGroup)
         case credit([AICreditCardData])
         case studio([AIStudioCardData])
         case subject(SubjectCardGroup)
 
         var id: String {
             switch self {
+            case .integratedCredit(let c, let group): return "panel:integrated-credit:\(c.id):\(group.id)"
+            case .integratedStudio(let st, let group): return "panel:integrated-studio:\(st.id):\(group.id)"
             case .credit: return "panel:credit"
             case .studio: return "panel:studio"
             case .subject(let group): return "panel:subject:\(group.id)"
@@ -141,9 +145,9 @@ struct IOSAIRichCardsRail: View {
         }
     }
 
-    /// Preserves the natural entity order produced by tools while ensuring a
-    /// person/character or studio profile card always leads directly before its
-    /// representative works panel instead of sinking to the bottom.
+    /// Preserves the natural entity order produced by tools while fusing a single
+    /// primary person/character or studio profile directly with its attached works
+    /// into ONE clean archive card instead of stacking fragmented panels.
     private var orderedEntityPanels: [EntityPanelItem] {
         var items: [EntityPanelItem] = []
         var emittedCredit = false
@@ -151,17 +155,51 @@ struct IOSAIRichCardsRail: View {
         var emittedSubjectKeys = Set<String>()
         let groupsByID = Dictionary(uniqueKeysWithValues: subjectCardGroups.map { ($0.id, $0) })
 
+        let soleCredit: AICreditCardData? = creditCards.count == 1 ? creditCards.first : nil
+        let soleCreditWorksGroup: SubjectCardGroup? = {
+            guard let credit = soleCredit else { return nil }
+            let creditKey = SubjectSearch.key(credit.name)
+            return subjectCardGroups.first { group in
+                group.section == .credit && (
+                    group.label == nil
+                    || SubjectSearch.key(group.label ?? "") == creditKey
+                )
+            }
+        }()
+
+        let soleStudio: AIStudioCardData? = studioCards.count == 1 ? studioCards.first : nil
+        let soleStudioWorksGroup: SubjectCardGroup? = {
+            guard let studio = soleStudio else { return nil }
+            let studioKey = SubjectSearch.key(studio.name)
+            return subjectCardGroups.first { group in
+                group.section == .studio && (
+                    group.label == nil
+                    || SubjectSearch.key(group.label ?? "") == studioKey
+                )
+            }
+        }()
+
         for card in cards {
             switch card {
             case .credit:
                 if !emittedCredit && !creditCards.isEmpty {
                     emittedCredit = true
-                    items.append(.credit(creditCards))
+                    if let credit = soleCredit, let group = soleCreditWorksGroup {
+                        emittedSubjectKeys.insert(group.id)
+                        items.append(.integratedCredit(credit, group))
+                    } else {
+                        items.append(.credit(creditCards))
+                    }
                 }
             case .studio:
                 if !emittedStudio && !studioCards.isEmpty {
                     emittedStudio = true
-                    items.append(.studio(studioCards))
+                    if let studio = soleStudio, let group = soleStudioWorksGroup {
+                        emittedSubjectKeys.insert(group.id)
+                        items.append(.integratedStudio(studio, group))
+                    } else {
+                        items.append(.studio(studioCards))
+                    }
                 }
             case .subject(let data):
                 let section = data.section ?? .related
@@ -169,10 +207,22 @@ struct IOSAIRichCardsRail: View {
                 let key = section.rawValue + "|" + (label?.isEmpty == false ? label! : "")
                 if section == .credit && !emittedCredit && !creditCards.isEmpty {
                     emittedCredit = true
-                    items.append(.credit(creditCards))
+                    if let credit = soleCredit, let group = soleCreditWorksGroup {
+                        emittedSubjectKeys.insert(group.id)
+                        items.append(.integratedCredit(credit, group))
+                        continue
+                    } else {
+                        items.append(.credit(creditCards))
+                    }
                 } else if section == .studio && !emittedStudio && !studioCards.isEmpty {
                     emittedStudio = true
-                    items.append(.studio(studioCards))
+                    if let studio = soleStudio, let group = soleStudioWorksGroup {
+                        emittedSubjectKeys.insert(group.id)
+                        items.append(.integratedStudio(studio, group))
+                        continue
+                    } else {
+                        items.append(.studio(studioCards))
+                    }
                 }
                 if emittedSubjectKeys.insert(key).inserted, let group = groupsByID[key] {
                     items.append(.subject(group))
@@ -188,6 +238,10 @@ struct IOSAIRichCardsRail: View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(orderedEntityPanels) { panel in
                 switch panel {
+                case .integratedCredit(let credit, let group):
+                    integratedCreditArchivePanel(credit: credit, group: group)
+                case .integratedStudio(let studio, let group):
+                    integratedStudioArchivePanel(studio: studio, group: group)
                 case .credit:
                     creditPanel
                 case .studio:
@@ -270,8 +324,11 @@ struct IOSAIRichCardsRail: View {
 
     // MARK: - Entity Panels
 
-    private func subjectPanelTitle(section: AISubjectCardSection, label: String?, count: Int) -> String {
-        if section == .search && count <= 2 {
+    private func subjectPanelTitle(section: AISubjectCardSection, label: String?, cards: [AISubjectCardData]) -> String {
+        if let customHeadline = cards.compactMap(\.listHeadline).first(where: { !$0.isEmpty }) {
+            return label.map { "\(customHeadline) · \($0)" } ?? customHeadline
+        }
+        if section == .search && cards.count <= 2 {
             // Once exploratory search results converge to 1-2 confirmed hits, show a clean
             // reader-facing header instead of exposing the model's internal search tokens.
             return "相关作品"
@@ -279,12 +336,65 @@ struct IOSAIRichCardsRail: View {
         return label.map { "\(section.title) · \($0)" } ?? section.title
     }
 
+    private func archiveSubheader(title: String, count: Int) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            Text("\(count) 部")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 9)
+        .padding(.bottom, 2)
+    }
+
+    private func integratedCreditArchivePanel(credit: AICreditCardData, group: SubjectCardGroup) -> some View {
+        let groupAction = group.cards.compactMap(\.groupAction).first
+        let headline = group.cards.compactMap(\.listHeadline).first(where: { !$0.isEmpty }) ?? "代表作品"
+        return IOSAIPanel {
+            creditRow(credit)
+            IOSAIPanelDivider(leadingInset: 14)
+            archiveSubheader(title: headline, count: group.cards.count)
+            ForEach(Array(group.cards.enumerated()), id: \.element.id) { index, data in
+                if index > 0 { IOSAIPanelDivider(leadingInset: 78) }
+                subjectRow(data, zoomSourceID: "ai-subj-\(messageID)-credit-\(index)-\(data.id)")
+            }
+            if let groupAction {
+                IOSAIPanelDivider(leadingInset: 16)
+                subjectGroupActionRow(groupAction, section: .credit, fallbackLabel: credit.name)
+            }
+        }
+        .accessibilityIdentifier("ios-ai-integrated-credit-archive")
+    }
+
+    private func integratedStudioArchivePanel(studio: AIStudioCardData, group: SubjectCardGroup) -> some View {
+        let groupAction = group.cards.compactMap(\.groupAction).first
+        let headline = group.cards.compactMap(\.listHeadline).first(where: { !$0.isEmpty }) ?? "代表作品"
+        return IOSAIPanel {
+            studioRow(studio)
+            IOSAIPanelDivider(leadingInset: 14)
+            archiveSubheader(title: headline, count: group.cards.count)
+            ForEach(Array(group.cards.enumerated()), id: \.element.id) { index, data in
+                if index > 0 { IOSAIPanelDivider(leadingInset: 78) }
+                subjectRow(data, zoomSourceID: "ai-subj-\(messageID)-studio-\(index)-\(data.id)")
+            }
+            if let groupAction {
+                IOSAIPanelDivider(leadingInset: 16)
+                subjectGroupActionRow(groupAction, section: .studio, fallbackLabel: studio.name)
+            }
+        }
+        .accessibilityIdentifier("ios-ai-integrated-studio-archive")
+    }
+
     private func subjectPanel(section: AISubjectCardSection, label: String?, cards: [AISubjectCardData]) -> some View {
         let groupAction = cards.compactMap(\.groupAction).first
         return IOSAIPanel {
             IOSAIPanelHeader(
                 icon: "tv",
-                title: subjectPanelTitle(section: section, label: label, count: cards.count),
+                title: subjectPanelTitle(section: section, label: label, cards: cards),
                 detail: "\(cards.count) 部"
             )
             ForEach(Array(cards.enumerated()), id: \.element.id) { index, data in

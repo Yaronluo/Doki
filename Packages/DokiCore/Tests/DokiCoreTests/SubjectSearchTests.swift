@@ -42,6 +42,11 @@ struct SubjectSearchTests {
         #expect(SubjectSearch.key("k on") == "kon")
         #expect(SubjectSearch.key("Kón") == "kon")
         #expect(SubjectSearch.key("輕音少女") == SubjectSearch.key("轻音少女"))
+        #expect(SubjectSearch.key("豊崎愛生") == SubjectSearch.key("丰崎爱生"))
+        #expect(SubjectSearch.key("沢城みゆき") == SubjectSearch.key("泽城みゆき"))
+        #expect(SubjectSearch.key("櫻井孝宏") == SubjectSearch.key("樱井孝宏"))
+        #expect(SubjectSearch.key("黒沢ともよ") == SubjectSearch.key("黑泽ともよ"))
+        #expect(SubjectSearch.key("斉藤壮馬") == SubjectSearch.key("齐藤壮马"))
     }
 
     @Test func literalTiersSeparateAliasesFromSubstringNoise() {

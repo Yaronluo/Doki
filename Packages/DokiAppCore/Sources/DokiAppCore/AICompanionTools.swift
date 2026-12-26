@@ -88,7 +88,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             ),
             AIToolDefinition(
                 name: "get_studio_works",
-                description: "查询某家动画制作公司/厂牌（如京都动画/京阿尼、MAPPA、骨头社、ufotable/飞碟社、WIT STUDIO、CloverWorks、SHAFT、吉卜力、A-1 Pictures 等）的代表作与作品列表，支持按评分、热度或最新年份排序并返回真实评分与卡片。",
+                description: "查询某家动画制作公司/厂牌（如京都动画/京阿尼、MAPPA、骨头社、ufotable/飞碟社、WIT STUDIO、CloverWorks、SHAFT、吉卜力、A-1 Pictures 等）的代表作、作品列表以及用户看过的作品交集。回答“这家厂牌有哪些番我看过”时传 only_user_watched: true 即可一步查全，无需再调 get_user_library。",
                 parametersSchemaJSON: """
                 {
                   "type": "object",
@@ -100,7 +100,8 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
                       "description": "排序方式：score=评分最高（默认），heat=热度最高，latest=最新播出"
                     },
                     "limit": { "type": "integer", "description": "最多返回作品数，1 到 10，默认 6" },
-                    "hide_watched": { "type": "boolean", "description": "是否排除用户已看过/在追的作品，默认 false" }
+                    "hide_watched": { "type": "boolean", "description": "是否排除用户已看过/在追的作品，默认 false" },
+                    "only_user_watched": { "type": "boolean", "description": "是否仅返回用户已看过/在追/搁置的作品交集（适合回答“这家厂牌有哪些番我看过”），默认 false" }
                   },
                   "required": ["studio"]
                 }
@@ -171,7 +172,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             ),
             AIToolDefinition(
                 name: "get_user_library",
-                description: "读取用户在 Doki 的追番台账（在看/想看/已看/搁置/今日放送/全部），返回已看集数、用户个人打分、番剧评分、标签与总览统计，也支持按番名关键词查询用户是否看过某部番。",
+                description: "读取用户在 Doki 的追番台账（在看/想看/已看/搁置/今日放送/全部），支持按番名关键词、题材标签、最低个人打分与排序方式筛选。仅在用户询问自己的追番清单/打分/是否看过某部具体番时调用；查某声优/厂牌我看过哪些作品请直接调 get_character_or_person 或 get_studio_works 并设 only_user_watched: true。",
                 parametersSchemaJSON: """
                 {
                   "type": "object",
@@ -182,6 +183,17 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
                       "description": "台账分类，默认 watching；查用户是否看过某番或查高分打分时建议用 all 或 completed"
                     },
                     "query": { "type": "string", "description": "可选，按番剧标题关键词过滤（用于查“我看过 XX 吗”）" },
+                    "tags": {
+                      "type": "array",
+                      "items": { "type": "string" },
+                      "description": "可选，按题材标签过滤台账，例如 ['科幻']、['日常', '治愈']"
+                    },
+                    "min_user_rate": { "type": "integer", "description": "可选，按用户个人最低打分筛选（1 到 10）" },
+                    "sort": {
+                      "type": "string",
+                      "enum": ["activity", "user_rate", "rating"],
+                      "description": "排序方式：activity=最近活跃（默认），user_rate=个人打分最高，rating=Bangumi评分最高"
+                    },
                     "limit": { "type": "integer", "description": "最多返回条数，1 到 40，默认 20" }
                   }
                 }
@@ -189,14 +201,15 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             ),
             AIToolDefinition(
                 name: "get_character_or_person",
-                description: "查询指定动漫角色、声优、监督或制作人员的 Bangumi 档案简介、配音关系与按主役权重及追番人数排序的代表作（直接传 name 或 bangumi_id 均可）。",
+                description: "查询指定动漫角色、声优、监督或制作人员的 Bangumi 档案简介、配音关系、代表作，以及与用户全量追番台账的精确已看交集（直接传 name 或 bangumi_id 均可）。回答“某声优/某监督有哪些作品我看过”时传入 only_user_watched: true 即可一步查全，无需再调 get_user_library 或 get_subject_detail。",
                 parametersSchemaJSON: """
                 {
                   "type": "object",
                   "properties": {
-                    "name": { "type": "string", "description": "角色名、声优名或制作人员名（如 '花泽香菜'、'新海诚'、'芙莉莲'）" },
+                    "name": { "type": "string", "description": "角色名、声优名或制作人员名（如 '花泽香菜'、'丰崎爱生'、'新海诚'、'芙莉莲'）" },
                     "bangumi_id": { "type": "integer", "description": "已知 Bangumi 数字 ID 时可直接传入" },
-                    "is_character": { "type": "boolean", "description": "true 表示动漫角色，false 表示现实人物/声优/监督/公司" }
+                    "is_character": { "type": "boolean", "description": "true 表示动漫角色，false 表示现实人物/声优/监督/公司" },
+                    "only_user_watched": { "type": "boolean", "description": "是否仅返回用户在追番台账里看过/在追/搁置的作品交集（适合回答“TA 有哪些作品我看过”），默认 false" }
                   }
                 }
                 """
@@ -233,7 +246,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             ),
             AIToolDefinition(
                 name: "diagnose_subject_sources",
-                description: "片源医生：结合当前订阅、站点健康度与分集可用性检测结果，诊断某部番剧搜不到源或播放失败的原因，并给出改词重搜建议与一键找新源入口。",
+                description: "片源医生（仅在用户明确询问某番为什么搜不到源或播放失败时调用）：结合当前订阅、站点健康度与分集可用性检测结果诊断原因，并给出改词重搜建议与一键找新源入口。",
                 parametersSchemaJSON: """
                 {
                   "type": "object",
@@ -246,7 +259,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             ),
             AIToolDefinition(
                 name: "get_series_roadmap",
-                description: "读取某部番剧的系列关联作品并按时间顺序生成「系列入坑路线图」原生卡片，标注每部的已看/在看/想看状态。",
+                description: "读取某部番剧的系列关联作品并按时间顺序生成「系列入坑路线图」原生卡片，标注每部的已看/在看/想看状态。仅在用户明确询问补番顺序/观看顺序/系列续作关系时调用。",
                 parametersSchemaJSON: """
                 {
                   "type": "object",
@@ -259,7 +272,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             ),
             AIToolDefinition(
                 name: "get_cast_overlap",
-                description: "声优与 Staff 羁绊探测器：将某部番的主要声优/制作人员与用户真实追番台账做纯本地精确交集，生成原生羁绊卡片（零幻觉）。",
+                description: "声优与 Staff 羁绊探测器（仅在用户明确询问某部番的声优/制作班底与已看作品重合时调用）：将某部番的主要声优/制作人员与用户真实追番台账做纯本地精确交集，生成原生羁绊卡片（零幻觉）。",
                 parametersSchemaJSON: """
                 {
                   "type": "object",
@@ -299,7 +312,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             ),
             AIToolDefinition(
                 name: "draft_bangumi_review",
-                description: "帮写 Bangumi 短评：生成不超过 380 字的润色短评与推荐评分标签，在聊天流渲染一键回填至 Bangumi 评价框的原生卡片。",
+                description: "帮写 Bangumi 短评（仅在用户明确要求帮写/润色短评或打分评价时调用）：生成不超过 380 字的润色短评与推荐评分标签，在聊天流渲染一键回填至 Bangumi 评价框的原生卡片。",
                 parametersSchemaJSON: """
                 {
                   "type": "object",
@@ -316,7 +329,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             ),
             AIToolDefinition(
                 name: "get_watch_report",
-                description: "汇总用户在 Doki 的追番台账与口味画像，生成「月度/阶段宅力报告」原生统计卡片。",
+                description: "汇总用户在 Doki 的追番台账与口味画像，生成「月度/阶段宅力报告」原生统计卡片。仅在用户明确要求看番统计报告/宅力报告/个人看番画像总结时调用。",
                 parametersSchemaJSON: """
                 {
                   "type": "object",
@@ -368,7 +381,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         case "get_user_library":
             return runGetUserLibrary(model: model, call: call, args: args, allowLibrary: allowLibrary, allowProgress: allowProgress)
         case "get_character_or_person":
-            return await runGetCreditDetail(model: model, call: call, args: args)
+            return await runGetCreditDetail(model: model, call: call, args: args, allowLibrary: allowLibrary, allowProgress: allowProgress)
         case "discover_source_subscriptions":
             return await runDiscoverSourceSubscriptions(model: model, call: call, args: args)
         case "verify_source_subscription_urls":
@@ -666,14 +679,16 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         var resolvedID = Self.canonicalSubjectID(args["subject_id"] as? String)
         let explicitQuery = (args["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if resolvedID == nil, !explicitQuery.isEmpty {
-            var matches = await fetchSubjects(model: model, query: explicitQuery, limit: 3)
-            if matches.isEmpty {
+            var matches = await fetchSubjects(model: model, query: explicitQuery, limit: 5)
+            var matched = Self.bestSubjectMatch(in: matches, query: explicitQuery)
+            if matched == nil {
                 let cleaned = Self.cleanSearchQuery(explicitQuery)
                 if !cleaned.isEmpty && cleaned != explicitQuery {
-                    matches = await fetchSubjects(model: model, query: cleaned, limit: 3)
+                    matches = await fetchSubjects(model: model, query: cleaned, limit: 5)
+                    matched = Self.bestSubjectMatch(in: matches, query: cleaned)
                 }
             }
-            if let first = matches.first {
+            if let first = matched {
                 model.catalogSubjects[first.id] = model.catalogSubjects[first.id] ?? first
                 resolvedID = first.id
             }
@@ -872,10 +887,24 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         }
         let limit = min(10, max(1, Self.intArg(args["limit"]) ?? 6))
         let hideWatched = Self.boolArg(args["hide_watched"]) ?? false
-        let existingIDs: Set<String> = (hideWatched && allowLibrary)
-            ? Set(model.libraryEntries(filter: .all, sort: .activity).filter {
-                $0.follow == .completed || $0.follow == .watching
-            }.map(\.subject.id))
+        let onlyUserWatched = Self.boolArg(args["only_user_watched"]) ?? false
+
+        if onlyUserWatched && !allowLibrary {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: #"{"error":"library_access_disabled","message":"用户已在设置中关闭 AI 读取追番台账权限，无法查询该厂牌已看作品交集。"}"#,
+                summaryNote: "未授权读取追番台账"
+            )
+        }
+
+        let allLibraryEntries = allowLibrary ? model.libraryEntries(filter: .all, sort: .activity) : []
+        let libraryByID: [String: LibraryEntry] = Dictionary(
+            uniqueKeysWithValues: allLibraryEntries.map { ($0.subject.id, $0) }
+        )
+        let watchedStatuses: Set<Subject.FollowState> = [.completed, .watching, .paused]
+        let existingIDs: Set<String> = (hideWatched && allowLibrary && !onlyUserWatched)
+            ? Set(allLibraryEntries.filter { $0.follow == .completed || $0.follow == .watching }.map(\.subject.id))
             : []
 
         let curated = DiscoveryCuration.studio(matchingName: studioQuery)
@@ -885,6 +914,11 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         var studioTagline = curated?.tagline ?? ""
         let curatedID = curated?.id
         var personID = curated?.bangumiPersonID
+        var studioArtworkURL: String?
+        var studioAliases: [String] = [studioQuery]
+        if let cid = curatedID {
+            studioAliases.append(contentsOf: DiscoveryCuration.studioAliases(for: cid))
+        }
         var works: [Subject] = []
 
         if model.usesFixtures {
@@ -892,51 +926,108 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             works = model.library.subjects.filter { s in
                 s.title.lowercased().contains(lower) || s.genres.contains { $0.lowercased().contains(lower) }
             }
-            if works.isEmpty {
+            if works.isEmpty && curated != nil {
                 works = model.library.subjects
             }
         } else if let curated {
-            if let page = try? await model.catalogClient.discoverySearch(curated.query(sort: sort), offset: 0, limit: max(20, limit * 3)) {
+            let fetchLimit = onlyUserWatched ? 50 : max(20, limit * 3)
+            if let page = try? await model.catalogClient.discoverySearch(curated.query(sort: sort), offset: 0, limit: fetchLimit) {
                 works = page.data.map { $0.subject() }
             }
+            if onlyUserWatched && works.count >= fetchLimit {
+                if let page2 = try? await model.catalogClient.discoverySearch(curated.query(sort: sort), offset: fetchLimit, limit: 50) {
+                    var seenIDs = Set(works.map(\.id))
+                    for item in page2.data.map({ $0.subject() }) where seenIDs.insert(item.id).inserted {
+                        works.append(item)
+                    }
+                }
+            }
         } else {
-            // Arbitrary non-curated studio: resolve via Bangumi persons search then load its works.
-            if let page = try? await model.catalogClient.searchPersons(studioQuery, careers: ["producer"], limit: 4, offset: 0, force: false),
-               let first = page.data.first {
-                personID = first.id
-                studioName = first.name
-                let creditModel = CreditDetailModel()
-                await creditModel.load(model: model, id: first.id, character: false, force: false)
-                let prioritizedWorks = sort == .latest
-                    ? creditModel.works.sorted { $0.bgmSubjectId > $1.bgmSubjectId }
-                    : creditModel.works
-                works = await Self.enrichSubjectsWithRatings(prioritizedWorks, model: model, limit: 24)
-                if studioTagline.isEmpty {
-                    studioTagline = String(creditModel.cleanedSummary.prefix(120))
+            // Arbitrary non-curated studio: resolve via Bangumi persons search with literal match check.
+            if let page = try? await model.catalogClient.searchPersons(studioQuery, careers: ["producer"], limit: 6, offset: 0, force: false) {
+                let candidates = page.data.compactMap {
+                    EntitySearchMatcher.makeResult(from: $0, query: studioQuery, resolveImage: { raw in
+                        CatalogCredit.approvedCreditImage(raw)
+                    })
+                }
+                if let matched = Self.bestEntityMatch(in: candidates, query: studioQuery, isCharacter: false) {
+                    personID = matched.bangumiID
+                    studioName = matched.displayName
+                    let creditModel = CreditDetailModel()
+                    await creditModel.load(model: model, id: matched.bangumiID, character: false, force: false)
+                    if let detail = creditModel.detail {
+                        studioName = detail.name.isEmpty ? studioName : detail.name
+                        studioArtworkURL = Self.approvedCreditImageURL(detail.images)
+                        studioAliases.append(contentsOf: Self.chineseAliases(from: detail, extraQuery: studioQuery))
+                    }
+                    let prioritizedWorks: [Subject]
+                    if onlyUserWatched {
+                        prioritizedWorks = creditModel.works.filter { work in
+                            if let entry = libraryByID[work.id] {
+                                return watchedStatuses.contains(entry.follow)
+                            }
+                            return false
+                        }
+                    } else {
+                        prioritizedWorks = sort == .latest
+                            ? creditModel.works.sorted { $0.bgmSubjectId > $1.bgmSubjectId }
+                            : creditModel.works
+                    }
+                    works = await Self.enrichSubjectsWithRatings(prioritizedWorks, model: model, limit: 24)
+                    if studioTagline.isEmpty {
+                        studioTagline = String(creditModel.cleanedSummary.prefix(120))
+                    }
                 }
             }
         }
 
         // Deduplicate & apply sort / watched filter
         var seen = Set<String>()
-        var filtered = works.filter { seen.insert($0.id).inserted }
-        if hideWatched && !existingIDs.isEmpty {
-            // Respect the explicit "hide watched" request: never silently re-introduce watched works.
-            filtered = filtered.filter { !existingIDs.contains($0.id) }
-        }
-        switch sort {
-        case .score:
-            filtered.sort { ($0.rating ?? 0) > ($1.rating ?? 0) }
-        case .latest:
-            filtered.sort {
-                if $0.year != $1.year { return $0.year > $1.year }
-                return ($0.rating ?? 0) > ($1.rating ?? 0)
+        var allDeduped = works.filter { seen.insert($0.id).inserted }
+        // Hydrate watched works from local library snapshot so ratings/posters are rich.
+        allDeduped = allDeduped.map { work in
+            if let local = libraryByID[work.id]?.subject {
+                return work.rating == nil ? local : work
             }
-        case .heat:
-            break
+            return work
+        }
+
+        let watchedIntersection: [(subject: Subject, entry: LibraryEntry)] = allowLibrary
+            ? allDeduped.compactMap { work -> (Subject, LibraryEntry)? in
+                guard let entry = libraryByID[work.id], watchedStatuses.contains(entry.follow) else { return nil }
+                return (work, entry)
+            }.sorted { lhs, rhs in
+                let lRate = model.accountCollectionRates[lhs.subject.id] ?? 0
+                let rRate = model.accountCollectionRates[rhs.subject.id] ?? 0
+                if lRate != rRate { return lRate > rRate }
+                return (lhs.subject.rating ?? 0) > (rhs.subject.rating ?? 0)
+            }
+            : []
+
+        var filtered: [Subject]
+        if onlyUserWatched {
+            filtered = watchedIntersection.map(\.subject)
+        } else {
+            filtered = allDeduped
+            if hideWatched && !existingIDs.isEmpty {
+                // Respect the explicit "hide watched" request: never silently re-introduce watched works.
+                filtered = filtered.filter { !existingIDs.contains($0.id) }
+            }
+            switch sort {
+            case .score:
+                filtered.sort { ($0.rating ?? 0) > ($1.rating ?? 0) }
+            case .latest:
+                filtered.sort {
+                    if $0.year != $1.year { return $0.year > $1.year }
+                    return ($0.rating ?? 0) > ($1.rating ?? 0)
+                }
+            case .heat:
+                break
+            }
         }
 
         let chosen = Array(filtered.prefix(limit))
+        let dedupedAliases = Self.deduplicatedAliases(studioAliases, excluding: studioName)
         var cards: [AIRichCard] = []
         if let pid = personID, pid > 0 {
             cards.append(.studio(AIStudioCardData(
@@ -945,7 +1036,8 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
                 bangumiPersonID: pid,
                 name: studioName,
                 subtitle: studioTagline.isEmpty ? nil : studioTagline,
-                artworkURL: nil
+                artworkURL: studioArtworkURL,
+                aliases: dedupedAliases.isEmpty ? nil : dedupedAliases
             )))
         }
         let studioAction: AISubjectGroupAction? = {
@@ -968,9 +1060,11 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             }
             return nil
         }()
+        let sectionHeadline = onlyUserWatched ? "我看过的作品" : "代表作品"
         var items: [[String: Any]] = []
         for s in chosen {
             model.catalogSubjects[s.id] = model.catalogSubjects[s.id] ?? s
+            let entryMatch = libraryByID[s.id]
             var entry: [String: Any] = [
                 "id": s.id,
                 "title": s.title,
@@ -981,15 +1075,39 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             if let r = s.rating { entry["rating"] = r }
             let audience = CreditDetailModel.audienceCount(for: s)
             if audience > 0 { entry["popularity_count"] = audience }
+            if allowLibrary {
+                entry["user_status"] = entryMatch?.follow.rawValue ?? "untracked"
+                if let userRate = model.accountCollectionRates[s.id], userRate > 0 {
+                    entry["user_rate"] = userRate
+                }
+            }
             if !s.synopsis.isEmpty { entry["synopsis"] = String(s.synopsis.prefix(140)) }
             items.append(entry)
+
+            let cardSubtitle: String? = {
+                if onlyUserWatched {
+                    var parts: [String] = []
+                    if let ur = model.accountCollectionRates[s.id], ur > 0 {
+                        parts.append("个人 \(ur) 分")
+                    }
+                    if let genre = s.genres.first, !genre.isEmpty {
+                        parts.append(genre)
+                    }
+                    if parts.isEmpty, let em = entryMatch {
+                        parts.append(em.follow.title)
+                    }
+                    return parts.isEmpty ? nil : parts.joined(separator: " · ")
+                }
+                let joined = s.genres.prefix(2).joined(separator: " · ")
+                return joined.isEmpty ? nil : joined
+            }()
 
             if cards.count < 7 {
                 cards.append(.subject(AISubjectCardData(
                     id: s.id,
                     title: s.title,
                     originalTitle: s.originalTitle.isEmpty ? nil : s.originalTitle,
-                    subtitle: s.genres.prefix(2).joined(separator: " · "),
+                    subtitle: cardSubtitle,
                     posterURL: s.preferredCardPosterURL?.absoluteString,
                     rating: s.rating,
                     year: s.year > 0 ? s.year : nil,
@@ -997,31 +1115,56 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
                     section: .studio,
                     groupLabel: studioName,
                     popularityCount: audience > 0 ? audience : nil,
-                    groupAction: studioAction
+                    groupAction: studioAction,
+                    listHeadline: sectionHeadline
                 )))
             }
+        }
+
+        let watchedPayload: [[String: Any]] = watchedIntersection.prefix(20).map { pair in
+            var dict: [String: Any] = [
+                "id": pair.subject.id,
+                "title": pair.subject.title,
+                "year": pair.subject.year,
+                "status": pair.entry.follow.rawValue
+            ]
+            if let r = pair.subject.rating { dict["rating"] = r }
+            if let ur = model.accountCollectionRates[pair.subject.id], ur > 0 {
+                dict["user_rate"] = ur
+            }
+            return dict
         }
 
         var payload: [String: Any] = [
             "studio": studioName,
             "tagline": studioTagline,
             "sort": sort.rawValue,
+            "only_user_watched": onlyUserWatched,
             "library_filter_applied": allowLibrary,
             "count": items.count,
             "works": items
         ]
+        if allowLibrary {
+            payload["watched_count"] = watchedIntersection.count
+            payload["watched_works"] = watchedPayload
+        }
         if items.isEmpty {
-            if hideWatched && !existingIDs.isEmpty {
+            if onlyUserWatched {
+                payload["hint"] = "在你的已看/在追台账中暂未找到该厂牌的作品，请如实告知用户，不要凭空编造。"
+            } else if hideWatched && !existingIDs.isEmpty {
                 payload["hint"] = "该厂牌的作品均已被你看过或在追；可关闭 hide_watched 后重新查询，不要把已看作品当成新作介绍。"
             } else {
                 payload["hint"] = "站内未检索到该厂牌的作品，可尝试英文/日文原名或改用 web_search 查询。"
             }
         }
+        let summaryNote = onlyUserWatched
+            ? "已比对厂牌「\(studioName)」与你的追番台账 · 看过 \(watchedIntersection.count) 部"
+            : "已查阅厂牌「\(studioName)」\(sort.title)作品 · \(items.count) 部"
         return AIToolExecutionOutput(
             toolCallID: call.id,
             toolName: call.name,
             content: Self.encodeJSON(payload),
-            summaryNote: "已查阅厂牌「\(studioName)」\(sort.title)作品 · \(items.count) 部",
+            summaryNote: summaryNote,
             cards: cards
         )
     }
@@ -1480,18 +1623,42 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         default: .watching
         }
         let query = (args["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawTags = (args["tags"] as? [String] ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let minUserRate = Self.intArg(args["min_user_rate"]).map { max(1, min(10, $0)) }
+        let rawSort = (args["sort"] as? String ?? "activity").lowercased()
         let limit = min(40, max(1, Self.intArg(args["limit"]) ?? 20))
 
         var allEntries = model.libraryEntries(filter: filter, sort: .activity)
         if !query.isEmpty {
-            let lower = query.lowercased()
-            let matched = allEntries.filter {
-                $0.subject.title.lowercased().contains(lower)
-                    || $0.subject.originalTitle.lowercased().contains(lower)
-                    || ($0.subject.aliases?.contains { $0.lowercased().contains(lower) } ?? false)
+            allEntries = allEntries.filter { entry in
+                SubjectSearch.tier(query: query, subject: entry.subject) > .none
             }
-            allEntries = matched
         }
+        if !rawTags.isEmpty {
+            allEntries = allEntries.filter { entry in
+                rawTags.contains { tag in
+                    entry.subject.genres.contains { $0.localizedCaseInsensitiveContains(tag) }
+                }
+            }
+        }
+        if let minUserRate {
+            allEntries = allEntries.filter { entry in
+                (model.accountCollectionRates[entry.subject.id] ?? 0) >= minUserRate
+            }
+        }
+        if rawSort == "user_rate" {
+            allEntries.sort { lhs, rhs in
+                let lr = model.accountCollectionRates[lhs.subject.id] ?? 0
+                let rr = model.accountCollectionRates[rhs.subject.id] ?? 0
+                if lr != rr { return lr > rr }
+                return (lhs.subject.rating ?? 0) > (rhs.subject.rating ?? 0)
+            }
+        } else if rawSort == "rating" {
+            allEntries.sort { ($0.subject.rating ?? 0) > ($1.subject.rating ?? 0) }
+        }
+        let isExplicitFilter = !query.isEmpty || !rawTags.isEmpty || minUserRate != nil
         let totalMatching = allEntries.count
         let entries = Array(allEntries.prefix(limit))
 
@@ -1544,14 +1711,19 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
                     year: entry.subject.year > 0 ? entry.subject.year : nil,
                     totalEpisodes: entry.totalEpisodes,
                     section: .library,
-                    isBackgroundContext: query.isEmpty ? true : nil
+                    isBackgroundContext: isExplicitFilter ? nil : true
                 )))
             }
         }
 
-        let note = query.isEmpty
-            ? "已读取你的「\(filter.title)」清单 · \(items.count)/\(totalMatching) 部"
-            : "已在追番台账检索「\(query)」· 命中 \(items.count) 部"
+        let note: String
+        if !query.isEmpty {
+            note = "已在追番台账检索「\(query)」· 命中 \(items.count) 部"
+        } else if !rawTags.isEmpty {
+            note = "已按「\(rawTags.joined(separator: "/"))」筛选追番台账 · 命中 \(items.count)/\(totalMatching) 部"
+        } else {
+            note = "已读取你的「\(filter.title)」清单 · \(items.count)/\(totalMatching) 部"
+        }
         return AIToolExecutionOutput(
             toolCallID: call.id,
             toolName: call.name,
@@ -1572,11 +1744,23 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
     private func runGetCreditDetail(
         model: AppModel,
         call: AIToolCall,
-        args: [String: Any]
+        args: [String: Any],
+        allowLibrary: Bool,
+        allowProgress: Bool
     ) async -> AIToolExecutionOutput {
         var resolvedID = Self.intArg(args["bangumi_id"])
         var isCharacter = Self.boolArg(args["is_character"])
         let nameQuery = (args["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let onlyUserWatched = Self.boolArg(args["only_user_watched"]) ?? false
+
+        if onlyUserWatched && !allowLibrary {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: #"{"error":"library_access_disabled","message":"用户已在设置中关闭 AI 读取追番台账权限，无法查询该人物与已看作品的交集。"}"#,
+                summaryNote: "未授权读取追番台账"
+            )
+        }
 
         // Bangumi character IDs and person IDs are overlapping integer namespaces:
         // when `bangumi_id` is passed without `is_character`, require disambiguation instead of guessing.
@@ -1598,13 +1782,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             } else {
                 hits = await fetchEntities(model: model, query: nameQuery, scope: .all, limit: 6)
             }
-            let preferred = hits.first { hit in
-                if let isChar = isCharacter {
-                    return isChar ? (hit.kind == .character) : (hit.kind != .character)
-                }
-                return true
-            }
-            if let match = preferred {
+            if let match = Self.bestEntityMatch(in: hits, query: nameQuery, isCharacter: isCharacter) {
                 resolvedID = match.bangumiID
                 isCharacter = (match.kind == .character)
             }
@@ -1614,7 +1792,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             return AIToolExecutionOutput(
                 toolCallID: call.id,
                 toolName: call.name,
-                content: #"{"error":"credit_not_found","hint":"未找到对应的角色或人物，请检查名字或 is_character 类型，或改用 web_search 查询。"}"#
+                content: #"{"error":"credit_not_found","hint":"未找到字面匹配的对应角色或人物，请检查名字或 is_character 类型，或改用 web_search 核实全名。"}"#
             )
         }
         let creditModel = CreditDetailModel()
@@ -1624,19 +1802,61 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             return AIToolExecutionOutput(toolCallID: call.id, toolName: call.name, content: #"{"error":"credit_not_found"}"#)
         }
 
+        let allLibraryEntries = allowLibrary ? model.libraryEntries(filter: .all, sort: .activity) : []
+        let libraryByID: [String: LibraryEntry] = Dictionary(
+            uniqueKeysWithValues: allLibraryEntries.map { ($0.subject.id, $0) }
+        )
+        let watchedStatuses: Set<Subject.FollowState> = [.completed, .watching, .paused]
+
+        // Full local library intersection across ALL works of this person/character
+        // (never truncated to top 12 popular works!).
+        let matchedWatchedRaw: [(work: Subject, entry: LibraryEntry)] = allowLibrary
+            ? creditModel.works.compactMap { work -> (Subject, LibraryEntry)? in
+                guard let entry = libraryByID[work.id], watchedStatuses.contains(entry.follow) else { return nil }
+                let hydrated = (work.rating == nil && entry.subject.rating != nil) ? entry.subject : work
+                return (hydrated, entry)
+            }
+            : []
+        let matchedPlannedRaw: [(work: Subject, entry: LibraryEntry)] = allowLibrary
+            ? creditModel.works.compactMap { work -> (Subject, LibraryEntry)? in
+                guard let entry = libraryByID[work.id], entry.follow == .planned else { return nil }
+                let hydrated = (work.rating == nil && entry.subject.rating != nil) ? entry.subject : work
+                return (hydrated, entry)
+            }
+            : []
+
+        let sortedWatched: [(work: Subject, entry: LibraryEntry)] = matchedWatchedRaw.sorted { lhs, rhs in
+            let lRate = model.accountCollectionRates[lhs.work.id] ?? 0
+            let rRate = model.accountCollectionRates[rhs.work.id] ?? 0
+            if lRate != rRate { return lRate > rRate }
+            let lWeight = Self.creditRoleWeight(for: creditModel.rolesBySubjectID[lhs.work.id] ?? [])
+            let rWeight = Self.creditRoleWeight(for: creditModel.rolesBySubjectID[rhs.work.id] ?? [])
+            if lWeight != rWeight { return lWeight > rWeight }
+            return (lhs.work.rating ?? 0) > (rhs.work.rating ?? 0)
+        }
+
         // `/persons/{id}/subjects` omits ratings/collection counts and mixes minor
         // cameos with starring roles. Prioritize starring roles and locally cached
         // subjects first so classic hits from earlier years enter the enrichment pool.
-        let prioritizedWorks = Self.prioritizeCreditWorksForEnrichment(
-            creditModel.works,
-            rolesBySubjectID: creditModel.rolesBySubjectID
-        )
-        let enrichedWorks = await Self.enrichSubjectsWithRatings(prioritizedWorks, model: model, limit: 42)
-        let rankedWorks = Self.rankCreditRepresentativeWorks(
-            enrichedWorks,
-            rolesBySubjectID: creditModel.rolesBySubjectID
-        )
-        let featuredWorks = Self.selectDiverseRepresentativeWorks(rankedWorks, limit: 5)
+        let rankedWorks: [Subject]
+        let featuredWorks: [Subject]
+        if onlyUserWatched {
+            let watchedSubjects = sortedWatched.map(\.work)
+            let enrichedWatched = await Self.enrichSubjectsWithRatings(watchedSubjects, model: model, limit: 24)
+            rankedWorks = enrichedWatched
+            featuredWorks = Self.selectDiverseRepresentativeWorks(enrichedWatched, limit: 6)
+        } else {
+            let prioritizedWorks = Self.prioritizeCreditWorksForEnrichment(
+                creditModel.works,
+                rolesBySubjectID: creditModel.rolesBySubjectID
+            )
+            let enrichedWorks = await Self.enrichSubjectsWithRatings(prioritizedWorks, model: model, limit: 42)
+            rankedWorks = Self.rankCreditRepresentativeWorks(
+                enrichedWorks,
+                rolesBySubjectID: creditModel.rolesBySubjectID
+            )
+            featuredWorks = Self.selectDiverseRepresentativeWorks(rankedWorks, limit: 5)
+        }
 
         let works = rankedWorks.prefix(12).map { work -> [String: Any] in
             model.catalogSubjects[work.id] = model.catalogSubjects[work.id] ?? work
@@ -1645,6 +1865,33 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             let audience = CreditDetailModel.audienceCount(for: work)
             if audience > 0 { dict["popularity_count"] = audience }
             if let roles = creditModel.rolesBySubjectID[work.id], !roles.isEmpty {
+                dict["roles"] = Array(roles.prefix(3))
+            }
+            if allowLibrary {
+                dict["user_status"] = libraryByID[work.id]?.follow.rawValue ?? "untracked"
+                if let ur = model.accountCollectionRates[work.id], ur > 0 {
+                    dict["user_rate"] = ur
+                }
+            }
+            return dict
+        }
+
+        let watchedPayload: [[String: Any]] = sortedWatched.prefix(24).map { pair in
+            model.catalogSubjects[pair.work.id] = model.catalogSubjects[pair.work.id] ?? pair.work
+            var dict: [String: Any] = [
+                "id": pair.work.id,
+                "title": pair.work.title,
+                "year": pair.work.year,
+                "status": pair.entry.follow.rawValue
+            ]
+            if let r = pair.work.rating { dict["rating"] = r }
+            if let ur = model.accountCollectionRates[pair.work.id], ur > 0 {
+                dict["user_rate"] = ur
+            }
+            if allowProgress, let watchedCount = pair.entry.watchedCount, watchedCount > 0 {
+                dict["watched_episodes"] = watchedCount
+            }
+            if let roles = creditModel.rolesBySubjectID[pair.work.id], !roles.isEmpty {
                 dict["roles"] = Array(roles.prefix(3))
             }
             return dict
@@ -1666,6 +1913,12 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
                 if !parts.isEmpty { return parts.joined(separator: " · ") }
                 return totalWorkCount > 0 ? "登场 \(totalWorkCount) 部作品" : nil
             }
+            if onlyUserWatched {
+                if sortedWatched.isEmpty {
+                    return totalWorkCount > 0 ? "共 \(totalWorkCount) 部作品 · 暂未看过" : "暂未在追番台账命中"
+                }
+                return "看过 \(sortedWatched.count) 部 · 共 \(totalWorkCount) 部作品"
+            }
             let leadTitles = featuredWorks.prefix(2).map(\.title)
             if !leadTitles.isEmpty {
                 let joined = leadTitles.joined(separator: "、")
@@ -1682,6 +1935,11 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             isCharacter: resolvedIsCharacter
         )
 
+        let creditAliases = Self.deduplicatedAliases(
+            Self.chineseAliases(from: detail, extraQuery: nameQuery),
+            excluding: detail.name
+        )
+        let sectionHeadline = onlyUserWatched ? "我看过的作品" : "代表作品"
         var cards: [AIRichCard] = [
             .credit(AICreditCardData(
                 id: "\(resolvedIsCharacter ? "character" : "person")-\(bangumiID)",
@@ -1690,7 +1948,8 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
                 name: detail.name,
                 subtitle: creditSubtitle,
                 avatarURL: Self.approvedCreditImageURL(detail.images),
-                totalWorkCount: totalWorkCount > 0 ? totalWorkCount : nil
+                totalWorkCount: totalWorkCount > 0 ? totalWorkCount : nil,
+                aliases: creditAliases.isEmpty ? nil : creditAliases
             ))
         ]
         for work in featuredWorks {
@@ -1700,7 +1959,13 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             if let primaryRole, !primaryRole.isEmpty {
                 subParts.append(primaryRole)
             }
-            if let formattedAudience = Self.formattedAudienceLabel(audience) {
+            if onlyUserWatched {
+                if let ur = model.accountCollectionRates[work.id], ur > 0 {
+                    subParts.append("个人 \(ur) 分")
+                } else if let formattedAudience = Self.formattedAudienceLabel(audience) {
+                    subParts.append(formattedAudience)
+                }
+            } else if let formattedAudience = Self.formattedAudienceLabel(audience) {
                 subParts.append(formattedAudience)
             } else {
                 subParts.append(contentsOf: work.genres.prefix(2))
@@ -1717,7 +1982,8 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
                 section: .credit,
                 groupLabel: detail.name,
                 popularityCount: audience > 0 ? audience : nil,
-                groupAction: seeAllAction
+                groupAction: seeAllAction,
+                listHeadline: sectionHeadline
             )))
         }
 
@@ -1725,10 +1991,24 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             "bangumi_id": bangumiID,
             "is_character": resolvedIsCharacter,
             "name": detail.name,
+            "only_user_watched": onlyUserWatched,
             "total_work_count": totalWorkCount,
             "summary": String(creditModel.cleanedSummary.prefix(500)),
             "works": works
         ]
+        if allowLibrary {
+            payload["watched_count"] = sortedWatched.count
+            payload["watched_works"] = watchedPayload
+            if onlyUserWatched && sortedWatched.isEmpty {
+                let plannedPayload = matchedPlannedRaw.prefix(8).map { pair -> [String: Any] in
+                    ["id": pair.work.id, "title": pair.work.title, "year": pair.work.year]
+                }
+                if !plannedPayload.isEmpty {
+                    payload["planned_works"] = plannedPayload
+                }
+                payload["hint"] = "已拿该人物全部 \(totalWorkCount) 部作品与用户追番台账精确比对，暂未命中已看/在追作品；请如实告知用户（如有 planned_works 可顺带提及想看清单），不要再去重复调 get_user_library 或编造。"
+            }
+        }
         if resolvedIsCharacter {
             let vas: [String] = !creditModel.voiceActors.isEmpty
                 ? Array(creditModel.voiceActors.prefix(4).map(\.name))
@@ -1738,11 +2018,14 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         let facts = creditModel.displayFacts.prefix(6).map { "\($0.label)：\($0.value)" }
         if !facts.isEmpty { payload["facts"] = facts }
 
+        let note = onlyUserWatched
+            ? "已比对「\(detail.name)」与你的追番台账 · 看过 \(sortedWatched.count) 部"
+            : "已读取「\(detail.name)」档案与代表作"
         return AIToolExecutionOutput(
             toolCallID: call.id,
             toolName: call.name,
             content: Self.encodeJSON(payload),
-            summaryNote: "已读取「\(detail.name)」档案与代表作",
+            summaryNote: note,
             cards: cards
         )
     }
@@ -2277,26 +2560,21 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         var subjectID = Self.canonicalSubjectID(args["subject_id"] as? String)
         let queryText = (args["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if subjectID == nil, !queryText.isEmpty {
-            var hits = await fetchSubjects(model: model, query: queryText, limit: 1)
-            if let first = hits.first {
+            var hits = await fetchSubjects(model: model, query: queryText, limit: 5)
+            var matched = Self.bestSubjectMatch(in: hits, query: queryText)
+            if matched == nil {
+                let cleaned = Self.cleanSearchQuery(queryText)
+                if !cleaned.isEmpty && cleaned != queryText {
+                    hits = await fetchSubjects(model: model, query: cleaned, limit: 5)
+                    matched = Self.bestSubjectMatch(in: hits, query: cleaned)
+                }
+            }
+            if let first = matched {
                 model.catalogSubjects[first.id] = model.catalogSubjects[first.id] ?? first
                 subjectID = first.id
             }
-            if subjectID == nil {
-                let cleaned = Self.cleanSearchQuery(queryText)
-                if !cleaned.isEmpty && cleaned != queryText {
-                    hits = await fetchSubjects(model: model, query: cleaned, limit: 1)
-                    if let first = hits.first {
-                        model.catalogSubjects[first.id] = model.catalogSubjects[first.id] ?? first
-                        subjectID = first.id
-                    }
-                }
-            }
             if subjectID == nil, !model.usesFixtures {
-                let lower = queryText.lowercased()
-                if let local = model.catalogSubjects.values.first(where: {
-                    $0.title.lowercased().contains(lower) || $0.originalTitle.lowercased().contains(lower)
-                }) {
+                if let local = Self.bestSubjectMatch(in: Array(model.catalogSubjects.values), query: queryText) {
                     subjectID = local.id
                 }
             }
@@ -2580,6 +2858,19 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             : []
 
         let moodTags = Self.mapMoodToBangumiTags(mood)
+        if !mood.isEmpty && moodTags.isEmpty {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: Self.encodeJSON([
+                    "mood": mood,
+                    "matched_tags": [],
+                    "recommendations": [],
+                    "hint": "未能将「\(mood)」映射到明确的 Bangumi 题材标签；请改传常见氛围/题材词（如 治愈/日常/悬疑/科幻/恋爱/热血），或改用 browse_anime_catalog 按明确标签筛选。"
+                ]),
+                summaryNote: "未匹配到「\(String(mood.prefix(12)))」对应标签"
+            )
+        }
         // Explicit mood/genre requests must override historical dislikedTags so asking for
         // e.g. "恋爱" does not discard 100% of matching candidates.
         let effectiveDislikedTags = dislikedTags.subtracting(moodTags)
@@ -3124,6 +3415,95 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             }
         }
         return nil
+    }
+
+    /// Picks the highest-tier literal subject match from upstream results, rejecting pure
+    /// `.none` fuzzy noise so unrelated Bangumi entries never hijack detail/roadmap/doctor cards.
+    public nonisolated static func bestSubjectMatch(in candidates: [Subject], query: String) -> Subject? {
+        guard !candidates.isEmpty else { return nil }
+        let queryKey = SubjectSearch.key(query)
+        guard !queryKey.isEmpty else { return nil }
+        let ranked = candidates.enumerated()
+            .map { idx, subject in (idx, subject, SubjectSearch.tier(query: query, subject: subject)) }
+            .sorted { lhs, rhs in
+                if lhs.2 != rhs.2 { return lhs.2 > rhs.2 }
+                return lhs.0 < rhs.0
+            }
+        if let best = ranked.first, best.2 > .none {
+            return best.1
+        }
+        // Allow partial-token match only when a multi-word/subtitled query shares a meaningful
+        // >= 2-char token with the candidate's title/originalTitle/aliases (e.g. "芙莉莲 第二季").
+        let tokens = query
+            .components(separatedBy: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+            .map { SubjectSearch.key($0) }
+            .filter { $0.count >= 2 }
+        if !tokens.isEmpty {
+            for candidate in candidates {
+                let candidateKeys = candidate.allNames.map { SubjectSearch.key($0) }.filter { !$0.isEmpty }
+                if candidateKeys.contains(where: { ck in tokens.contains(where: { ck.contains($0) || $0.contains(ck) }) }) {
+                    return candidate
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Picks the best literal entity match (person/character/studio), rejecting unrelated fuzzy hits.
+    public nonisolated static func bestEntityMatch(
+        in hits: [SearchEntityResult],
+        query: String,
+        isCharacter: Bool?
+    ) -> SearchEntityResult? {
+        let filtered = hits.filter { hit in
+            guard let isCharacter else { return true }
+            return isCharacter ? (hit.kind == .character) : (hit.kind != .character)
+        }
+        guard !filtered.isEmpty else { return nil }
+        if let strong = filtered.first(where: { $0.matchStrength >= 1 }) {
+            return strong
+        }
+        let queryKey = SubjectSearch.key(query)
+        guard !queryKey.isEmpty else { return nil }
+        return filtered.first { hit in
+            let nameKey = SubjectSearch.key(hit.displayName)
+            let subKey = SubjectSearch.key(hit.subtitle)
+            return (!nameKey.isEmpty && (nameKey.contains(queryKey) || queryKey.contains(nameKey)))
+                || (!subKey.isEmpty && subKey.contains(queryKey))
+        }
+    }
+
+    private nonisolated static func chineseAliases(from detail: CatalogPersonDetail, extraQuery: String) -> [String] {
+        var result: [String] = []
+        let trimmedQuery = extraQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedQuery.isEmpty {
+            result.append(trimmedQuery)
+        }
+        let aliasKeys: Set<String> = ["简体中文名", "中文名", "第二中文名", "别名", "昵称", "英文名"]
+        for box in detail.infobox ?? [] where aliasKeys.contains(box.key) {
+            for pair in box.value.pairs {
+                let cleaned = BangumiBBCodeCleaner.clean(pair.value)
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard cleaned.count >= 2, cleaned.count <= 48 else { continue }
+                result.append(cleaned)
+            }
+        }
+        return result
+    }
+
+    private nonisolated static func deduplicatedAliases(_ raw: [String], excluding primaryName: String) -> [String] {
+        let primaryLower = primaryName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var seen = Set<String>([primaryLower])
+        var result: [String] = []
+        for item in raw {
+            let trimmed = item.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lowered = trimmed.lowercased()
+            guard !trimmed.isEmpty, seen.insert(lowered).inserted else { continue }
+            result.append(trimmed)
+            if result.count >= 6 { break }
+        }
+        return result
     }
 
     private nonisolated static func cleanSearchQuery(_ raw: String) -> String {

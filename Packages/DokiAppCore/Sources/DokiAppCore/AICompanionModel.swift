@@ -2200,11 +2200,18 @@ public final class AICompanionModel {
             retainedImageIDs.insert(msg.id)
             if retainedImageIDs.count >= 2 { break }
         }
+        // Only attach `[已展示卡片: ...]` anchors to the latest 2 assistant turns so stale
+        // cards from many turns ago do not pollute fresh topic reasoning.
+        let assistantIndices = eligibleHistory.indices.filter { eligibleHistory[$0].role == .assistant }
+        let anchoredAssistantIndices = Set(assistantIndices.suffix(2))
+
         // Trim oldest history once total characters exceed budget (always keep latest 2 turns).
         var startIdx = 0
-        let perMessage = eligibleHistory.map { msg -> String in
+        let perMessage = eligibleHistory.enumerated().map { idx, msg -> String in
             if msg.role == .assistant {
-                return assistantHistoryTextWithCards(for: msg)
+                return anchoredAssistantIndices.contains(idx)
+                    ? assistantHistoryTextWithCards(for: msg)
+                    : msg.content
             }
             if let img = msg.imageAttachment {
                 let cap = img.caption?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -2425,14 +2432,13 @@ public final class AICompanionModel {
         return base.isEmpty ? anchor : "\(base)\n\(anchor)"
     }
 
-    /// Deduplicates cards while preserving tool-call order and suppressing noisy
-    /// background library cards (e.g. an unfiltered `get_user_library` lookup made
-    /// while introducing a voice actor or studio) unless explicitly referenced in
-    /// the assistant's written reply.
-    /// Deduplicates, upgrades, filters, and orders tool cards against the assistant's
-    /// final written reply so multi-round exploratory trial-and-error results (such as
-    /// unrelated `search_anime_entities` hits or wrong early-round character guesses)
-    /// never leak above or crowd out the confirmed answer.
+    /// Deduplicates, upgrades, grounds, and converges tool cards against the assistant's
+    /// final written reply so:
+    /// 1) Exploratory / unmentioned trial hits from ANY tool (not only `.search`) never leak;
+    /// 2) Parent credit/studio profile cards share Tier 0 with their works and survive truncation;
+    /// 3) Subject cards from overlapping tools (`.credit` + `.detail` + `.library`) merge into
+    ///    one unified panel instead of fragmenting into 3 duplicate panels;
+    /// 4) High-information specialty cards suppress redundant loose subject panels.
     public static func selectRelevantCards(
         _ entries: [(round: Int, card: AIRichCard)],
         replyText: String,
@@ -2446,12 +2452,15 @@ public final class AICompanionModel {
             var card: AIRichCard
         }
 
+        // Entity-owned sections (`.credit` / `.studio`) take precedence over `.detail`
+        // so a follow-up `get_subject_detail` enriches metadata without ripping a work
+        // out of its person/studio card into a second "相关作品" panel.
         func subjectSectionPriority(_ card: AISubjectCardData) -> Int {
             switch card.section {
+            case .credit, .studio: return 6
             case .detail: return 5
-            case .credit, .studio: return 4
-            case .recommendation, .catalog, .broadcast: return 3
-            case .library: return card.isBackgroundContext == true ? 1 : 2
+            case .recommendation, .catalog, .broadcast: return 4
+            case .library: return card.isBackgroundContext == true ? 1 : 3
             case .search: return 1
             case .related, nil: return 0
             }
@@ -2475,8 +2484,21 @@ public final class AICompanionModel {
                 groupLabel: primary.groupLabel ?? (newPri > oldPri ? nil : secondary.groupLabel),
                 popularityCount: primary.popularityCount ?? secondary.popularityCount,
                 groupAction: primary.groupAction ?? secondary.groupAction,
+                listHeadline: primary.listHeadline ?? secondary.listHeadline,
                 isBackgroundContext: primary.isBackgroundContext
             )
+        }
+
+        func mergedAliases(_ a: [String]?, _ b: [String]?) -> [String]? {
+            var seen = Set<String>()
+            var combined: [String] = []
+            for item in (a ?? []) + (b ?? []) {
+                let trimmed = item.trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = SubjectSearch.key(trimmed)
+                guard !trimmed.isEmpty, !key.isEmpty, seen.insert(key).inserted else { continue }
+                combined.append(trimmed)
+            }
+            return combined.isEmpty ? nil : combined
         }
 
         func mergedCredit(old: AICreditCardData, newer: AICreditCardData) -> AICreditCardData {
@@ -2497,6 +2519,7 @@ public final class AICompanionModel {
                 totalWorkCount: max(old.totalWorkCount ?? 0, newer.totalWorkCount ?? 0) > 0
                     ? max(old.totalWorkCount ?? 0, newer.totalWorkCount ?? 0)
                     : nil,
+                aliases: mergedAliases(primary.aliases, secondary.aliases),
                 isExploratory: isExploratory
             )
         }
@@ -2515,6 +2538,7 @@ public final class AICompanionModel {
                 name: primary.name.isEmpty ? secondary.name : primary.name,
                 subtitle: (primary.subtitle?.isEmpty == false) ? primary.subtitle : secondary.subtitle,
                 artworkURL: (primary.artworkURL?.isEmpty == false) ? primary.artworkURL : secondary.artworkURL,
+                aliases: mergedAliases(primary.aliases, secondary.aliases),
                 isExploratory: isExploratory
             )
         }
@@ -2564,21 +2588,38 @@ public final class AICompanionModel {
             return false
         }
 
+        func isSpecialtyCard(_ card: AIRichCard) -> Bool {
+            switch card {
+            case .sourceCandidate, .sourceDoctor, .seriesRoadmap, .castOverlap, .reviewDraft, .watchReport:
+                return true
+            default:
+                return false
+            }
+        }
+
         func cardMatchesReply(_ card: AIRichCard) -> Bool {
             switch card {
             case .subject(let s):
                 return textMatchesReply(s.title) || textMatchesReply(s.originalTitle)
             case .credit(let c):
-                return textMatchesReply(c.name)
+                if textMatchesReply(c.name) { return true }
+                return (c.aliases ?? []).contains(where: { textMatchesReply($0) })
             case .studio(let st):
                 if textMatchesReply(st.name) { return true }
+                if (st.aliases ?? []).contains(where: { textMatchesReply($0) }) { return true }
                 if let cid = st.curatedStudioID {
                     for alias in DiscoveryCuration.studioAliases(for: cid) {
                         if textMatchesReply(alias) { return true }
                     }
                 }
                 return false
-            case .sourceCandidate, .sourceDoctor, .seriesRoadmap, .castOverlap, .reviewDraft, .watchReport:
+            case .seriesRoadmap(let sr):
+                return !sr.steps.isEmpty
+            case .castOverlap(let co):
+                return !co.items.isEmpty
+            case .reviewDraft(let rd):
+                return !rd.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            case .sourceCandidate, .sourceDoctor, .watchReport:
                 return true
             }
         }
@@ -2603,12 +2644,11 @@ public final class AICompanionModel {
             }
         }
 
-        // Precompute direct mentions and group-level mentions (so mentioning a work of
-        // a voice actor/studio keeps the parent profile card, and mentioning the voice
-        // actor/studio keeps all of their representative works).
+        // Precompute direct mentions and group-level mentions.
         var mentionedIDs = Set<String>()
         var mentionedCreditGroupKeys = Set<String>()
         var mentionedStudioGroupKeys = Set<String>()
+        var mentionedSections = Set<AISubjectCardSection>()
         var maxMentionedRound = -1
 
         for item in tracked {
@@ -2622,13 +2662,12 @@ public final class AICompanionModel {
                 case .studio(let st):
                     let key = SubjectSearch.key(st.name)
                     if !key.isEmpty { mentionedStudioGroupKeys.insert(key) }
-                case .subject(let s) where s.section == .credit:
-                    if let label = s.groupLabel {
+                case .subject(let s):
+                    if let sec = s.section { mentionedSections.insert(sec) }
+                    if s.section == .credit, let label = s.groupLabel {
                         let key = SubjectSearch.key(label)
                         if !key.isEmpty { mentionedCreditGroupKeys.insert(key) }
-                    }
-                case .subject(let s) where s.section == .studio:
-                    if let label = s.groupLabel {
+                    } else if s.section == .studio, let label = s.groupLabel {
                         let key = SubjectSearch.key(label)
                         if !key.isEmpty { mentionedStudioGroupKeys.insert(key) }
                     }
@@ -2640,6 +2679,9 @@ public final class AICompanionModel {
 
         let anyMentioned = !mentionedIDs.isEmpty
         let hasAuthoritative = tracked.contains { isAuthoritativeAnchor($0.card) }
+        let replySignalsNoHit = hasSubstantiveReply && !anyMentioned && [
+            "没找到", "没有找到", "未找到", "找不到", "查无此", "暂未找到", "没有查到", "未命中"
+        ].contains(where: { replyText.contains($0) })
         let latestSearchRound = tracked
             .filter {
                 if case .subject(let s) = $0.card { return s.section == .search }
@@ -2648,8 +2690,6 @@ public final class AICompanionModel {
             .map(\.bestRound)
             .max()
 
-        // Identify dropped credit/studio groups so orphaned representative works from
-        // a wrong early-round lookup are dropped alongside their parent card.
         var droppedCreditGroupKeys = Set<String>()
         var droppedStudioGroupKeys = Set<String>()
 
@@ -2658,6 +2698,7 @@ public final class AICompanionModel {
             let isMentioned = mentionedIDs.contains(item.card.id)
             switch item.card {
             case .subject(let s) where s.section == .search:
+                if replySignalsNoHit { continue }
                 if hasSubstantiveReply {
                     if anyMentioned || hasAuthoritative {
                         if isMentioned { survivors.append(item) }
@@ -2669,6 +2710,26 @@ public final class AICompanionModel {
                 } else {
                     survivors.append(item)
                 }
+
+            case .subject(let s) where s.section == .detail:
+                // Drop unmentioned single-subject lookups once the reply names other confirmed targets.
+                if hasSubstantiveReply && anyMentioned && !isMentioned {
+                    continue
+                }
+                survivors.append(item)
+
+            case .subject(let s) where s.section == .catalog || s.section == .recommendation || s.section == .broadcast:
+                if hasSubstantiveReply && anyMentioned && !isMentioned {
+                    // If the reply picked specific works from this or another tool, drop unmentioned catalog/rec/broadcast cards.
+                    if let sec = s.section, mentionedSections.contains(sec) {
+                        continue
+                    }
+                    // Also drop an entire unused catalog/broadcast batch when the reply answered via another entity/tool.
+                    if !mentionedCreditGroupKeys.isEmpty || !mentionedStudioGroupKeys.isEmpty || mentionedSections.contains(.detail) || item.bestRound < maxMentionedRound {
+                        continue
+                    }
+                }
+                survivors.append(item)
 
             case .credit(let c):
                 let groupKey = SubjectSearch.key(c.name)
@@ -2709,7 +2770,19 @@ public final class AICompanionModel {
             }
         }
 
-        // Suppress generic background `get_user_library` cards whenever any primary non-library card survived.
+        // Stage A: When high-information specialty cards exist (roadmap, cast overlap, watch report,
+        // source doctor, source candidates, review draft), suppress redundant loose subject panels
+        // that merely echo the same titles underneath.
+        let hasSpecialty = survivors.contains { isSpecialtyCard($0.card) }
+        if hasSpecialty {
+            survivors.removeAll { item in
+                if case .subject = item.card { return true }
+                return false
+            }
+        }
+
+        // Stage B: Suppress generic background `get_user_library` cards whenever any primary non-library
+        // card survived (never split out a separate "追番清单" panel under a person/studio/subject answer).
         let hasPrimaryNonLibrary = survivors.contains { item in
             switch item.card {
             case .subject(let s):
@@ -2718,51 +2791,212 @@ public final class AICompanionModel {
                 return true
             }
         }
-        if hasPrimaryNonLibrary {
+
+        // Stage C: Primary entity archive convergence (Credit / Studio with attached works).
+        // When a primary non-exploratory credit or studio card owns works (`.credit` / `.studio`),
+        // absorb any extra mentioned subjects (`.detail` / `.library` / `.search`) into that single
+        // archive list and drop unmentioned stray subjects so the reply renders ONE clean archive card.
+        let primaryCreditOwner: AICreditCardData? = {
+            let candidates = survivors.compactMap { item -> AICreditCardData? in
+                guard case .credit(let c) = item.card, c.isExploratory != true else { return nil }
+                return c
+            }
+            guard candidates.count == 1, let sole = candidates.first else { return nil }
+            let key = SubjectSearch.key(sole.name)
+            let ownsWorks = survivors.contains { item in
+                guard case .subject(let s) = item.card, s.section == .credit else { return false }
+                return SubjectSearch.key(s.groupLabel ?? "") == key
+            }
+            return ownsWorks ? sole : nil
+        }()
+
+        let primaryStudioOwner: AIStudioCardData? = {
+            guard primaryCreditOwner == nil else { return nil }
+            let candidates = survivors.compactMap { item -> AIStudioCardData? in
+                guard case .studio(let st) = item.card, st.isExploratory != true else { return nil }
+                return st
+            }
+            guard candidates.count == 1, let sole = candidates.first else { return nil }
+            let key = SubjectSearch.key(sole.name)
+            let ownsWorks = survivors.contains { item in
+                guard case .subject(let s) = item.card, s.section == .studio else { return false }
+                return SubjectSearch.key(s.groupLabel ?? "") == key
+            }
+            return ownsWorks ? sole : nil
+        }()
+
+        if let owner = primaryCreditOwner {
+            let ownerKey = SubjectSearch.key(owner.name)
+            let templateWork = survivors.compactMap { item -> AISubjectCardData? in
+                guard case .subject(let s) = item.card,
+                      s.section == .credit,
+                      SubjectSearch.key(s.groupLabel ?? "") == ownerKey else { return nil }
+                return s
+            }.first
+            var consolidated: [TrackedCard] = []
+            for var item in survivors {
+                switch item.card {
+                case .credit:
+                    consolidated.append(item)
+                case .subject(var s):
+                    if s.section == .credit && SubjectSearch.key(s.groupLabel ?? "") == ownerKey {
+                        consolidated.append(item)
+                    } else if mentionedIDs.contains(item.card.id) && s.section != .library {
+                        // Fold mentioned detail/search works into the same person archive card.
+                        s.section = .credit
+                        s.groupLabel = owner.name
+                        s.listHeadline = s.listHeadline ?? templateWork?.listHeadline
+                        s.groupAction = s.groupAction ?? templateWork?.groupAction
+                        s.isBackgroundContext = nil
+                        item.card = .subject(s)
+                        consolidated.append(item)
+                    } else if s.section == .library && mentionedIDs.contains(item.card.id) {
+                        // Mentioned watched work from a fallback library lookup folds cleanly into the archive.
+                        s.section = .credit
+                        s.groupLabel = owner.name
+                        s.listHeadline = s.listHeadline ?? templateWork?.listHeadline
+                        s.groupAction = s.groupAction ?? templateWork?.groupAction
+                        s.isBackgroundContext = nil
+                        item.card = .subject(s)
+                        consolidated.append(item)
+                    }
+                    // Drop unmentioned stray subjects / background library noise.
+                default:
+                    consolidated.append(item)
+                }
+            }
+            survivors = consolidated
+        } else if let owner = primaryStudioOwner {
+            let ownerKey = SubjectSearch.key(owner.name)
+            let templateWork = survivors.compactMap { item -> AISubjectCardData? in
+                guard case .subject(let s) = item.card,
+                      s.section == .studio,
+                      SubjectSearch.key(s.groupLabel ?? "") == ownerKey else { return nil }
+                return s
+            }.first
+            var consolidated: [TrackedCard] = []
+            for var item in survivors {
+                switch item.card {
+                case .studio:
+                    consolidated.append(item)
+                case .subject(var s):
+                    if s.section == .studio && SubjectSearch.key(s.groupLabel ?? "") == ownerKey {
+                        consolidated.append(item)
+                    } else if mentionedIDs.contains(item.card.id) {
+                        s.section = .studio
+                        s.groupLabel = owner.name
+                        s.listHeadline = s.listHeadline ?? templateWork?.listHeadline
+                        s.groupAction = s.groupAction ?? templateWork?.groupAction
+                        s.isBackgroundContext = nil
+                        item.card = .subject(s)
+                        consolidated.append(item)
+                    }
+                default:
+                    consolidated.append(item)
+                }
+            }
+            survivors = consolidated
+        } else if hasPrimaryNonLibrary {
             survivors.removeAll { item in
                 guard case .subject(let s) = item.card,
-                      s.section == .library,
-                      s.isBackgroundContext == true else { return false }
-                return !mentionedIDs.contains(item.card.id)
+                      s.section == .library else { return false }
+                return s.isBackgroundContext == true || !mentionedIDs.contains(item.card.id)
+            }
+            // Also collapse remaining mixed loose subject sections (e.g. `.detail` + `.search` + `.library`)
+            // into ONE unified section so a single reply never renders 2-3 fragmented anime panels.
+            let looseSubjects = survivors.compactMap { item -> AISubjectCardData? in
+                if case .subject(let s) = item.card { return s }
+                return nil
+            }
+            let distinctGroups = Set(looseSubjects.map { ($0.section?.rawValue ?? "related") + "|" + ($0.groupLabel ?? "") })
+            if distinctGroups.count > 1, let winning = looseSubjects.max(by: { lhs, rhs in
+                let lp = subjectSectionPriority(lhs)
+                let rp = subjectSectionPriority(rhs)
+                if lp != rp { return lp < rp }
+                return false
+            }) {
+                let targetSection = winning.section ?? .detail
+                let targetLabel = targetSection == .detail ? nil : winning.groupLabel
+                let targetHeadline = winning.listHeadline
+                survivors = survivors.map { item in
+                    guard case .subject(var s) = item.card else { return item }
+                    var copy = item
+                    s.section = targetSection
+                    s.groupLabel = targetLabel
+                    s.listHeadline = s.listHeadline ?? targetHeadline
+                    copy.card = .subject(s)
+                    return copy
+                }
             }
         }
 
-        // Rank surviving cards: explicitly mentioned / confirmed answer entities and their
-        // attached representative works first, preserving natural intra-group order.
+        // Rank surviving cards:
+        // - Parent credit/studio cards whose group matched the reply share Tier 0 AND lead their works
+        //   so they are NEVER truncated away by `limit`.
         func relevanceTier(for item: TrackedCard) -> Int {
-            if mentionedIDs.contains(item.card.id) { return 0 }
             switch item.card {
             case .sourceCandidate, .sourceDoctor, .seriesRoadmap, .castOverlap, .reviewDraft, .watchReport:
                 return 0
-            case .subject(let s) where s.section == .credit:
-                if let label = s.groupLabel, mentionedCreditGroupKeys.contains(SubjectSearch.key(label)) {
-                    return 0
-                }
-                return 1
-            case .subject(let s) where s.section == .studio:
-                if let label = s.groupLabel, mentionedStudioGroupKeys.contains(SubjectSearch.key(label)) {
-                    return 0
-                }
-                return 1
             case .credit(let c):
+                let key = SubjectSearch.key(c.name)
+                if mentionedIDs.contains(item.card.id) || (!key.isEmpty && mentionedCreditGroupKeys.contains(key)) {
+                    return 0
+                }
                 return c.isExploratory == true ? 2 : 1
             case .studio(let st):
+                let key = SubjectSearch.key(st.name)
+                if mentionedIDs.contains(item.card.id) || (!key.isEmpty && mentionedStudioGroupKeys.contains(key)) {
+                    return 0
+                }
                 return st.isExploratory == true ? 2 : 1
-            case .subject(let s) where s.section == .search:
-                return 2
-            default:
+            case .subject(let s):
+                if mentionedIDs.contains(item.card.id) { return 0 }
+                if s.section == .credit, let label = s.groupLabel, mentionedCreditGroupKeys.contains(SubjectSearch.key(label)) {
+                    return 0
+                }
+                if s.section == .studio, let label = s.groupLabel, mentionedStudioGroupKeys.contains(SubjectSearch.key(label)) {
+                    return 0
+                }
+                return s.section == .search ? 2 : 1
+            }
+        }
+
+        // When a primary entity archive owner exists, guarantee its profile card comes strictly before its works.
+        func archiveLeadRank(for item: TrackedCard) -> Int {
+            if let owner = primaryCreditOwner {
+                if case .credit(let c) = item.card, c.id == owner.id { return 0 }
                 return 1
             }
+            if let owner = primaryStudioOwner {
+                if case .studio(let st) = item.card, st.id == owner.id { return 0 }
+                return 1
+            }
+            return 0
         }
 
         survivors.sort { lhs, rhs in
             let lt = relevanceTier(for: lhs)
             let rt = relevanceTier(for: rhs)
             if lt != rt { return lt < rt }
+            let la = archiveLeadRank(for: lhs)
+            let ra = archiveLeadRank(for: rhs)
+            if la != ra { return la < ra }
             return lhs.firstOrder < rhs.firstOrder
         }
 
-        return Array(survivors.prefix(limit).map(\.card))
+        // Cap ordinary subject rows to 6 (keeping profile header + specialty cards intact).
+        let maxSubjectRows = min(limit, 6)
+        var emittedSubjects = 0
+        var finalCards: [AIRichCard] = []
+        for item in survivors {
+            if finalCards.count >= limit { break }
+            if case .subject = item.card {
+                guard emittedSubjects < maxSubjectRows else { continue }
+                emittedSubjects += 1
+            }
+            finalCards.append(item.card)
+        }
+        return finalCards
     }
 
     public static func canonicalToolCallKey(name: String, argumentsJSON: String) -> String {

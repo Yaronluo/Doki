@@ -1436,6 +1436,120 @@ final class AICompanionIOSTests: XCTestCase {
         )
     }
 
+    func testIntegratedCreditWatchedArchiveCardSnapshots() async throws {
+        let suite = "doki.ios.ai.integrated.archive.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let model = AppModel(defaults: defaults, environment: .testing(credentials: InMemoryCredentialStore()))
+        _ = model.ai.saveAPIKey("sk-snapshot-preview", for: model.ai.activeProfile)
+
+        let works: [(String, String, Double, Int, Int, String)] = [
+            ("bgm-1424", "轻音少女", 8.3, 2009, 13, "主角 · 个人 9 分"),
+            ("bgm-2585", "某科学的超电磁炮", 7.6, 2009, 24, "配角 · 个人 8 分"),
+            ("bgm-207195", "摇曳露营△", 8.2, 2018, 12, "主角 · 个人 9 分"),
+            ("bgm-135275", "为美好的世界献上祝福！", 7.7, 2016, 10, "配角 · 个人 8 分")
+        ]
+        for (id, title, rating, year, eps, _) in works {
+            let bgmID = Int(id.dropFirst(4)) ?? 1
+            model.catalogSubjects[id] = Subject(
+                id: id, bgmSubjectId: bgmID, title: title, originalTitle: title,
+                tagline: "", synopsis: "", year: year, season: "TV", genres: ["日常"],
+                posterAsset: nil, backdropAsset: nil, accentHex: "FB7299",
+                rating: rating, totalEpisodes: eps, weekday: 1, broadcastTime: "",
+                followState: .completed, updateState: .available, isSeasonPick: false
+            )
+            model.followOverrides[id] = .completed
+        }
+
+        let seeAll = AISubjectGroupAction(
+            kind: .credit,
+            title: "查看豊崎愛生的全部 182 部作品",
+            creditID: 5001,
+            isCharacter: false
+        )
+        let rawEntries: [(round: Int, card: AIRichCard)] = [
+            (0, .credit(AICreditCardData(
+                id: "person-5001",
+                bangumiID: 5001,
+                isCharacter: false,
+                name: "豊崎愛生",
+                subtitle: "看过 4 部 · 共 182 部作品",
+                totalWorkCount: 182,
+                aliases: ["丰崎爱生"]
+            )))
+        ] + works.map { (id, title, rating, year, eps, sub) in
+            (0, AIRichCard.subject(AISubjectCardData(
+                id: id,
+                title: title,
+                subtitle: sub,
+                rating: rating,
+                year: year,
+                totalEpisodes: eps,
+                section: .credit,
+                groupLabel: "豊崎愛生",
+                groupAction: seeAll,
+                listHeadline: "我看过的作品"
+            )))
+        } + [
+            // Simulate noisy extra detail & library cards that must fuse cleanly into the single archive card.
+            (1, .subject(AISubjectCardData(id: "bgm-1424", title: "轻音少女", rating: 8.3, section: .detail))),
+            (1, .subject(AISubjectCardData(id: "bgm-noise", title: "无关追番噪音", section: .library, isBackgroundContext: true)))
+        ]
+
+        let reply = """
+        在你的追番台账里，你看过 **丰崎爱生** 参与配音的 4 部作品：
+
+        - **《轻音少女》**（平泽唯）— 最具代表性的呆萌主役
+        - **《某科学的超电磁炮》**（初春饰利）— 活力满满的风纪委员
+        - **《摇曳露营△》**（犬山葵）— 温柔靠谱的关西腔大姐姐
+        - **《为美好的世界献上祝福！》**（芸芸）— 让人又心疼又好笑的红魔族少女
+        """
+        let curated = AICompanionModel.selectRelevantCards(rawEntries, replyText: reply, limit: 10)
+        XCTAssertEqual(curated.count, 5, "Expected 1 credit profile + 4 unified watched works")
+        if case .credit(let c) = curated.first {
+            XCTAssertEqual(c.name, "豊崎愛生")
+        } else {
+            XCTFail("Expected integrated credit header first")
+        }
+
+        let conv = AIConversationRecord(title: "丰崎爱生我看过的作品")
+        model.ai.conversations = [conv]
+        model.ai.activeConversationID = conv.id
+        model.ai.messages = [
+            AIMessageRecord(conversationID: conv.id, role: .user, content: "丰崎爱生有哪些作品我看过？"),
+            AIMessageRecord(
+                conversationID: conv.id,
+                role: .assistant,
+                content: reply,
+                modelID: "deepseek-flash",
+                providerKind: .deepseek,
+                toolStatusNotes: ["已比对「豊崎愛生」与你的追番台账 · 看过 4 部"],
+                richCards: curated,
+                state: .completed
+            )
+        ]
+
+        try await attachSnapshot(
+            of: ZStack {
+                AIChatSnapshotBackdrop()
+                IOSAIChatView(model: model, onClose: {}, onOpenSettings: {})
+            },
+            name: "ai-integrated-credit-archive-light",
+            scheme: .light,
+            size: CGSize(width: 402, height: 874)
+        )
+        try await attachSnapshot(
+            of: ZStack {
+                AIChatSnapshotBackdrop()
+                IOSAIChatView(model: model, onClose: {}, onOpenSettings: {})
+            },
+            name: "ai-integrated-credit-archive-dark",
+            scheme: .dark,
+            size: CGSize(width: 402, height: 874)
+        )
+    }
+
     func testFirstEntryScrollPositionAcrossConversationLengths() async throws {
         func findMessageScrollView(in view: UIView) -> UIScrollView? {
             var candidates: [UIScrollView] = []

@@ -1003,62 +1003,116 @@ struct AICompanionModelTests {
         }
         _ = ai.saveAPIKey(apiKey, for: ai.activeProfile)
 
-        func ask(_ prompt: String, newChat: Bool) async throws -> AIMessageRecord {
+        // Seed realistic local watched library so person/studio watched-intersection works live too.
+        let seededWatched: [(Int, String, Int, Double, Int)] = [
+            (1424, "轻音少女", 2009, 8.3, 9),
+            (2585, "某科学的超电磁炮", 2009, 7.6, 8),
+            (207195, "摇曳露营△", 2018, 8.2, 9),
+            (135275, "为美好的世界献上祝福！", 2016, 7.7, 8)
+        ]
+        for (bgmID, title, year, rating, userRate) in seededWatched {
+            let sid = "bgm-\(bgmID)"
+            app.catalogSubjects[sid] = Subject(
+                id: sid, bgmSubjectId: bgmID, title: title, originalTitle: title,
+                tagline: "", synopsis: "", year: year, season: "TV", genres: ["日常", "动画"],
+                posterAsset: nil, backdropAsset: nil, accentHex: "FB7299",
+                rating: rating, totalEpisodes: 12, weekday: 1, broadcastTime: "",
+                followState: .completed, updateState: .available, isSeasonPick: false
+            )
+            app.followOverrides[sid] = .completed
+            app.accountCollectionRates[sid] = userRate
+        }
+
+        func ask(_ prompt: String, newChat: Bool, pageContext: AIPageContext? = nil) async throws -> AIMessageRecord {
             if newChat {
-                ai.createNewConversation()
+                ai.createNewConversation(context: pageContext)
             }
             let start = ContinuousClock.now
-            ai.sendMessage(prompt)
+            ai.sendMessage(prompt, pageContext: pageContext)
             for _ in 0..<900 where ai.isStreaming {
                 try await Task.sleep(for: .milliseconds(100))
             }
             let elapsed = start.duration(to: .now)
             let reply = try #require(ai.messages.last(where: { $0.role == .assistant }))
+            let sections = Set(reply.richCards.compactMap { card -> String? in
+                if case .subject(let s) = card { return "\(s.section?.rawValue ?? "nil")|\(s.listHeadline ?? "")|\(s.groupLabel ?? "")" }
+                return nil
+            })
             print("\n====================")
             print("Q (\(newChat ? "新对话" : "追问")): \(prompt)")
             print("耗时: \(elapsed)")
             print("状态: \(reply.state)")
             print("工具记录: \(reply.toolStatusNotes)")
-            print("卡片(\(reply.richCards.count)): \(reply.richCards.map { card -> String in switch card { case .subject(let s): return "番剧《\(s.title)》(\(s.rating.map { String(format: "%.1f", $0) } ?? "-"))"; case .studio(let st): return "厂牌「\(st.name)」"; case .credit(let c): return "人物「\(c.name)」"; default: return card.id } })")
+            print("卡片(\(reply.richCards.count), 番剧分组=\(sections.count)): \(reply.richCards.map { card -> String in switch card { case .subject(let s): return "番剧[\(s.section?.rawValue ?? "-")/\(s.listHeadline ?? "-")]《\(s.title)》(\(s.rating.map { String(format: "%.1f", $0) } ?? "-"))"; case .studio(let st): return "厂牌「\(st.name)」"; case .credit(let c): return "人物「\(c.name)」"; default: return card.id } })")
             print("回复:\n\(reply.content)")
             print("====================\n")
             return reply
         }
 
-        // Q1: 厂牌高分代表作
+        // Q1: 声优 × 我看过哪些作品（用户原话复现：必须保留人物档案卡 + 单一「我看过的作品」分组，绝不裂出三张面板！）
+        let r0 = try await ask("丰崎爱生有哪些作品我看过？", newChat: true)
+        #expect(r0.state == .completed)
+        #expect(!r0.toolStatusNotes.isEmpty)
+        #expect(r0.richCards.contains { if case .credit = $0 { return true }; return false })
+        let r0SubjectSections = Set(r0.richCards.compactMap { card -> AISubjectCardSection? in
+            if case .subject(let s) = card { return s.section }
+            return nil
+        })
+        #expect(r0SubjectSections.count <= 1)
+        #expect(!r0SubjectSections.contains(.library))
+
+        // Q2: 声优普通介绍（含日文新字体名匹配，确保人物卡不被截断）
+        let r0b = try await ask("介绍一下丰崎爱生和她的代表作", newChat: true)
+        #expect(r0b.state == .completed)
+        #expect(r0b.richCards.contains { if case .credit = $0 { return true }; return false })
+
+        // Q3: 厂牌高分代表作
         let r1 = try await ask("帮我查一下京阿尼评分最高的代表作，推荐 3 部并说说各自亮点", newChat: true)
         #expect(r1.state == .completed)
         #expect(!r1.toolStatusNotes.isEmpty)
         #expect(!r1.content.isEmpty)
 
-        // Q2: 紧接 Q1 的跨轮指代追问（检验是否不再失忆！）
+        // Q4: 紧接 Q3 的跨轮指代追问（检验是否不再失忆！）
         let r2 = try await ask("刚才提到的第二部主要声优是谁？大家对它口碑怎么样？", newChat: false)
         #expect(r2.state == .completed)
         #expect(!r2.content.isEmpty)
 
-        // Q3: 题材 + 年份真实片库筛选
+        // Q5: 题材 + 年份真实片库筛选
         let r3 = try await ask("2025 年以来有什么高分的科幻或悬疑动画？推荐 3 部", newChat: true)
         #expect(r3.state == .completed)
         #expect(!r3.toolStatusNotes.isEmpty)
         #expect(!r3.content.isEmpty)
 
-        // Q4: 实时日期 + 放送表
+        // Q6: 实时日期 + 放送表
         let r4 = try await ask("今天是几号周几？今晚有什么新番更新？", newChat: true)
         #expect(r4.state == .completed)
         #expect(!r4.toolStatusNotes.isEmpty)
         #expect(!r4.content.isEmpty)
 
-        // Q5: 情绪氛围推荐（检验不再是假标题搜索！）
+        // Q7: 情绪氛围推荐（检验不再是假标题搜索！）
         let r5 = try await ask("下班好累，给我推荐几部轻松治愈下饭的日常番", newChat: true)
         #expect(r5.state == .completed)
         #expect(!r5.toolStatusNotes.isEmpty)
         #expect(!r5.content.isEmpty)
 
-        // Q6: 通用联网搜索（站外最新情报）
+        // Q8: 通用联网搜索（站外最新情报）
         let r6 = try await ask("帮我联网查一下《葬送的芙莉莲》动画第二季是什么时候播出的？", newChat: true)
         #expect(r6.state == .completed)
         #expect(!r6.toolStatusNotes.isEmpty)
         #expect(!r6.content.isEmpty)
+
+        // Q9: 携带无关页面上下文开启新话题（检验不把旧页面番剧串台进卡片）
+        let staleContext = AIPageContext.subject(
+            id: "bgm-400602",
+            title: "葬送的芙莉莲",
+            year: 2023,
+            rating: 8.6,
+            watchedEpisodes: 6,
+            totalEpisodes: 28
+        )
+        let r7 = try await ask("最近加班好累，随便陪我聊聊天放松一下吧", newChat: true, pageContext: staleContext)
+        #expect(r7.state == .completed)
+        #expect(r7.richCards.isEmpty)
     }
 
     // MARK: - 28-Bug Regression Suite
@@ -1589,7 +1643,12 @@ struct AICompanionModelTests {
                 } else if path == "/v0/subjects/103" {
                     body = #"{"id":103,"type":2,"name":"中分新作","name_cn":"中分新作","rating":{"score":7.4,"total":800},"date":"2023-01-01"}"#
                 } else if path.contains("search/persons") {
-                    body = #"{"total":1,"data":[{"id":8888,"name":"非精选厂牌工作室","type":2,"career":["producer"]}]}"#
+                    let reqBody = request.httpBody.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                    if reqBody.contains("测试声优") {
+                        body = #"{"total":1,"data":[{"id":8888,"name":"测试声优","type":1,"career":["seiyu"]}]}"#
+                    } else {
+                        body = #"{"total":1,"data":[{"id":8888,"name":"非精选厂牌工作室","type":2,"career":["producer"]}]}"#
+                    }
                 } else {
                     body = #"{"total":0,"data":[]}"#
                 }
@@ -2753,5 +2812,233 @@ struct AICompanionModelTests {
         } else {
             Issue.record("Expected single upgraded .detail card, got \(finalCards)")
         }
+    }
+
+    @Test("Systemic agent overhaul: 12-scenario matrix for credit/studio watched intersection, Japanese Shinjitai grounding, unified cards, blind-first guards, and history anchor window")
+    @MainActor
+    func systemicAgentOverhaulTwelveScenarioMatrix() async throws {
+        // MARK: Scenarios 1 & 2 — Toyosaki Aki Japanese kanji (`豊崎愛生`) + watched intersection + unified archive fusion
+        let toyosakiEntries: [(round: Int, card: AIRichCard)] = [
+            (0, .credit(AICreditCardData(
+                id: "person-5001",
+                bangumiID: 5001,
+                isCharacter: false,
+                name: "豊崎愛生",
+                subtitle: "看过 3 部 · 共 180 部作品",
+                totalWorkCount: 180,
+                aliases: ["丰崎爱生"]
+            ))),
+            (0, .subject(AISubjectCardData(id: "bgm-1424", title: "轻音少女", section: .credit, groupLabel: "豊崎愛生", listHeadline: "我看过的作品"))),
+            (0, .subject(AISubjectCardData(id: "bgm-2585", title: "某科学的超电磁炮", section: .credit, groupLabel: "豊崎愛生", listHeadline: "我看过的作品"))),
+            (0, .subject(AISubjectCardData(id: "bgm-207195", title: "摇曳露营△", section: .credit, groupLabel: "豊崎愛生", listHeadline: "我看过的作品"))),
+            (0, .subject(AISubjectCardData(id: "bgm-30001", title: "冷门配角番", section: .credit, groupLabel: "豊崎愛生", listHeadline: "我看过的作品"))),
+            (0, .subject(AISubjectCardData(id: "bgm-30002", title: "未看代表作A", section: .credit, groupLabel: "豊崎愛生", listHeadline: "我看过的作品"))),
+            // Model redundantly called get_subject_detail on 轻音少女 AND another work, plus get_user_library!
+            (1, .subject(AISubjectCardData(id: "bgm-1424", title: "轻音少女", rating: 8.3, section: .detail))),
+            (1, .subject(AISubjectCardData(id: "bgm-9999", title: "无关试错详情番", section: .detail))),
+            (1, .subject(AISubjectCardData(id: "bgm-135275", title: "为美好的世界献上祝福！", section: .library, isBackgroundContext: true))),
+            (1, .subject(AISubjectCardData(id: "bgm-8888", title: "库里无关番1", section: .library, isBackgroundContext: true))),
+            (1, .subject(AISubjectCardData(id: "bgm-8889", title: "库里无关番2", section: .library, isBackgroundContext: true))),
+            (1, .subject(AISubjectCardData(id: "bgm-8890", title: "库里无关番3", section: .library, isBackgroundContext: true)))
+        ]
+        let toyosakiReply = "你在追番清单里看过丰崎爱生配音的《轻音少女》《某科学的超电磁炮》《摇曳露营△》和《为美好的世界献上祝福！》！"
+        let toyosakiCards = AICompanionModel.selectRelevantCards(toyosakiEntries, replyText: toyosakiReply, limit: 10)
+        // Parent credit card MUST survive at index 0 (never truncated even with 12+ raw cards!)
+        if case .credit(let c) = toyosakiCards.first {
+            #expect(c.name == "豊崎愛生")
+        } else {
+            Issue.record("Expected parent 豊崎愛生 credit card first, got \(toyosakiCards)")
+        }
+        // Every surviving subject card MUST belong to the single `.credit` archive (NO split `.detail` or `.library` panels!)
+        let toyosakiSubjects = toyosakiCards.compactMap { card -> AISubjectCardData? in
+            if case .subject(let s) = card { return s }
+            return nil
+        }
+        #expect(toyosakiSubjects.allSatisfy { $0.section == .credit && $0.groupLabel == "豊崎愛生" })
+        // Enriched rating from `.detail` merged into 轻音少女 WITHOUT changing its section!
+        #expect(toyosakiSubjects.first(where: { $0.id == "bgm-1424" })?.rating == 8.3)
+        // Mentioned watched work from library folded cleanly into `.credit`; unmentioned noise dropped!
+        #expect(toyosakiSubjects.contains(where: { $0.id == "bgm-135275" }))
+        #expect(!toyosakiSubjects.contains(where: { $0.id == "bgm-9999" || $0.id == "bgm-8888" }))
+        #expect(toyosakiSubjects.count <= 6)
+
+        // MARK: Scenario 3 — Credit & Studio `only_user_watched: true` full library intersection (beyond top 12!)
+        actor IntersectionTransport: BangumiTransport {
+            func send(_ request: URLRequest) async throws -> BangumiHTTPResult {
+                let path = request.url?.path ?? ""
+                let body: String
+                if path == "/v0/persons/5001" {
+                    body = #"{"id":5001,"name":"豊崎愛生","summary":"日本女性声优","type":1,"career":["seiyu"],"infobox":[{"key":"简体中文名","value":"丰崎爱生"}]}"#
+                } else if path == "/v0/persons/5001/subjects" {
+                    // 20 works: first 15 unwatched popular, #18 is a niche watched show outside top 12!
+                    let list = (1...20).map { idx in
+                        let id = 40000 + idx
+                        let role = idx == 18 ? "配角" : "主角"
+                        return #"{"id":\#(id),"type":2,"name":"作品\#(idx)","name_cn":"作品\#(idx)","staff":"\#(role)"}"#
+                    }.joined(separator: ",")
+                    body = "[\(list)]"
+                } else if path == "/v0/persons/5001/characters" {
+                    body = "[]"
+                } else if path.contains("/v0/subjects/400") {
+                    let idStr = path.components(separatedBy: "/").last ?? "40001"
+                    let num = Int(idStr) ?? 40001
+                    body = #"{"id":\#(num),"type":2,"name":"作品\#(num - 40000)","name_cn":"作品\#(num - 40000)","rating":{"score":7.5,"total":200},"date":"2020-01-01"}"#
+                } else if path.contains("/v0/search/subjects") {
+                    // Returns weak fuzzy noise that does NOT match query "完全不存在的冷门番名"
+                    body = #"{"total":1,"data":[{"id":99901,"type":2,"name":"毫不相干动画","name_cn":"毫不相干动画","date":"2019-01-01"}]}"#
+                } else if path.contains("/v0/search/persons") {
+                    body = #"{"total":1,"data":[{"id":99902,"name":"无关路人甲","type":1,"career":["seiyu"]}]}"#
+                } else {
+                    body = #"{"total":0,"data":[]}"#
+                }
+                return BangumiHTTPResult(data: Data(body.utf8), statusCode: 200, headers: ["content-type": "application/json"])
+            }
+        }
+
+        let app = AppModel(
+            defaults: UserDefaults(suiteName: "doki.ai.overhaul.\(UUID().uuidString)")!,
+            environment: .testing(credentials: InMemoryCredentialStore())
+        )
+        app.usesFixtures = false
+        app.cachedCatalogClient = (
+            "direct|\(app.bangumiRouteMode.rawValue)|\(app.bangumiCustomRoot)",
+            CatalogClient(
+                routePolicy: .init(configuration: .init(mode: .official), transport: IntersectionTransport()),
+                cacheIdentity: UUID().uuidString
+            )
+        )
+        // User watched work #18 (bgm-40018, a niche supporting role) and gave it 9/10.
+        app.catalogSubjects["bgm-40018"] = Subject(
+            id: "bgm-40018", bgmSubjectId: 40018, title: "作品18", originalTitle: "作品18",
+            tagline: "", synopsis: "", year: 2017, season: "TV", genres: ["科幻"],
+            posterAsset: nil, backdropAsset: nil, accentHex: "3B82F6",
+            rating: 7.9, totalEpisodes: 12, weekday: 1, broadcastTime: "",
+            followState: .completed, updateState: .available, isSeasonPick: false
+        )
+        app.followOverrides["bgm-40018"] = .completed
+        app.accountCollectionRates["bgm-40018"] = 9
+
+        let executor = AppModelAIToolExecutor(model: app)
+        let watchedOut = await executor.execute(
+            AIToolCall(id: "w1", name: "get_character_or_person", argumentsJSON: #"{"bangumi_id":5001,"is_character":false,"only_user_watched":true}"#),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        let watchedJSON = try #require(JSONSerialization.jsonObject(with: Data(watchedOut.content.utf8)) as? [String: Any])
+        #expect(watchedJSON["watched_count"] as? Int == 1)
+        let watchedList = try #require(watchedJSON["watched_works"] as? [[String: Any]])
+        #expect(watchedList.first?["id"] as? String == "bgm-40018")
+        #expect(watchedList.first?["user_rate"] as? Int == 9)
+        // Cards contain 1 credit card (with Chinese alias 丰崎爱生) + 1 watched work card (`listHeadline: "我看过的作品"`).
+        #expect(watchedOut.cards.count == 2)
+        if case .credit(let c) = watchedOut.cards[0] {
+            #expect(c.aliases?.contains("丰崎爱生") == true)
+        } else {
+            Issue.record("Expected credit card first")
+        }
+        if case .subject(let s) = watchedOut.cards[1] {
+            #expect(s.id == "bgm-40018")
+            #expect(s.listHeadline == "我看过的作品")
+            #expect(s.subtitle?.contains("个人 9 分") == true)
+        } else {
+            Issue.record("Expected watched work subject card")
+        }
+
+        // MARK: Scenarios 4 & 5 — Blind `.first` guards reject unrelated fuzzy Bangumi results
+        let weakDetail = await executor.execute(
+            AIToolCall(id: "wd1", name: "get_subject_detail", argumentsJSON: #"{"query":"完全不存在的冷门番名"}"#),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        #expect(weakDetail.content.contains("subject_not_found"))
+        #expect(weakDetail.cards.isEmpty)
+
+        let weakCredit = await executor.execute(
+            AIToolCall(id: "wc1", name: "get_character_or_person", argumentsJSON: #"{"name":"完全不存在的声优名","is_character":false}"#),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        #expect(weakCredit.content.contains("credit_not_found"))
+        #expect(weakCredit.cards.isEmpty)
+
+        // MARK: Scenario 6 — Unrecognized explicit long mood does NOT fall back to ["日常", "治愈"], and library filters by tags & min_user_rate
+        let badMood = await executor.execute(
+            AIToolCall(id: "bm1", name: "get_taste_recommendations", argumentsJSON: #"{"mood":"那种非常抽象难以言说的意识流实验短片"}"#),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        #expect(badMood.cards.isEmpty)
+        #expect(badMood.content.contains("未能将"))
+
+        let libFilter = await executor.execute(
+            AIToolCall(id: "lf1", name: "get_user_library", argumentsJSON: #"{"filter":"all","tags":["科幻"],"min_user_rate":8,"sort":"user_rate"}"#),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        let libJSON = try #require(JSONSerialization.jsonObject(with: Data(libFilter.content.utf8)) as? [String: Any])
+        #expect(libJSON["count"] as? Int == 1)
+
+        // MARK: Scenarios 7, 8, 9 — Negative search returns zero cards; specialty cards suppress loose subjects; mixed loose subjects unify to 1 panel
+        let noHitSearch = AICompanionModel.selectRelevantCards(
+            [(0, .subject(AISubjectCardData(id: "bgm-1", title: "无关番A", section: .search)))],
+            replyText: "抱歉，站内暂未找到你说的这部动画，建议补充更多线索。",
+            limit: 10
+        )
+        #expect(noHitSearch.isEmpty)
+
+        let roadmapWithLoose = AICompanionModel.selectRelevantCards(
+            [
+                (0, .subject(AISubjectCardData(id: "bgm-1", title: "物语系列", section: .search))),
+                (1, .seriesRoadmap(AISeriesRoadmapCardData(seriesTitle: "物语系列", steps: [
+                    .init(id: "bgm-1", title: "化物语", year: 2009)
+                ])))
+            ],
+            replyText: "物语系列建议按《化物语》开看。",
+            limit: 10
+        )
+        #expect(roadmapWithLoose.count == 1)
+        if case .seriesRoadmap = roadmapWithLoose.first {} else {
+            Issue.record("Expected specialty roadmap card to suppress duplicate loose subject panel")
+        }
+
+        let mixedLoose = AICompanionModel.selectRelevantCards(
+            [
+                (0, .subject(AISubjectCardData(id: "bgm-10", title: "命运石之门", section: .catalog, groupLabel: "科幻"))),
+                (1, .subject(AISubjectCardData(id: "bgm-11", title: "星际牛仔", section: .detail))),
+                (1, .subject(AISubjectCardData(id: "bgm-12", title: "未提及路人番", section: .catalog, groupLabel: "科幻")))
+            ],
+            replyText: "科幻神作推荐《命运石之门》和《星际牛仔》！",
+            limit: 10
+        )
+        #expect(mixedLoose.count == 2)
+        let unifiedSections = Set(mixedLoose.compactMap { card -> AISubjectCardSection? in
+            if case .subject(let s) = card { return s.section }
+            return nil
+        })
+        #expect(unifiedSections.count == 1)
+
+        // MARK: Scenarios 10 & 11 — History card anchors limited to latest 2 assistant turns + prompt context isolation
+        let oldCard = AIRichCard.subject(AISubjectCardData(id: "bgm-old", title: "旧轮次噪音番", section: .search))
+        let recentCard = AIRichCard.subject(AISubjectCardData(id: "bgm-new", title: "最近轮次确认番", section: .detail))
+        let historyRecords: [AIMessageRecord] = [
+            AIMessageRecord(conversationID: "c1", role: .user, content: "Q1"),
+            AIMessageRecord(conversationID: "c1", role: .assistant, content: "A1", richCards: [oldCard], state: .completed),
+            AIMessageRecord(conversationID: "c1", role: .user, content: "Q2"),
+            AIMessageRecord(conversationID: "c1", role: .assistant, content: "A2", richCards: [recentCard], state: .completed),
+            AIMessageRecord(conversationID: "c1", role: .user, content: "Q3"),
+            AIMessageRecord(conversationID: "c1", role: .assistant, content: "A3", richCards: [recentCard], state: .completed),
+            AIMessageRecord(conversationID: "c1", role: .user, content: "Q4")
+        ]
+        let working = AICompanionModel.buildWorkingMessages(from: historyRecords, maxHistoryCharacters: 24_000)
+        let a1Msg = try #require(working.first(where: { $0.role == .assistant && $0.text.hasPrefix("A1") }))
+        let a3Msg = try #require(working.first(where: { $0.role == .assistant && $0.text.hasPrefix("A3") }))
+        #expect(!a1Msg.text.contains("旧轮次噪音番"))
+        #expect(a3Msg.text.contains("最近轮次确认番"))
+
+        let promptWithCtx = AIPersona.dokiDefault.buildSystemPrompt(
+            pageContext: .subject(id: "bgm-400602", title: "葬送的芙莉莲", year: 2023, rating: 8.6, watchedEpisodes: 2, totalEpisodes: 28)
+        )
+        #expect(promptWithCtx.contains("only_user_watched"))
+        #expect(promptWithCtx.contains("必须完全忽略此上下文"))
     }
 }

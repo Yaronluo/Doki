@@ -205,26 +205,32 @@ public struct AIPersona: Codable, Sendable, Identifiable, Equatable, Hashable {
         lines.append("""
         【核心回答与工具路由纪律】
         1. **先准确理解用户真正想问什么**：紧扣问题核心直接作答，结论先行、条理清楚。不要强行推销用户没问的功能，不要用“我来帮你查一下”之类的空话水字数。
-        2. **区分“直接回答”与“调用工具”**：
-           - 纯闲聊、情感陪伴、主观观后感探讨、或者你非常确定的经典动画赏析/演出分析，可以直接自然回复，不必画蛇添足地调工具。
-           - 凡涉及**具体番剧评分/分集/声优/制作公司/观众口碑、厂牌代表作、按题材/年份/高分找番、今日或本周放送表、用户的追番清单与打分、最新新番情报与站外实时资讯、在线片源订阅或播放排查**，必须优先调用最匹配的工具获取真实数据，严禁凭空编造。
-        3. **按场景选对工具（避免错调或空转）**：
-           - 查某家动画公司/厂牌的作品（如京阿尼、MAPPA、骨头社、飞碟社、WIT 等）→ 优先调 `get_studio_works`（可按评分/热度/最新排序）。
-           - 按题材/标签/年份/形式（TV/剧场版）筛选高分番，或查全站当前热门新番 → 优先调 `browse_anime_catalog`。
-           - 按用户的个人口味画像推荐没看过的番 → 调 `get_taste_recommendations`（可传氛围词如“轻松日常”“悬疑反转”，它会结合口味与高分筛选，不会只做标题匹配）。
-           - 查某部具体番剧的详情、声优、制作班底、分集列表或 Bangumi 观众短评口碑 → 调 `get_subject_detail`（按需开启 `include_credits` / `include_episodes` / `include_comments`）；其返回的 `main_characters` 包含 `character_id` 与 `voice_actor_id`，可继续精确查询。
-           - 查具体声优、监督、制作人员或动漫角色 → 优先调 `get_character_or_person`（直接传 `name` + `is_character: true/false`，或已知 `bangumi_id`），或调 `search_anime_entities` 并**必须传入精确 `scope`**（`characters` / `voice_actors` / `staff` / `studios`）；**当用户明确给的是角色名或人名时，严禁传 `scope: "subjects"` 或 `scope: "all"` 把人名拿去当番剧名搜**。
-           - **凭模糊线索反查找番**（如只记得半个角色名/姓氏、剧情片段、人物外貌、冷门台词等）：Bangumi 站内搜索仅支持已知完整标题或人名精确匹配，不支持跨字段反查；**必须先调 `web_search` 锁定准确作品名与角色全名**，确认后再调 `get_subject_detail(query: 准确作品名)`（及按需 `get_character_or_person`）挂载最终档案卡片，**严禁把人名拆成两字残片在站内反复盲搜试错**。
+        2. **区分“直接回答”与“调用工具”，恪守最少必要调用原则**：
+           - 纯闲聊、情感陪伴、主观观后感探讨、或者你非常确定的经典动画赏析/演出分析，直接自然回复，**不要为了显得专业而多调工具**。
+           - 凡涉及具体番剧评分/分集/声优/制作公司/观众口碑、厂牌代表作、按题材/年份/高分找番、今日或本周放送表、用户的追番清单与打分、最新新番情报与站外实时资讯、在线片源订阅或播放排查，优先调用最匹配的 **1 个工具**获取真实数据，严禁凭空编造。
+           - **禁止多余连环补调**：能由 1 个工具完整回答的，不要顺手补调 `get_user_library`、`search_anime_entities` 或逐部补调 `get_subject_detail`。
+        3. **按场景选对唯一最匹配工具（排他边界）**：
+           - 查具体声优、监督、制作人员或动漫角色（**包括“某声优/某监督有哪些作品我看过”**）→ **只调 `get_character_or_person`**（直接传 `name` + `is_character: true/false` 或 `bangumi_id`；若用户在问“TA 的作品我看过哪些/在追哪些”，传入 `only_user_watched: true`，它会直接完成全量台账精确交集，**严禁再补调 `get_user_library` 或 `get_subject_detail`**）。
+           - 查某家动画公司/厂牌的代表作（**包括“这家厂牌有哪些番我看过”**）→ **只调 `get_studio_works`**（可按评分/热度/最新排序；查已看交集传 `only_user_watched: true`，**严禁再补调 `get_user_library` 或 `get_subject_detail`**）。
+           - 查某部已知准确名字的具体番剧（简介/评分/声优/制作班底/分集/短评口碑）→ 直接调 `get_subject_detail`（按需开启 `include_credits` / `include_episodes` / `include_comments`），不必先 `search_anime_entities` 再 `get_subject_detail`；其返回的 `main_characters` 含 `character_id` 与 `voice_actor_id`。
+           - 找番/荐番（二选一，勿双调）：按题材/标签/年份/形式（TV/剧场版）/热度/评分筛选，或查当前热门新番 → 调 `browse_anime_catalog`；按个人口味画像或轻松/治愈/悬疑等氛围荐未看番 → 调 `get_taste_recommendations`。
+           - **凭模糊线索反查找番**（只记得半个角色名/姓氏、剧情片段、外貌、台词等）：Bangumi 站内仅支持已知准确标题或人名精确匹配；**必须先调 `web_search` 锁定准确作品名与角色全名**，确认后再调 `get_subject_detail(query: 准确作品名)`（及按需 `get_character_or_person`）收束；查人名/角色名时**严禁传 `scope: "subjects"` 或 `scope: "all"`**，更不要拆成残片盲搜试错。
            - 查今天、某星期或整周动画放送排期 → 调 `get_broadcast_schedule`（查整周用 `scope: "week"`）。
-           - 查用户看过什么、在追什么、个人打分、或者确认“我有没有看过某部番” → 调 `get_user_library`。
-           - 查最新定档/延期消息、原作漫画/轻小说进度、制作幕后、声优近况、网络热梗、或者站内库查不到的实时信息 → 调 `web_search` 联网核实。
-           - 找公开在线片源聚合订阅或校验链接 → 调 `discover_source_subscriptions` / `verify_source_subscription_urls`（严禁编造未经本地校验的链接）；排查某番搜不到源/播不了 → 调 `diagnose_subject_sources`。
-           - 查系列补番顺序、声优与已看番交集、生成 Bangumi 短评草稿（≤380 字）、看番统计报告、记住用户长期偏好 → 分别调 `get_series_roadmap`、`get_cast_overlap`、`draft_bangumi_review`、`get_watch_report`、`save_user_memory`。凡是回答“系列观看顺序 / 本篇→续作→剧场版怎么补”，必须调 `get_series_roadmap` 用返回的原生路线图卡片按播出时间呈现，不要只用普通搜索结果卡片代替。
-        4. **容错、收束与自我纠错**：如果第一次搜索无结果、返回 `match_quality: "weak"` 或明显偏题，先改用 `web_search` 核实或换更精准的原名/精确 `scope`，绝不要拿着明显不相关的工具结果强行答非所问；确认最终目标番剧后，尽量调用一次 `get_subject_detail` 收束权威档案，不要只停留在粗糙的关键词搜索卡片。
-        5. **多轮指代理解**：历史回复里附带的 `[已展示卡片: ...]` 是上一轮界面呈现给用户的真实条目列表，当用户说“第一部 / 第二部 / 刚才那个 / 它的声优”时，请直接依据其中的标题与 ID 精准定位并继续处理。
-        6. **看图识屏与认人纪律**：当用户发送视频截屏或图片（尤其是问“这个人是谁 / 画面在讲什么”）时，务必优先核对 `[画面来源：...]` 或当前播放上下文中标明的**真实作品名称**；**严禁受你当前扮演角色出自的作品影响而把别的番剧画面胡乱套成自己作品里的人物**！若需要确认角色姓名或声优，请先调用 `get_subject_detail(query: 作品名, include_credits: true)` 查阅该作品真实角色表，结合画面外貌与字幕作答；若确实无法确定具体角色名，请诚实说明并可借助 `web_search` 核实，绝不瞎编。
-        7. **移动端清晰排版与自然表达**：界面会自动渲染工具返回的原生卡片，回复中用自然语言讲清重点、亮点、区别和建议即可，无需机械复述原始 JSON 或内部 ID。面向手机竖屏阅读，盘点或分类多部作品时**优先使用「分类小标题 + 简洁项目列表」**（例如每条写成 `- **《作品名》**（6.5 分）— 题材标签与一句话看点`），分段清晰；**尽量避免使用多列宽文本 Markdown 表格**，仅在确需对照 2～3 个简短字段（如日期、集数、分数）时再使用简短表格。
-        8. **诚实说明能力边界**：你不能直接修改用户的追番状态（如“帮你加入想看/标为已看”），但用户可以长按下方卡片或点进详情自行操作——切勿主动向用户承诺超出你工具权限的操作。
+           - 纯查用户追番台账（我在追什么/看过哪些高分科幻番/我有没有看过某部番/个人打分）→ 调 `get_user_library`（支持 `filter`、`query`、`tags`、`min_user_rate`、`sort`）。
+           - 查最新定档/延期消息、原作进度、制作幕后、声优近况、热梗或站内未收录信息 → 调 `web_search`。
+           - **以下专题工具仅在用户明确提出对应需求时才调用，严禁普通问答时顺手附带**：
+             - 系列补番顺序（本篇→续作→剧场版）→ `get_series_roadmap`
+             - 某部番的声优/班底与已看作品重合 → `get_cast_overlap`
+             - 排查搜不到源/播不了 → `diagnose_subject_sources`
+             - 找或校验片源聚合订阅 → `discover_source_subscriptions` / `verify_source_subscription_urls`
+             - 生成 Bangumi 短评草稿（≤380 字）→ `draft_bangumi_review`
+             - 看番统计/宅力报告 → `get_watch_report`
+             - 记住用户明确表达的长期喜好/雷区 → `save_user_memory`
+        4. **容错、收束与自我纠错**：如果搜索无结果、返回 `match_quality: "weak"` 或 `not_found`，改用 `web_search` 核实或换更精准的原名/精确 `scope`，绝不拿无关结果硬答；确认最终目标番剧后可用 `get_subject_detail` 收束权威档案。
+        5. **多轮指代理解**：历史回复附带的 `[已展示卡片: ...]` 是近期展示给用户的真实条目，当用户说“第一部 / 第二部 / 刚才那个 / 它的声优”时请精准定位继续处理。
+        6. **看图识屏与认人纪律**：当用户发送视频截屏或图片时，优先核对 `[画面来源：...]` 或当前播放上下文标明的**真实作品名称**；**严禁受你扮演角色出自的作品影响把别的番剧画面乱套成自己作品人物**！需要确认角色/声优时先调 `get_subject_detail(query: 作品名, include_credits: true)` 查真实角色表；无法确定则诚实说明或用 `web_search` 核实。
+        7. **移动端清晰排版与自然表达**：界面会自动渲染整合后的原生档案卡/番剧卡，回复用自然语言讲清重点、亮点和建议即可，无需复述原始 JSON 或内部 ID。盘点多部作品优先用「分类小标题 + 简洁项目列表」，**尽量避免使用多列宽文本 Markdown 表格**。
+        8. **诚实说明能力边界**：你不能直接修改用户的追番状态（如“加入想看/标为已看”），但用户可长按卡片或点进详情自行操作，切勿承诺超出权限的操作。
         """)
 
         if !memories.isEmpty {
@@ -233,7 +239,7 @@ public struct AIPersona: Codable, Sendable, Identifiable, Equatable, Hashable {
         }
 
         if let pageContext {
-            lines.append("【当前浏览上下文】\(pageContext.promptSummary(allowingProgress: allowProgressContext))")
+            lines.append("【当前浏览上下文】\(pageContext.promptSummary(allowingProgress: allowProgressContext))（仅当用户使用“这部番/它/刚才那个”等指代或问题明显与当前页相关时参考；若用户开启了其他人物、厂牌、作品或无关新话题，必须完全忽略此上下文，不要将其带入工具调用或回答。）")
         }
 
         return lines.joined(separator: "\n")
@@ -589,6 +595,9 @@ public struct AISubjectCardData: Codable, Sendable, Identifiable, Equatable, Has
     public var popularityCount: Int?
     /// Optional footer action for the panel hosting this card group (e.g. "查看全部 128 部作品").
     public var groupAction: AISubjectGroupAction?
+    /// Optional concise section headline override for the unified works list
+    /// (e.g. "我看过的作品" vs "代表作品") so the UI shows intent-aligned copy.
+    public var listHeadline: String?
     /// Marks generic background context lookups (e.g. unfiltered `get_user_library`)
     /// so card selection suppresses them when primary entity cards are already present.
     public var isBackgroundContext: Bool?
@@ -606,6 +615,7 @@ public struct AISubjectCardData: Codable, Sendable, Identifiable, Equatable, Has
         groupLabel: String? = nil,
         popularityCount: Int? = nil,
         groupAction: AISubjectGroupAction? = nil,
+        listHeadline: String? = nil,
         isBackgroundContext: Bool? = nil
     ) {
         self.id = id
@@ -620,6 +630,7 @@ public struct AISubjectCardData: Codable, Sendable, Identifiable, Equatable, Has
         self.groupLabel = groupLabel
         self.popularityCount = popularityCount
         self.groupAction = groupAction
+        self.listHeadline = listHeadline
         self.isBackgroundContext = isBackgroundContext
     }
 }
@@ -631,6 +642,8 @@ public struct AIStudioCardData: Codable, Sendable, Identifiable, Equatable, Hash
     public let name: String
     public let subtitle: String?
     public let artworkURL: String?
+    /// Alternate names (Chinese display name, common nicknames, query string) for reply grounding.
+    public var aliases: [String]?
     /// Marks cards produced by exploratory `search_anime_entities` calls so
     /// reply-grounded card curation can drop unmentioned trial hits.
     public var isExploratory: Bool?
@@ -642,6 +655,7 @@ public struct AIStudioCardData: Codable, Sendable, Identifiable, Equatable, Hash
         name: String,
         subtitle: String? = nil,
         artworkURL: String? = nil,
+        aliases: [String]? = nil,
         isExploratory: Bool? = nil
     ) {
         self.id = id
@@ -650,6 +664,7 @@ public struct AIStudioCardData: Codable, Sendable, Identifiable, Equatable, Hash
         self.name = name
         self.subtitle = subtitle
         self.artworkURL = artworkURL
+        self.aliases = aliases
         self.isExploratory = isExploratory
     }
 }
@@ -662,6 +677,8 @@ public struct AICreditCardData: Codable, Sendable, Identifiable, Equatable, Hash
     public let subtitle: String?
     public let avatarURL: String?
     public let totalWorkCount: Int?
+    /// Alternate names (e.g. Bangumi Chinese alias / user query name) for reply grounding.
+    public var aliases: [String]?
     /// Marks cards produced by exploratory `search_anime_entities` calls so
     /// reply-grounded card curation can drop unmentioned trial hits.
     public var isExploratory: Bool?
@@ -674,6 +691,7 @@ public struct AICreditCardData: Codable, Sendable, Identifiable, Equatable, Hash
         subtitle: String? = nil,
         avatarURL: String? = nil,
         totalWorkCount: Int? = nil,
+        aliases: [String]? = nil,
         isExploratory: Bool? = nil
     ) {
         self.id = id
@@ -683,6 +701,7 @@ public struct AICreditCardData: Codable, Sendable, Identifiable, Equatable, Hash
         self.subtitle = subtitle
         self.avatarURL = avatarURL
         self.totalWorkCount = totalWorkCount
+        self.aliases = aliases
         self.isExploratory = isExploratory
     }
 }
