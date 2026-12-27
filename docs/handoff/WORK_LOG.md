@@ -2,6 +2,20 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-18）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2026-12-27 · MAC-AI-UI-POLISH-001 · macOS 端全站 AI 按钮与 Muse 风格看板娘聊天页视觉重设计
+
+- 需求与背景：用户截图反馈 macOS 端搜索页「AI 搜索」按钮、看板娘主视图与详情页右侧 `.inspector` 抽屉样式简陋（双层套娃灰框、单色黑星星、窄栏 `DeepSeek...` 硬截断、满屏省略号与扁平灰输入框），并进一步指定聊天页对齐 Muse Mac 端（与 iOS `IOSAIChatView` 同源的居中悬浮头像名牌、渐进边缘羽化、极简哑光气泡与底部悬浮纯白单行胶囊输入框）。
+- 核心改动：
+  - **统一 macOS AI 设计组件（[`MacAIComponents.swift`](../../App/macOS/DesignSystem/MacAIComponents.swift)）**：新增 `MacAIStyle`（Muse 极简浅/深画布、无边框哑光气泡、悬浮胶囊阴影与聚焦态规范）、`MacAIStageBackdrop`、`MacAIEdgeBlurVeil`（顶/底渐进羽化遮罩）、`MacAIMuseAvatarMenu`（居中悬浮圆形头像 + 流式光晕 + 重叠纯白名牌胶囊 + 一站式人设/茶话会/模型菜单）、`MacAIFloatingGlassPill`、`MacAIToolbarButton`（原生玻璃工具栏看板娘圆形头像球/渐变星芒）、`MacAISearchToggleToolbarButton`（独立玻璃胶囊 + 头像微光环与高对比樱花开启态）、`MacAIHoverCircleButton` / `MacAIHoverCircleMenu` 与 `MacAIStarterPromptCard`。
+  - **工具栏入口升级（[`MacSearchView.swift`](../../App/macOS/Screens/MacSearchView.swift)、[`MacSubjectDetailView.swift`](../../App/macOS/Screens/MacSubjectDetailView.swift)、[`MacStudioProfileView.swift`](../../App/macOS/Screens/MacStudioProfileView.swift)、[`MacCalendarView.swift`](../../App/macOS/Screens/MacCalendarView.swift)）**：搜索页「AI 搜索」拆为独立 `ToolbarItem` 并移除多余 `ToolbarSpacer(.flexible)`（消除卡在工具栏正中的割裂排版，左对齐与「搜索」标题呼应，空态隐藏多余的「列表/海报墙」视图切换器，仅在有检索词时按需展示）；详情/厂牌/放送页「问看板娘」统一替换为 `MacAIToolbarButton`。
+  - **看板娘主视图与右侧 `.inspector` 抽屉 Muse 化重构与流畅度治理（[`MacAIChatView.swift`](../../App/macOS/Screens/MacAIChatView.swift)、[`MacRootView.swift`](../../App/macOS/MacRootView.swift)、[`MacSubjectDetailComponents.swift`](../../App/macOS/Screens/MacSubjectDetailComponents.swift)、[`MacSubjectDetailView.swift`](../../App/macOS/Screens/MacSubjectDetailView.swift)）**：主视图移除左上冗余工具栏药丸，配合 `.toolbarBackground(.hidden, for: .windowToolbar)` 与 `.scrollEdgeEffectHidden(true, for: .top)` 将居中悬浮 `MacAIMuseAvatarMenu` 无裁切融入透明标题栏，右上仅保留简洁原生玻璃动作；右侧 `.inspector` 抽屉贯通顶部安全区消除顶部异色带，展开时通过 `@Observable` `MacAICompanionHostState` 环境直注将详情/厂牌/放送页的 3 枚工具栏按钮自动迁回左侧内容区右上角原生 Liquid Glass `MacInColumnGlassActionBar`（与 `<` 返回键齐平，彻底清空右侧抽屉顶部）；对 `MacSubjectDetailView.measuredWidth` 与 `MacDetailPane.detailSize` 做 150ms 缩放防抖、去掉 `MacAIEdgeBlurVeil` 两层全宽 `.ultraThinMaterial` 离屏模糊并补齐抽屉历史消息次帧延迟挂载，根治点击 AI 头像展开抽屉时的每帧重建掉帧卡顿。对话流改为单角色去重复小头像、Muse 无边框哑光气泡、桌面端气泡右侧 Hover 轻操作条与居中时间戳；底部升级为浮在底雾之上的纯白单行胶囊输入框（左 `+` 菜单、右深度思考/樱花-紫罗兰渐变发送键）。
+  - **全站次级 AI 控件对齐（[`MacPlayerAICompanionDrawer.swift`](../../App/macOS/Player/MacPlayerAICompanionDrawer.swift)、[`MacAIPersonaSheet.swift`](../../App/macOS/Screens/MacAIPersonaSheet.swift)、[`SharedAITranslationComponents.swift`](../../App/AppleShared/AI/SharedAITranslationComponents.swift)）**：播放器陪看快捷行升级为柔彩图标 Hover 卡片、角色契约卡片接入 `MacAIStyle` 阴影层次、macOS 翻译胶囊补齐 Hover 反馈。
+- 验证：
+  - macOS 单元测试与浅/深色快照：`DokiMacTests/AICompanionMacTests` **5/5** 全绿（`runs/xctest-1b30f97ecdbd.json`，实看浅/深色 Muse 对话流、396pt 抽屉与播放器陪看抽屉快照，fixture 数据）。
+  - macOS 真实联网实图（`cua-driver` 后台驱动未带 `--demo-fixtures` 的 Debug `Doki.app`，`runs/cua-*.json`）：实看搜索页 AI 搜索关闭/开启双态、看板娘主视图居中无裁切悬浮头像+空态/输入态渐变发送键、详情页工具栏看板娘头像球与右侧 Muse 抽屉（实图迷你海报上下文卡+2 行完整快捷卡片）。
+  - iOS 零回归：`DokiiOSTests/AICompanionIOSTests` **14/14** 全绿（`runs/xctest-275e23459a95.json`）。
+  - 收口门禁与安装：`acceptance.py check MAC-AI-UI-POLISH-001`（`verified`）、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check` 全绿；已按用户授权构建并覆盖安装最新 `Personal` 优化版 `~/Applications/Doki.app`（`106M`）。
+
 ## 2026-12-27 · MAC-TV-AI-QA-001 · 真实 DeepSeek 全链路体验实测与 22 处 macOS / tvOS / 共享 AI 缺陷集中治理
 
 - 需求与背景：用户安装 Mac 端后反馈多处界面与交互缺陷，并提供临时 DeepSeek API Key 要求对所有 AI 功能做真实端到端实测与集中修复。

@@ -232,11 +232,11 @@ struct MacPlayerAICompanionDrawer: View {
     }
 
     private var emptyQuickPromptsState: some View {
-        let quickChips: [(icon: String, title: String, action: () -> Void)] = [
-            ("camera.viewfinder", "截当前画面问这是谁 / 什么梗", { Task { await captureCurrentFrame(autoSendPrompt: "帮我看看当前播放画面里的人物、场景或细节（注意防剧透）") } }),
-            ("clock.arrow.circlepath", "前情回顾（防后续剧透）", { triggerEpisodeRecap() }),
-            ("mic.fill", "这集声优和制作看点", { sendPlayerPrompt("无剧透聊聊《\(subject.title)》\(episodeLabel) 的主要声优、演出或制作看点") }),
-            ("sparkles", "聊聊这集观感", { sendPlayerPrompt("我现在看到《\(subject.title)》\(episodeLabel)，无剧透陪我聊聊目前为止的剧情氛围") })
+        let quickChips: [(icon: String, tint: Color, title: String, action: () -> Void)] = [
+            ("camera.viewfinder", SharedAITheme.accent, "截当前画面问这是谁 / 什么梗", { Task { await captureCurrentFrame(autoSendPrompt: "帮我看看当前播放画面里的人物、场景或细节（注意防剧透）") } }),
+            ("clock.arrow.circlepath", Color(dokiHex: "5B8CFF"), "前情回顾（防后续剧透）", { triggerEpisodeRecap() }),
+            ("mic.fill", Color(dokiHex: "9B8CFF"), "这集声优和制作看点", { sendPlayerPrompt("无剧透聊聊《\(subject.title)》\(episodeLabel) 的主要声优、演出或制作看点") }),
+            ("sparkles", MacDesignTokens.rating(for: .dark), "聊聊这集观感", { sendPlayerPrompt("我现在看到《\(subject.title)》\(episodeLabel)，无剧透陪我聊聊目前为止的剧情氛围") })
         ]
 
         return ScrollView {
@@ -253,30 +253,12 @@ struct MacPlayerAICompanionDrawer: View {
 
                 VStack(spacing: 8) {
                     ForEach(Array(quickChips.enumerated()), id: \.offset) { _, item in
-                        Button(action: item.action) {
-                            HStack(spacing: 9) {
-                                Image(systemName: item.icon)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(SharedAITheme.accent)
-                                    .frame(width: 18)
-                                Text(item.title)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.white.opacity(0.92))
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                Image(systemName: "arrow.up.right")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(.white.opacity(0.38))
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6)
-                            }
-                        }
-                        .buttonStyle(.plain)
+                        MacPlayerAIQuickChipRow(
+                            icon: item.icon,
+                            tint: item.tint,
+                            title: item.title,
+                            action: item.action
+                        )
                     }
                 }
             }
@@ -447,21 +429,27 @@ struct MacPlayerAICompanionDrawer: View {
                 } label: {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(canSend ? Color.white : Color.white.opacity(0.35))
                         .frame(width: 26, height: 26)
-                        .background(canSend ? SharedAITheme.accent : Color.white.opacity(0.18), in: Circle())
+                        .background(
+                            canSend ? AnyShapeStyle(SharedAITheme.sparkleGradient) : AnyShapeStyle(Color.white.opacity(0.12)),
+                            in: Circle()
+                        )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.90, pressedOpacity: 0.90))
                 .disabled(!canSend)
                 .accessibilityIdentifier("mac-player-ai-send")
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.white.opacity(inputFocused ? 0.34 : 0.14), lineWidth: 0.75)
+                .strokeBorder(
+                    inputFocused ? SharedAITheme.accent.opacity(0.55) : Color.white.opacity(0.14),
+                    lineWidth: inputFocused ? 1 : 0.75
+                )
         }
         .padding(.horizontal, 12)
         .padding(.top, 6)
@@ -786,6 +774,65 @@ private struct MacPlayerAICompactMessageRow: View {
 }
 
 // MARK: - Non-Intrusive Watch-Along Bubble
+
+private struct MacPlayerAIQuickChipRow: View {
+    let icon: String
+    let tint: Color
+    let title: String
+    let action: () -> Void
+
+    @Environment(\.dokiReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        Button(action: action) {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                        .fill(tint.opacity(hovering ? 0.28 : 0.18))
+                    Image(systemName: icon)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(tint)
+                }
+                .frame(width: 26, height: 26)
+
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.white.opacity(hovering ? 1.0 : 0.92))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+
+                Spacer(minLength: 4)
+
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(hovering ? tint : .white.opacity(0.38))
+                    .offset(
+                        x: hovering && !reduceMotion ? 1.5 : 0,
+                        y: hovering && !reduceMotion ? -1.5 : 0
+                    )
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 9)
+            .background(Color.white.opacity(hovering ? 0.12 : 0.075), in: shape)
+            .overlay {
+                shape.strokeBorder(Color.white.opacity(hovering ? 0.20 : 0.10), lineWidth: 0.65)
+            }
+            .contentShape(shape)
+        }
+        .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.98, pressedOpacity: 0.92))
+        .onHover { inside in
+            if reduceMotion {
+                hovering = inside
+            } else {
+                withAnimation(MacMotion.micro) {
+                    hovering = inside
+                }
+            }
+        }
+    }
+}
 
 struct MacPlayerWatchAlongBubble: View {
     let persona: AIPersona

@@ -149,6 +149,11 @@ struct MacStudioProfileView: View {
     @Environment(\.dokiReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var displayScale
     @Environment(\.dokiOpenAIContext) private var openAIContext
+    @Environment(MacAICompanionHostState.self) private var aiHost: MacAICompanionHostState?
+
+    private var isAIDrawerVisible: Bool {
+        aiHost?.isContextDrawerVisible ?? false
+    }
 
     @State private var browser: StudioProfileBrowseModel?
     @State private var measuredWidth: CGFloat = 1040
@@ -247,7 +252,7 @@ struct MacStudioProfileView: View {
         }
         .ignoresSafeArea(.container, edges: .top)
         .toolbar {
-            if let browser {
+            if let browser, !isAIDrawerVisible {
                 ToolbarItemGroup(placement: .primaryAction) {
                     studioFilterToolbarMenu(browser)
 
@@ -260,8 +265,14 @@ struct MacStudioProfileView: View {
                     .frame(width: 128)
 
                     studioMoreToolbarMenu(browser)
-
-                    Button {
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    MacAIToolbarButton(
+                        persona: model.ai.activePersona,
+                        isStreaming: model.ai.isStreaming,
+                        helpText: "结合当前厂牌向 \(model.ai.activePersona.name) 提问 (⌘J)",
+                        accessibilityIdentifier: "studio-ask-ai"
+                    ) {
                         let ctx: AIPageContext = .studio(
                             curatedID: browser.facts.curatedID,
                             personID: browser.facts.personID,
@@ -273,12 +284,37 @@ struct MacStudioProfileView: View {
                         } else {
                             NotificationCenter.default.post(name: .dokiMacOpenAIContext, object: ctx)
                         }
-                    } label: {
-                        Label("问看板娘", systemImage: "sparkles")
                     }
-                    .help("结合当前厂牌向看板娘提问 (⌘J)")
-                    .accessibilityIdentifier("studio-ask-ai")
                 }
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if let browser, isAIDrawerVisible {
+                MacInColumnGlassActionBar {
+                    studioFilterToolbarMenu(browser)
+                    studioMoreToolbarMenu(browser)
+                    MacAIToolbarButton(
+                        persona: model.ai.activePersona,
+                        isStreaming: model.ai.isStreaming,
+                        helpText: "结合当前厂牌向 \(model.ai.activePersona.name) 提问 (⌘J)",
+                        accessibilityIdentifier: "studio-ask-ai"
+                    ) {
+                        let ctx: AIPageContext = .studio(
+                            curatedID: browser.facts.curatedID,
+                            personID: browser.facts.personID,
+                            name: browser.facts.displayName,
+                            workCount: browser.pilgrimage.totalCount
+                        )
+                        if let openAIContext {
+                            openAIContext(ctx)
+                        } else {
+                            NotificationCenter.default.post(name: .dokiMacOpenAIContext, object: ctx)
+                        }
+                    }
+                }
+                .padding(.top, 10)
+                .padding(.trailing, 14)
+                .ignoresSafeArea(.container, edges: .top)
             }
         }
         .sheet(isPresented: $showFullBio) {

@@ -55,6 +55,7 @@
 		1EBD243D80DB46B5B8C29C3C /* PlayerSkipUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E03EFEB2539E5892D8946A92 /* PlayerSkipUITests.swift */; };
 		1ED1985EDDEB7DE8F47C9F42 /* DiscoveryUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63B0F85F911D2E7B2D1B2ABB /* DiscoveryUITests.swift */; };
 		1F0B9AE06B6727417534CE44 /* TVTagBrowseView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71AE1D1B7BDFA5696B36AD52 /* TVTagBrowseView.swift */; };
+		1FA97B8502332895E9B95F5C /* MacAIComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1EB0C6553BB5395DA587CD00 /* MacAIComponents.swift */; };
 		21EC8BEB6B1F2A6CFF6DB387 /* SharedPlaybackPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 248B8A770D6D1CF6BEA7CC77 /* SharedPlaybackPresentation.swift */; };
 		23358C3770E12BE39D2D40B3 /* IOSBroadcastConsoleComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3575B874F69C7C05F2A037B /* IOSBroadcastConsoleComponents.swift */; };
 		23659F992CFFFBBED24738A5 /* doki-demo-24min.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 4977CC1BA3061AC37218E3F0 /* doki-demo-24min.mp4 */; };
@@ -509,6 +510,7 @@
 		1B1FF6475D591F4585923312 /* WebKitSourceSniffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebKitSourceSniffer.swift; sourceTree = "<group>"; };
 		1D18DDA8DE17ABC5E0F1E110 /* TVNavigationOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVNavigationOverlay.swift; sourceTree = "<group>"; };
 		1D7308F6B7D53B00B720E162 /* NativePlayerControlsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePlayerControlsUITests.swift; sourceTree = "<group>"; };
+		1EB0C6553BB5395DA587CD00 /* MacAIComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacAIComponents.swift; sourceTree = "<group>"; };
 		1F2F2E7C5935398D36158928 /* BrandTopShelfUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrandTopShelfUITests.swift; sourceTree = "<group>"; };
 		21586C9AF4A1190D324E5179 /* SettingsTVTextField.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsTVTextField.swift; sourceTree = "<group>"; };
 		2224AB919429790A6AD753B2 /* ConnectModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectModelTests.swift; sourceTree = "<group>"; };
@@ -1276,6 +1278,7 @@
 		94CAE85FD90D37B0FAB5E074 /* DesignSystem */ = {
 			isa = PBXGroup;
 			children = (
+				1EB0C6553BB5395DA587CD00 /* MacAIComponents.swift */,
 				679D4A79326681CF299EFE9A /* MacDesignTokens.swift */,
 				A9D888315DA82A3B22FC3125 /* MacEditorialSheet.swift */,
 			);
@@ -2052,6 +2055,7 @@
 				3E2CD94BCCFD97FB20FA48C0 /* DokiMacApp.swift in Sources */,
 				CF466F408B64ACA692AAC3C2 /* ExternalSubtitleOverlayView.swift in Sources */,
 				B5C09DB9C51B9702FA4E3301 /* MacAIChatView.swift in Sources */,
+				1FA97B8502332895E9B95F5C /* MacAIComponents.swift in Sources */,
 				B3B7965AD3930A8235BB028C /* MacAIPersonaSheet.swift in Sources */,
 				EAE065A0363F2813F1AC874C /* MacAccountView.swift in Sources */,
 				6A1914CD1ADA1FDB1BD360E0 /* MacBroadcastDeskComponents.swift in Sources */,

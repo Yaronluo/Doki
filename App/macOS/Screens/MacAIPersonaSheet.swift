@@ -366,17 +366,18 @@ struct MacAIPersonaSheet: View {
         .padding(12)
         .background(
             isActive
-                ? SharedAITheme.accent.opacity(scheme == .dark ? 0.14 : 0.08)
-                : cardBackground,
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                ? MacDesignTokens.accent(for: scheme).opacity(scheme == .dark ? 0.15 : 0.08)
+                : MacAIStyle.cardFill(for: scheme),
+            in: RoundedRectangle(cornerRadius: 13, style: .continuous)
         )
         .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
                 .strokeBorder(
-                    isActive ? SharedAITheme.accent.opacity(0.40) : Color.primary.opacity(0.08),
-                    lineWidth: isActive ? 1 : 0.6
+                    MacAIStyle.cardBorder(for: scheme, accented: isActive),
+                    lineWidth: isActive ? 1 : 0.7
                 )
         }
+        .shadow(color: MacAIStyle.cardShadow(for: scheme), radius: 4, y: 1.5)
     }
 
     private var teaPartySection: some View {
@@ -456,7 +457,7 @@ struct MacAIPersonaSheet: View {
     }
 
     private var cardBackground: Color {
-        scheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04)
+        MacAIStyle.cardFill(for: scheme)
     }
 
     private func personaSubtitle(_ persona: AIPersona) -> String {

@@ -19,6 +19,9 @@ struct SharedAIMetadataTranslatePill: View {
     var inlineError: Bool = true
 
     @Environment(\.colorScheme) private var scheme
+    #if os(macOS)
+    @State private var isHovering = false
+    #endif
 
     private var needsTranslation: Bool {
         AITranslationLanguageDetector.needsTranslation(sourceText, shortTitleMode: shortTitleMode)
@@ -83,6 +86,13 @@ struct SharedAIMetadataTranslatePill: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isTranslating)
+                #if os(macOS)
+                .onHover { inside in
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        isHovering = inside
+                    }
+                }
+                #endif
                 .accessibilityIdentifier("ai-translate-pill-\(entityType.rawValue)")
 
                 if inlineError, let errorText, !isTranslating {
@@ -128,12 +138,17 @@ struct SharedAIMetadataTranslatePill: View {
     }
 
     private var backgroundFill: Color {
+        #if os(macOS)
+        let hoverBoost: Double = isHovering ? 0.05 : 0
+        #else
+        let hoverBoost: Double = 0
+        #endif
         if onDarkCinemaSurface {
-            return isShowingTranslated ? SharedAITheme.accent.opacity(0.32) : Color.white.opacity(0.12)
+            return isShowingTranslated ? SharedAITheme.accent.opacity(0.32 + hoverBoost) : Color.white.opacity(0.12 + hoverBoost)
         }
         return isShowingTranslated
-            ? SharedAITheme.accent.opacity(scheme == .dark ? 0.20 : 0.12)
-            : Color.primary.opacity(scheme == .dark ? 0.10 : 0.06)
+            ? SharedAITheme.accent.opacity((scheme == .dark ? 0.20 : 0.12) + hoverBoost)
+            : Color.primary.opacity((scheme == .dark ? 0.10 : 0.06) + hoverBoost)
     }
 
     private var borderColor: Color {
@@ -191,6 +206,9 @@ struct SharedAISeasonEpisodesTranslatePill: View {
     var localizedSynopsis: ((Episode) -> String?)? = nil
 
     @Environment(\.colorScheme) private var scheme
+    #if os(macOS)
+    @State private var isHovering = false
+    #endif
 
     private var episodeTuples: [(id: String, title: String, synopsis: String?)] {
         episodes.map { ep in
@@ -256,9 +274,16 @@ struct SharedAISeasonEpisodesTranslatePill: View {
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4.5)
                     .background(
-                        s.showingTranslated
-                            ? SharedAITheme.accent.opacity(scheme == .dark ? 0.20 : 0.12)
-                            : Color.primary.opacity(scheme == .dark ? 0.10 : 0.06),
+                        {
+                            #if os(macOS)
+                            let hoverBoost: Double = isHovering ? 0.05 : 0
+                            #else
+                            let hoverBoost: Double = 0
+                            #endif
+                            return s.showingTranslated
+                                ? SharedAITheme.accent.opacity((scheme == .dark ? 0.20 : 0.12) + hoverBoost)
+                                : Color.primary.opacity((scheme == .dark ? 0.10 : 0.06) + hoverBoost)
+                        }(),
                         in: Capsule()
                     )
                     .overlay {
@@ -270,6 +295,13 @@ struct SharedAISeasonEpisodesTranslatePill: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(s.isTranslating)
+                #if os(macOS)
+                .onHover { inside in
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        isHovering = inside
+                    }
+                }
+                #endif
                 .accessibilityIdentifier("ai-translate-season-episodes-pill")
             }
             .task(id: "\(subject.id)|\(episodes.count)|\(episodesContentDigest)|\(ai.autoTranslateForeignMetadata)") {

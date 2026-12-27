@@ -155,6 +155,11 @@ struct MacCalendarView: View {
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @Environment(\.dokiReduceMotion) private var reduceMotion
     @Environment(\.dokiOpenAIContext) private var openAIContext
+    @Environment(MacAICompanionHostState.self) private var aiHost: MacAICompanionHostState?
+
+    private var isAIDrawerVisible: Bool {
+        aiHost?.isContextDrawerVisible ?? false
+    }
 
     @State private var filter: MacBroadcastFilter = .all
     @State private var measuredWidth: CGFloat?
@@ -374,68 +379,109 @@ struct MacCalendarView: View {
         }
         .macImmersiveScrollChrome(title: "放送")
         .toolbar {
-            ToolbarSpacer(.flexible)
-            ToolbarItemGroup(placement: .primaryAction) {
-                if !isSelectedToday {
-                    Button {
-                        selectDay(referenceToday)
-                    } label: {
-                        Label("回到今天", systemImage: "arrow.uturn.backward")
-                    }
-                    .help("回到今天 (T)")
-                    .accessibilityIdentifier("calendar-back-today")
-                }
-
-                Button {
-                    withAnimation(reduceMotion ? nil : MacMotion.snappy) {
-                        filter = (filter == .followed) ? .all : .followed
-                    }
-                } label: {
-                    Label {
-                        Text("只看在追")
-                    } icon: {
-                        Image(systemName: filter == .followed ? "heart.fill" : "heart")
-                            .contentTransition(.symbolEffect(.replace))
-                    }
-                    .foregroundStyle(filter == .followed ? DokiTheme.accent : .primary)
-                }
-                .help(filter == .followed ? "显示当日全部放送" : "只看我在追的番剧")
-                .accessibilityIdentifier("calendar-followed-only")
-
-                viewModePicker
-
-                Button {
-                    showInspector = false
-                    let ctx = broadcastAIContext()
-                    if let openAIContext {
-                        openAIContext(ctx)
-                    } else {
-                        NotificationCenter.default.post(name: .dokiMacOpenAIContext, object: ctx)
-                    }
-                } label: {
-                    Label("问看板娘", systemImage: "sparkles")
-                }
-                .help("结合当前放送日程向看板娘提问 (⌘J)")
-                .accessibilityIdentifier("calendar-ask-ai")
-
-                Button {
-                    withAnimation(reduceMotion ? nil : MacMotion.snappy) {
-                        if !showInspector {
-                            NotificationCenter.default.post(name: .dokiMacCloseAIContextDrawer, object: nil)
-                            if inspectedSubjectID == nil {
-                                inspectedSubjectID = activeMonitorSubject?.id
-                                inspectedDay = selectedDay
-                            }
+            if !isAIDrawerVisible {
+                ToolbarSpacer(.flexible)
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if !isSelectedToday {
+                        Button {
+                            selectDay(referenceToday)
+                        } label: {
+                            Label("回到今天", systemImage: "arrow.uturn.backward")
                         }
-                        showInspector.toggle()
+                        .help("回到今天 (T)")
+                        .accessibilityIdentifier("calendar-back-today")
                     }
-                } label: {
-                    Label("快检抽屉", systemImage: "sidebar.right")
-                }
-                .help(showInspector ? "隐藏放送快检 (空格)" : "展开放送快检 (空格)")
-                .accessibilityIdentifier("calendar-inspector-toggle")
 
-                moreMenu
+                    Button {
+                        withAnimation(reduceMotion ? nil : MacMotion.snappy) {
+                            filter = (filter == .followed) ? .all : .followed
+                        }
+                    } label: {
+                        Label {
+                            Text("只看在追")
+                        } icon: {
+                            Image(systemName: filter == .followed ? "heart.fill" : "heart")
+                                .contentTransition(.symbolEffect(.replace))
+                        }
+                        .foregroundStyle(filter == .followed ? DokiTheme.accent : .primary)
+                    }
+                    .help(filter == .followed ? "显示当日全部放送" : "只看我在追的番剧")
+                    .accessibilityIdentifier("calendar-followed-only")
+
+                    viewModePicker
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    MacAIToolbarButton(
+                        persona: model.ai.activePersona,
+                        isStreaming: model.ai.isStreaming,
+                        helpText: "结合当前放送日程向 \(model.ai.activePersona.name) 提问 (⌘J)",
+                        accessibilityIdentifier: "calendar-ask-ai"
+                    ) {
+                        showInspector = false
+                        let ctx = broadcastAIContext()
+                        if let openAIContext {
+                            openAIContext(ctx)
+                        } else {
+                            NotificationCenter.default.post(name: .dokiMacOpenAIContext, object: ctx)
+                        }
+                    }
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button {
+                        withAnimation(reduceMotion ? nil : MacMotion.snappy) {
+                            if !showInspector {
+                                NotificationCenter.default.post(name: .dokiMacCloseAIContextDrawer, object: nil)
+                                if inspectedSubjectID == nil {
+                                    inspectedSubjectID = activeMonitorSubject?.id
+                                    inspectedDay = selectedDay
+                                }
+                            }
+                            showInspector.toggle()
+                        }
+                    } label: {
+                        Label("快检抽屉", systemImage: "sidebar.right")
+                    }
+                    .help(showInspector ? "隐藏放送快检 (空格)" : "展开放送快检 (空格)")
+                    .accessibilityIdentifier("calendar-inspector-toggle")
+
+                    moreMenu
+                }
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if isAIDrawerVisible {
+                MacInColumnGlassActionBar {
+                    Button {
+                        withAnimation(reduceMotion ? nil : MacMotion.snappy) {
+                            filter = (filter == .followed) ? .all : .followed
+                        }
+                    } label: {
+                        Image(systemName: filter == .followed ? "heart.fill" : "heart")
+                            .foregroundStyle(filter == .followed ? DokiTheme.accent : .primary)
+                    }
+                    .help(filter == .followed ? "显示当日全部放送" : "只看我在追的番剧")
+                    .accessibilityIdentifier("calendar-followed-only")
+
+                    MacAIToolbarButton(
+                        persona: model.ai.activePersona,
+                        isStreaming: model.ai.isStreaming,
+                        helpText: "结合当前放送日程向 \(model.ai.activePersona.name) 提问 (⌘J)",
+                        accessibilityIdentifier: "calendar-ask-ai"
+                    ) {
+                        showInspector = false
+                        let ctx = broadcastAIContext()
+                        if let openAIContext {
+                            openAIContext(ctx)
+                        } else {
+                            NotificationCenter.default.post(name: .dokiMacOpenAIContext, object: ctx)
+                        }
+                    }
+
+                    moreMenu
+                }
+                .padding(.top, 10)
+                .padding(.trailing, 14)
+                .ignoresSafeArea(.container, edges: .top)
             }
         }
         .onKeyPress(.leftArrow) {

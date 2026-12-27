@@ -64,6 +64,7 @@ struct MacAIChatView: View {
     @State private var visibleMessageLimit = 60
     @State private var greetingSeed = Int.random(in: 0..<100)
     @State private var copiedMessageID: String?
+    @State private var isStreamReady = false
 
     @FocusState private var isInputFocused: Bool
     @FocusState private var isSearchFocused: Bool
@@ -83,64 +84,115 @@ struct MacAIChatView: View {
         return distinct.count > 1
     }
 
-    private var defaultStarterPrompts: [(icon: String, title: String, prompt: String)] {
+    private var defaultStarterPrompts: [MacAIStarterPromptItem] {
+        let accent = MacDesignTokens.accent(for: scheme)
         if let ctx = currentContext {
             let prompts = ctx.quickPrompts(allowingProgress: ai.allowProgressContext)
             if !prompts.isEmpty {
-                let icons = ["sparkles", "map", "person.2.wave.2", "square.and.pencil"]
+                let styles: [(icon: String, tint: Color)] = [
+                    ("sparkles", accent),
+                    ("map", Color(dokiHex: "4D82F7")),
+                    ("person.2.wave.2", Color(dokiHex: "8B7CFF")),
+                    ("square.and.pencil", MacDesignTokens.rating(for: scheme))
+                ]
                 return Array(prompts.prefix(4).enumerated()).map { idx, text in
-                    (icons[idx % icons.count], text, text)
+                    let style = styles[idx % styles.count]
+                    return MacAIStarterPromptItem(
+                        id: "ctx-\(idx)-\(text)",
+                        icon: style.icon,
+                        tint: style.tint,
+                        title: text,
+                        subtitle: nil,
+                        prompt: text
+                    )
                 }
             }
         }
         return [
-            ("sparkles.tv.fill", "今晚有什么更新？", "帮我查一下今天有哪些动画放送更新，有没有我在追的？"),
-            ("globe", "帮我找在线片源", "帮我联网找几个能看新番的公开聚合订阅链接，先在本地实测校验再发我"),
-            ("magnifyingglass", "站内查番与厂牌", "帮我查一下京阿尼的代表作，推荐几部高分作品"),
-            ("brain.head.profile", "我的追番清单", "看看我目前「在看」清单里有哪些番，给我聊聊看番建议")
+            MacAIStarterPromptItem(
+                id: "tonight",
+                icon: "sparkles.tv.fill",
+                tint: accent,
+                title: "今晚有什么更新？",
+                subtitle: "查看今日放送与在追新番排期",
+                prompt: "帮我查一下今天有哪些动画放送更新，有没有我在追的？"
+            ),
+            MacAIStarterPromptItem(
+                id: "sources",
+                icon: "globe",
+                tint: Color(dokiHex: "3B82F6"),
+                title: "帮我找在线片源",
+                subtitle: "联网寻找公开聚合订阅并实测校验",
+                prompt: "帮我联网找几个能看新番的公开聚合订阅链接，先在本地实测校验再发我"
+            ),
+            MacAIStarterPromptItem(
+                id: "studio",
+                icon: "magnifyingglass",
+                tint: Color(dokiHex: "7C6BF2"),
+                title: "站内查番与厂牌",
+                subtitle: "探索高分动画、声优与制作厂牌",
+                prompt: "帮我查一下京阿尼的代表作，推荐几部高分作品"
+            ),
+            MacAIStarterPromptItem(
+                id: "watchlist",
+                icon: "brain.head.profile",
+                tint: MacDesignTokens.rating(for: scheme),
+                title: "我的追番清单",
+                subtitle: "回顾在看进度与个性挑番建议",
+                prompt: "看看我目前「在看」清单里有哪些番，给我聊聊看番建议"
+            )
         ]
     }
 
     private var contentMaxWidth: CGFloat {
-        isContextDrawer ? .infinity : 820
+        isContextDrawer ? .infinity : 760
+    }
+
+    private var topScrollInset: CGFloat {
+        let headerHeight: CGFloat = isContextDrawer ? 80 : 92
+        let contextHeight: CGFloat = currentContext != nil ? 68 : 0
+        return headerHeight + contextHeight
+    }
+
+    private var bottomScrollInset: CGFloat {
+        let base: CGFloat = isContextDrawer ? 82 : 94
+        return stagedThumbnail != nil ? base + 56 : base
     }
 
     var body: some View {
         ZStack(alignment: .top) {
             stageBackground
 
-            VStack(spacing: 0) {
-                if isContextDrawer {
-                    headerChrome
-                    Divider().opacity(scheme == .dark ? 0.14 : 0.22)
-                }
-
-                if let ctx = currentContext {
-                    contextBanner(ctx)
-                }
-
-                ZStack(alignment: .bottomTrailing) {
-                    Group {
-                        if !ai.isActiveProviderReady {
-                            unconfiguredEmptyState
-                        } else if !ai.hasSubstantiveMessages {
-                            readyEmptyState
-                        } else {
-                            messageList
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    if isAwayFromBottom && ai.hasSubstantiveMessages {
-                        scrollToBottomButton
-                            .padding(.trailing, isContextDrawer ? 16 : 28)
-                            .padding(.bottom, 12)
-                            .transition(.opacity.combined(with: .scale(scale: 0.9)))
+            ZStack(alignment: .bottomTrailing) {
+                Group {
+                    if !ai.isActiveProviderReady {
+                        unconfiguredEmptyState
+                    } else if !ai.hasSubstantiveMessages {
+                        readyEmptyState
+                    } else if isStreamReady || !isContextDrawer {
+                        messageList
+                    } else {
+                        Color.clear
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                composerArea
+                if isAwayFromBottom && ai.hasSubstantiveMessages {
+                    scrollToBottomButton
+                        .padding(.trailing, isContextDrawer ? 16 : 28)
+                        .padding(.bottom, bottomScrollInset + 6)
+                        .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                }
             }
+
+            floatingTopChrome
+                .zIndex(10)
+
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                floatingBottomComposer
+            }
+            .zIndex(10)
 
             if showSearchOverlay {
                 inlineSearchOverlay
@@ -153,6 +205,7 @@ struct MacAIChatView: View {
                     .zIndex(30)
             }
         }
+        .ignoresSafeArea(.container, edges: .top)
         .onDrop(of: [.image, .fileURL], isTargeted: $isDropTargeted) { providers in
             handleImageDrop(providers)
         }
@@ -161,19 +214,17 @@ struct MacAIChatView: View {
                 pasteClipboardImage()
             }
         }
+        .toolbarBackground(isContextDrawer ? .automatic : .hidden, for: .windowToolbar)
+        .scrollEdgeEffectHidden(true, for: .top)
         .toolbar {
             if !isContextDrawer {
-                ToolbarItemGroup(placement: .navigation) {
-                    personaAndTeaPartyMenu
-                    modelSelectorMenu
-                }
                 ToolbarSpacer(.flexible)
                 ToolbarItemGroup(placement: .primaryAction) {
                     if ai.hasSubstantiveMessages {
                         Button {
                             toggleSearchOverlay()
                         } label: {
-                            Label("搜索对话记录", systemImage: "magnifyingglass")
+                            Label("搜索", systemImage: "magnifyingglass")
                         }
                         .help("搜索对话记录 (⌘F)")
                         .accessibilityIdentifier("mac-ai-search-toggle")
@@ -188,10 +239,18 @@ struct MacAIChatView: View {
                     }
 
                     Button {
+                        showPersonaSheet = true
+                    } label: {
+                        Label("角色契约", systemImage: "person.crop.circle.badge.plus")
+                    }
+                    .help("管理角色契约与双人茶话会")
+                    .accessibilityIdentifier("mac-ai-open-personas")
+
+                    Button {
                         MacSettingsRouter.shared.select(.ai)
                         openSettings()
                     } label: {
-                        Label("看板娘设置", systemImage: "gearshape")
+                        Label("设置", systemImage: "gearshape")
                     }
                     .help("看板娘设置 (⌘,)")
                     .accessibilityIdentifier("mac-ai-open-settings")
@@ -199,11 +258,19 @@ struct MacAIChatView: View {
             }
         }
         .onAppear {
-            if let initialPageContext {
+            if let initialPageContext, ai.activePageContext != initialPageContext {
                 ai.stagePageContext(initialPageContext)
             }
             if !isContextDrawer {
                 ai.restoreActiveConversationContextIfNeeded()
+                isStreamReady = true
+            } else if !ai.hasSubstantiveMessages {
+                isStreamReady = true
+            } else if !isStreamReady {
+                Task { @MainActor in
+                    await Task.yield()
+                    isStreamReady = true
+                }
             }
         }
         .onChange(of: initialPageContext) { _, newCtx in
@@ -277,367 +344,345 @@ struct MacAIChatView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(isContextDrawer ? "mac-ai-context-drawer" : "mac-ai-chat-root")
-        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-        .clipped()
+        .modifier(MacAIChatClippingModifier(isContextDrawer: isContextDrawer))
     }
 
     // MARK: - Stage Background
 
     @ViewBuilder
     private var stageBackground: some View {
-        if reduceTransparency || (scheme == .dark && pureBlack) {
-            SharedAITheme.background(for: scheme, pureBlack: pureBlack)
-                .ignoresSafeArea()
-        } else {
-            ZStack {
-                Color(nsColor: .windowBackgroundColor)
-                LinearGradient(
-                    colors: [
-                        SharedAITheme.accent.opacity(scheme == .dark ? 0.08 : 0.05),
-                        Color(dokiHex: "5A7CF8").opacity(scheme == .dark ? 0.05 : 0.03),
-                        Color.clear
-                    ],
-                    startPoint: .topTrailing,
-                    endPoint: .bottomLeading
-                )
-            }
-            .ignoresSafeArea()
-        }
+        MacAIStageBackdrop(
+            scheme: scheme,
+            pureBlack: pureBlack,
+            reduceTransparency: reduceTransparency,
+            isCompact: isContextDrawer
+        )
     }
 
-    // MARK: - Header Chrome
+    // MARK: - Muse-Style Floating Top Chrome (Center Avatar Pill + Edge Blur Veil)
 
-    private var headerChrome: some View {
-        HStack(spacing: isContextDrawer ? 6 : 10) {
-            personaAndTeaPartyMenu
-
-            modelSelectorMenu
-
-            Spacer(minLength: 4)
-
-            if isContextDrawer {
-                HStack(spacing: 4) {
-                    Menu {
-                        if ai.hasSubstantiveMessages {
-                            Button {
-                                toggleSearchOverlay()
-                            } label: {
-                                Label("搜索对话记录 (⌘F)", systemImage: "magnifyingglass")
-                            }
-                            Button {
-                                _ = ai.startNewTopic(context: currentContext)
-                            } label: {
-                                Label("开启新话题", systemImage: "plus.bubble")
-                            }
-                            Divider()
-                        }
-                        Button {
-                            MacSettingsRouter.shared.select(.ai)
-                            openSettings()
-                        } label: {
-                            Label("看板娘设置…", systemImage: "gearshape")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.system(size: 13.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 24, height: 24)
-                    }
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    .menuIndicator(.hidden)
-                    .contentShape(Circle())
-                    .fixedSize()
-                    .help("更多操作")
-                    .accessibilityIdentifier("mac-ai-drawer-more")
-
-                    if let onExpandFullScreen {
-                        Button(action: onExpandFullScreen) {
-                            Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 24, height: 24)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("在主视图展开看板娘")
-                        .accessibilityIdentifier("mac-ai-drawer-expand")
-                    }
-
-                    if let onClose {
-                        Button(action: onClose) {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 11.5, weight: .bold))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 24, height: 24)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .modifier(MacAIConditionalEscapeShortcut(enabled: !showSearchOverlay))
-                        .help("关闭抽屉 (Esc)")
-                        .accessibilityIdentifier("mac-ai-drawer-close")
-                    }
-                }
-                .layoutPriority(2)
-            } else {
-                if ai.hasSubstantiveMessages {
-                    Button {
-                        toggleSearchOverlay()
-                    } label: {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(showSearchOverlay ? SharedAITheme.accent : .secondary)
-                            .frame(width: 28, height: 28)
-                            .background(
-                                showSearchOverlay ? SharedAITheme.accent.opacity(0.14) : Color.clear,
-                                in: Circle()
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .help("搜索对话记录 (⌘F)")
-                    .accessibilityIdentifier("mac-ai-search-toggle")
-
-                    Button {
-                        _ = ai.startNewTopic(context: currentContext)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "plus.bubble")
-                                .font(.system(size: 12, weight: .semibold))
-                            Text("新话题")
-                                .font(.caption.weight(.medium))
-                        }
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 9)
-                        .frame(height: 26)
-                        .background(Color.primary.opacity(scheme == .dark ? 0.08 : 0.05), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .help("插入新话题分隔线（截断模型上下文，保留历史记录）")
-                    .accessibilityIdentifier("mac-ai-new-topic")
-                }
-
-                Button {
-                    MacSettingsRouter.shared.select(.ai)
-                    openSettings()
-                } label: {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
-                }
-                .buttonStyle(.plain)
-                .help("看板娘设置 (⌘,)")
-                .accessibilityIdentifier("mac-ai-open-settings")
-            }
-        }
-        .padding(.horizontal, isContextDrawer ? 12 : 20)
-        .padding(.vertical, isContextDrawer ? 8 : 10)
-    }
-
-    private var personaAndTeaPartyMenu: some View {
+    private var floatingTopChrome: some View {
+        let profile = ai.activeProfile
+        let models = profile.effectiveModels
         let teaPartner = ai.teaPartySecondPersonaID.flatMap { id in
             ai.personas.first(where: { $0.id == id && $0.id != activePersona.id })
         }
 
-        return Menu {
-            Section("切换看板娘") {
-                ForEach(ai.personas) { persona in
-                    Button {
-                        ai.selectPersona(persona.id)
-                        if ai.teaPartySecondPersonaID == persona.id {
-                            ai.teaPartySecondPersonaID = nil
+        return VStack(spacing: 0) {
+            ZStack(alignment: .top) {
+                if isContextDrawer {
+                    HStack(alignment: .center) {
+                        MacAIFloatingGlassPill {
+                            MacAIHoverCircleMenu(
+                                systemImage: "ellipsis",
+                                iconSize: 13.5,
+                                iconWeight: .semibold,
+                                diameter: 26,
+                                helpText: "更多操作",
+                                accessibilityIdentifier: "mac-ai-drawer-more"
+                            ) {
+                                if ai.hasSubstantiveMessages {
+                                    Button {
+                                        toggleSearchOverlay()
+                                    } label: {
+                                        Label("搜索对话记录 (⌘F)", systemImage: "magnifyingglass")
+                                    }
+                                    Button {
+                                        _ = ai.startNewTopic(context: currentContext)
+                                    } label: {
+                                        Label("开启新话题", systemImage: "plus.bubble")
+                                    }
+                                    Divider()
+                                }
+                                Button {
+                                    showPersonaSheet = true
+                                } label: {
+                                    Label("角色契约与茶话会…", systemImage: "person.crop.circle.badge.plus")
+                                }
+                                Button {
+                                    MacSettingsRouter.shared.select(.ai)
+                                    openSettings()
+                                } label: {
+                                    Label("看板娘设置…", systemImage: "gearshape")
+                                }
+                            }
                         }
-                    } label: {
-                        if persona.id == activePersona.id {
-                            Label(persona.name, systemImage: "checkmark")
-                        } else {
-                            Text(persona.name)
-                        }
-                    }
-                }
-            }
 
-            let partners = ai.personas.filter { $0.id != activePersona.id }
-            if !partners.isEmpty {
-                Section("双人茶话会搭档") {
-                    Button {
-                        ai.teaPartySecondPersonaID = nil
-                    } label: {
-                        Label("单人对话", systemImage: ai.teaPartySecondPersonaID == nil ? "checkmark" : "person")
-                    }
-                    ForEach(partners) { partner in
-                        Button {
-                            ai.teaPartySecondPersonaID = partner.id
-                        } label: {
-                            Label(
-                                partner.name,
-                                systemImage: ai.teaPartySecondPersonaID == partner.id ? "checkmark" : "person.2"
-                            )
-                        }
-                    }
-                }
-            }
+                        Spacer(minLength: 0)
 
-            Divider()
-
-            Button {
-                showPersonaSheet = true
-            } label: {
-                Label("角色契约与茶话会管理…", systemImage: "person.badge.plus")
-            }
-        } label: {
-            HStack(spacing: isContextDrawer ? 6 : 8) {
-                ZStack {
-                    SharedAIAvatar(persona: activePersona, size: isContextDrawer ? 24 : 28)
-                    SharedAIAvatarAuraRing(size: isContextDrawer ? 22 : 26, isActive: ai.isStreaming)
-                }
-                if let teaPartner {
-                    SharedAIAvatar(persona: teaPartner, size: isContextDrawer ? 19 : 22)
-                        .offset(x: -10)
-                        .padding(.trailing, -8)
-                }
-
-                HStack(spacing: 3) {
-                    Text(teaPartner.map { "\(activePersona.name) × \($0.name)" } ?? activePersona.name)
-                        .font(isContextDrawer ? .caption.weight(.semibold) : .subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.tertiary)
-                }
-            }
-            .padding(.horizontal, isContextDrawer ? 7 : 8)
-            .padding(.vertical, 4)
-            .background(Color.primary.opacity(scheme == .dark ? 0.06 : 0.04), in: Capsule())
-            .contentShape(Capsule())
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .frame(maxWidth: isContextDrawer ? 122 : nil, alignment: .leading)
-        .accessibilityIdentifier("mac-ai-persona-menu")
-    }
-
-    private var modelSelectorMenu: some View {
-        let profile = ai.activeProfile
-        let models = profile.effectiveModels
-        let modelLabel = profile.currentModelDescriptor.displayName
-
-        return Menu {
-            Section("当前供应商：\(profile.providerKind.displayName)") {
-                if models.count <= 8 {
-                    ForEach(models) { item in
-                        Button {
-                            ai.updateActiveProfile { $0.modelID = item.id }
-                        } label: {
-                            if item.id == profile.modelID {
-                                Label(item.displayName, systemImage: "checkmark")
-                            } else {
-                                Text(item.displayName)
+                        MacAIFloatingGlassPill {
+                            if let onExpandFullScreen {
+                                MacAIHoverCircleButton(
+                                    systemImage: "arrow.up.left.and.arrow.down.right",
+                                    iconSize: 11.5,
+                                    iconWeight: .semibold,
+                                    diameter: 26,
+                                    helpText: "在主视图展开看板娘",
+                                    accessibilityIdentifier: "mac-ai-drawer-expand",
+                                    action: onExpandFullScreen
+                                )
+                            }
+                            if let onClose {
+                                MacAIHoverCircleButton(
+                                    systemImage: "xmark",
+                                    iconSize: 11,
+                                    iconWeight: .bold,
+                                    diameter: 26,
+                                    helpText: "关闭抽屉 (Esc)",
+                                    accessibilityIdentifier: "mac-ai-drawer-close",
+                                    action: onClose
+                                )
+                                .modifier(MacAIConditionalEscapeShortcut(enabled: !showSearchOverlay))
                             }
                         }
                     }
-                } else {
-                    Button {
-                        showModelPickerSheet = true
-                    } label: {
-                        Label("搜索全部 \(models.count) 个模型…", systemImage: "magnifyingglass")
+                    .padding(.horizontal, 12)
+                    .padding(.top, 14)
+                }
+
+                MacAIMuseAvatarMenu(
+                    persona: activePersona,
+                    teaPartner: teaPartner,
+                    isStreaming: ai.isStreaming,
+                    isCompact: isContextDrawer,
+                    showsWarningDot: !ai.isActiveProviderReady,
+                    accessibilityIdentifier: "mac-ai-persona-menu"
+                ) {
+                    personaMenuSections
+                    Divider()
+                    modelMenuSections(profile: profile, models: models)
+                }
+                .padding(.top, isContextDrawer ? 12 : 14)
+            }
+
+            if let ctx = currentContext {
+                contextBanner(ctx)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, 10)
+        .background(alignment: .top) {
+            MacAIEdgeBlurVeil(
+                edge: .top,
+                scheme: scheme,
+                pureBlack: pureBlack,
+                reduceTransparency: reduceTransparency
+            )
+            .ignoresSafeArea(edges: .top)
+        }
+    }
+
+    @ViewBuilder
+    private var personaMenuSections: some View {
+        Section("切换看板娘") {
+            ForEach(ai.personas) { persona in
+                Button {
+                    ai.selectPersona(persona.id)
+                    if ai.teaPartySecondPersonaID == persona.id {
+                        ai.teaPartySecondPersonaID = nil
+                    }
+                } label: {
+                    if persona.id == activePersona.id {
+                        Label(persona.name, systemImage: "checkmark")
+                    } else {
+                        Text(persona.name)
                     }
                 }
             }
+        }
 
-            if profile.providerKind != .appleFoundation {
-                Toggle("深度思考", isOn: Binding(
-                    get: { profile.thinkingEnabled },
-                    set: { enabled in ai.updateActiveProfile { $0.thinkingEnabled = enabled } }
-                ))
-            }
-
-            Divider()
-
-            Menu("切换供应商") {
-                ForEach(AIProviderKind.allCases) { kind in
+        let partners = ai.personas.filter { $0.id != activePersona.id }
+        if !partners.isEmpty {
+            Section("双人茶话会搭档") {
+                Button {
+                    ai.teaPartySecondPersonaID = nil
+                } label: {
+                    Label("单人对话", systemImage: ai.teaPartySecondPersonaID == nil ? "checkmark" : "person")
+                }
+                ForEach(partners) { partner in
                     Button {
-                        ai.selectProvider(kind)
+                        ai.teaPartySecondPersonaID = partner.id
                     } label: {
-                        if kind == profile.providerKind {
-                            Label(kind.displayName, systemImage: "checkmark")
+                        Label(
+                            partner.name,
+                            systemImage: ai.teaPartySecondPersonaID == partner.id ? "checkmark" : "person.2"
+                        )
+                    }
+                }
+            }
+        }
+
+        Divider()
+
+        Button {
+            showPersonaSheet = true
+        } label: {
+            Label("角色契约与茶话会管理…", systemImage: "person.badge.plus")
+        }
+    }
+
+    @ViewBuilder
+    private func modelMenuSections(profile: AIProviderProfile, models: [AIModelDescriptor]) -> some View {
+        Section("当前供应商：\(profile.providerKind.displayName)") {
+            if models.count <= 8 {
+                ForEach(models) { item in
+                    Button {
+                        ai.updateActiveProfile { $0.modelID = item.id }
+                    } label: {
+                        if item.id == profile.modelID {
+                            Label(item.displayName, systemImage: "checkmark")
                         } else {
-                            Text(kind.displayName)
+                            Text(item.displayName)
                         }
                     }
                 }
-            }
-
-            Button {
-                MacSettingsRouter.shared.select(.ai)
-                openSettings()
-            } label: {
-                Label("配置 API Key 与供应商…", systemImage: "key")
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(ai.isActiveProviderReady ? Color.green : Color.orange)
-                    .frame(width: 6, height: 6)
-                Text(modelLabel)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                if profile.thinkingEnabled && profile.providerKind != .appleFoundation {
-                    Image(systemName: "brain")
-                        .font(.system(size: 10))
-                        .foregroundStyle(SharedAITheme.accent)
+            } else {
+                Button {
+                    showModelPickerSheet = true
+                } label: {
+                    Label("搜索全部 \(models.count) 个模型…", systemImage: "magnifyingglass")
                 }
             }
-            .padding(.horizontal, isContextDrawer ? 7 : 9)
-            .padding(.vertical, 5)
-            .background(Color.primary.opacity(scheme == .dark ? 0.06 : 0.04), in: Capsule())
-            .contentShape(Capsule())
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .frame(maxWidth: isContextDrawer ? 124 : 210, alignment: .leading)
-        .accessibilityIdentifier("mac-ai-model-menu")
+
+        if profile.providerKind != .appleFoundation {
+            Toggle("深度思考", isOn: Binding(
+                get: { profile.thinkingEnabled },
+                set: { enabled in ai.updateActiveProfile { $0.thinkingEnabled = enabled } }
+            ))
+        }
+
+        Divider()
+
+        Menu("切换供应商") {
+            ForEach(AIProviderKind.allCases) { kind in
+                Button {
+                    ai.selectProvider(kind)
+                } label: {
+                    if kind == profile.providerKind {
+                        Label(kind.displayName, systemImage: "checkmark")
+                    } else {
+                        Text(kind.displayName)
+                    }
+                }
+            }
+        }
+
+        Button {
+            MacSettingsRouter.shared.select(.ai)
+            openSettings()
+        } label: {
+            Label("配置 API Key 与供应商…", systemImage: "key")
+        }
     }
 
     // MARK: - Page Context Banner
 
     private func contextBanner(_ ctx: AIPageContext) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: contextIcon(ctx))
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(SharedAITheme.accent)
-            Text(ctx.badgeTitle(allowingProgress: ai.allowProgressContext))
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-            if let sub = ctx.badgeSubtitle(allowingProgress: ai.allowProgressContext), !sub.isEmpty {
-                Text("· \(sub)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let linkedSubject: Subject? = {
+            if case .subject(let subjectID, _, _, _, _, _, _, _, _) = ctx {
+                return model.subject(id: subjectID)
             }
-            Spacer(minLength: 4)
-            Button {
+            return nil
+        }()
+        let titleText: String = {
+            switch ctx {
+            case .subject(_, let title, _, _, _, _, _, _, _): return title
+            case .studio(_, _, let name, _): return name
+            case .broadcast(_, let dateLabel, _): return "\(dateLabel)放送日程"
+            case .player(_, let subjectTitle, _, let episodeLabel, _, _, _):
+                return "\(subjectTitle) · \(episodeLabel)"
+            }
+        }()
+        let subtitleText = ctx.badgeSubtitle(allowingProgress: ai.allowProgressContext)
+
+        return HStack(spacing: 10) {
+            if let linkedSubject,
+               (linkedSubject.preferredCardPosterURL != nil || linkedSubject.posterAsset != nil) {
+                DokiArtworkView(
+                    assetName: linkedSubject.posterAsset,
+                    title: linkedSubject.title,
+                    accentHex: linkedSubject.accentHex,
+                    contentMode: .fill,
+                    remoteURL: linkedSubject.preferredCardPosterURL,
+                    pixelLimit: 120,
+                    placeholderStyle: .poster
+                )
+                .frame(width: 28, height: 38)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                }
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(MacDesignTokens.accent(for: scheme).opacity(scheme == .dark ? 0.20 : 0.11))
+                    Image(systemName: contextIcon(ctx))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(MacDesignTokens.accent(for: scheme))
+                }
+                .frame(width: 30, height: 30)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(titleText)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                HStack(spacing: 4) {
+                    Text(contextKindLabel(ctx))
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(MacDesignTokens.accent(for: scheme))
+                    if let subtitleText, !subtitleText.isEmpty {
+                        Text("· \(subtitleText)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            MacAIHoverCircleButton(
+                systemImage: "xmark",
+                iconSize: 9.5,
+                iconWeight: .bold,
+                diameter: 22,
+                helpText: "清除当前页面上下文"
+            ) {
                 ai.clearPageContext()
                 onClearPageContext?()
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
-            .buttonStyle(.plain)
-            .help("清除当前页面上下文")
         }
-        .padding(.horizontal, isContextDrawer ? 14 : 20)
-        .padding(.vertical, 7)
-        .background(SharedAITheme.accent.opacity(scheme == .dark ? 0.12 : 0.07))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            MacAIStyle.cardFill(for: scheme, hovering: false, reduceTransparency: reduceTransparency),
+            in: shape
+        )
+        .overlay {
+            shape.strokeBorder(MacAIStyle.cardBorder(for: scheme), lineWidth: 0.7)
+        }
+        .shadow(color: MacAIStyle.cardShadow(for: scheme), radius: 4, y: 1)
+        .padding(.horizontal, isContextDrawer ? 12 : 24)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
+        .frame(maxWidth: contentMaxWidth)
         .accessibilityIdentifier("mac-ai-context-banner")
+    }
+
+    private func contextKindLabel(_ ctx: AIPageContext) -> String {
+        switch ctx {
+        case .subject: "当前作品"
+        case .studio: "当前厂牌"
+        case .broadcast: "当前放送"
+        case .player: "正在播放"
+        }
     }
 
     private func contextIcon(_ ctx: AIPageContext) -> String {
@@ -653,7 +698,7 @@ struct MacAIChatView: View {
 
     private var unconfiguredEmptyState: some View {
         VStack(spacing: 16) {
-            SharedAIAvatar(persona: activePersona, size: 64)
+            Spacer(minLength: topScrollInset)
             VStack(spacing: 6) {
                 Text("先给 \(activePersona.name) 接上大脑")
                     .font(.title3.weight(.bold))
@@ -673,76 +718,78 @@ struct MacAIChatView: View {
                     .padding(.vertical, 6)
             }
             .buttonStyle(.borderedProminent)
-            .tint(SharedAITheme.accent)
+            .buttonBorderShape(.capsule)
+            .tint(MacDesignTokens.accent(for: scheme))
             .accessibilityIdentifier("mac-ai-unconfigured-cta")
+            Spacer(minLength: bottomScrollInset)
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var readyEmptyState: some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                Spacer(minLength: isContextDrawer ? 24 : 56)
+        let profile = ai.activeProfile
+        let modelStatusLine: String = {
+            var parts = [profile.currentModelDescriptor.displayName]
+            if profile.thinkingEnabled && profile.providerKind != .appleFoundation {
+                parts.append("深度思考")
+            }
+            return parts.joined(separator: " · ")
+        }()
 
-                SharedAIAvatar(persona: activePersona, size: isContextDrawer ? 56 : 72)
+        return ScrollView {
+            VStack(spacing: isContextDrawer ? 16 : 24) {
+                Spacer(minLength: topScrollInset + (isContextDrawer ? 18 : 64))
 
-                VStack(spacing: 6) {
+                VStack(spacing: 7) {
                     Text(SharedAIEmptyGreetings.greeting(for: activePersona, seed: greetingSeed))
-                        .font(isContextDrawer ? .headline.weight(.bold) : .title2.weight(.bold))
+                        .font(isContextDrawer ? .title3.weight(.bold) : .title2.weight(.bold))
+                        .tracking(-0.3)
                         .multilineTextAlignment(.center)
-                    Text("支持站内查番、声优厂牌考据、追番建议、联网寻源、看图提问与双人茶话会")
-                        .font(.caption)
+
+                    Text(modelStatusLine)
+                        .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
 
                 let columns = isContextDrawer
                     ? [GridItem(.flexible())]
-                    : [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+                    : [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
 
-                LazyVGrid(columns: columns, spacing: 10) {
-                    ForEach(Array(defaultStarterPrompts.enumerated()), id: \.offset) { _, item in
-                        Button {
+                LazyVGrid(columns: columns, spacing: isContextDrawer ? 10 : 12) {
+                    ForEach(defaultStarterPrompts) { item in
+                        MacAIStarterPromptCard(item: item, isCompact: isContextDrawer) {
                             send(item.prompt)
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: item.icon)
-                                    .font(.callout.weight(.semibold))
-                                    .foregroundStyle(SharedAITheme.accent)
-                                    .frame(width: 24)
-                                Text(item.title)
-                                    .font(.callout.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                Image(systemName: "arrow.up.right")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
-                            .background(
-                                SharedAIChatStyle.assistantBubbleFill(scheme: scheme, reduceTransparency: reduceTransparency),
-                                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            )
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .strokeBorder(
-                                        SharedAIChatStyle.assistantBubbleBorder(scheme: scheme, reduceTransparency: reduceTransparency),
-                                        lineWidth: 0.65
-                                    )
-                            }
                         }
-                        .buttonStyle(SharedAIPressableStyle())
                     }
                 }
-                .frame(maxWidth: isContextDrawer ? .infinity : 640)
+                .frame(maxWidth: isContextDrawer ? .infinity : 660)
+
+                if !isContextDrawer {
+                    Button {
+                        showPersonaSheet = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "person.crop.circle.badge.plus")
+                                .font(.caption.weight(.semibold))
+                            Text("去角色契约库召唤喜欢的番剧角色或开启茶话会")
+                                .font(.caption.weight(.medium))
+                        }
+                        .foregroundStyle(MacDesignTokens.accent(for: scheme))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                    }
+                    .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.97, pressedOpacity: 0.86))
+                    .accessibilityIdentifier("mac-ai-empty-persona-cta")
+                }
+
+                Spacer(minLength: bottomScrollInset)
             }
-            .padding(.horizontal, isContextDrawer ? 16 : 28)
-            .padding(.bottom, 32)
+            .padding(.horizontal, isContextDrawer ? 14 : 28)
             .frame(maxWidth: .infinity)
         }
+        .scrollEdgeEffectHidden(true, for: .top)
     }
 
     // MARK: - Message Stream
@@ -753,10 +800,23 @@ struct MacAIChatView: View {
         return Array(all.suffix(visibleMessageLimit))
     }
 
+    private func shouldShowTimestamp(at index: Int, in messages: [AIMessageRecord]) -> Bool {
+        let current = messages[index]
+        guard !current.isTopicDivider else { return false }
+        guard index > 0 else { return false }
+        let prev = messages[index - 1]
+        if prev.isTopicDivider { return false }
+        return current.createdAt.timeIntervalSince(prev.createdAt) >= 300
+    }
+
     private var messageList: some View {
-        ScrollViewReader { proxy in
+        let displayed = visibleMessages
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
+                    Color.clear
+                        .frame(height: topScrollInset)
+
                     if ai.messages.count > visibleMessageLimit {
                         HStack {
                             Spacer()
@@ -767,12 +827,25 @@ struct MacAIChatView: View {
                             .controlSize(.small)
                             Spacer()
                         }
-                        .padding(.top, 8)
+                        .padding(.top, 4)
                     }
 
-                    ForEach(visibleMessages) { msg in
-                        messageRow(msg)
-                            .id(msg.id)
+                    ForEach(Array(displayed.enumerated()), id: \.element.id) { idx, msg in
+                        VStack(alignment: .leading, spacing: 10) {
+                            if shouldShowTimestamp(at: idx, in: displayed) {
+                                HStack {
+                                    Spacer(minLength: 0)
+                                    Text(SharedAIChatTimestamp.displayLabel(for: msg.createdAt))
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.tertiary)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.top, 6)
+                                .padding(.bottom, 2)
+                            }
+                            messageRow(msg, isLastMessage: idx == displayed.count - 1)
+                        }
+                        .id(msg.id)
                     }
 
                     if let chatError = ai.lastChatError, !chatError.isEmpty {
@@ -792,16 +865,16 @@ struct MacAIChatView: View {
                     }
 
                     Color.clear
-                        .frame(height: 12)
+                        .frame(height: bottomScrollInset)
                         .id("mac-ai-bottom-anchor")
                         .onAppear { isAwayFromBottom = false }
                         .onDisappear { isAwayFromBottom = true }
                 }
                 .frame(maxWidth: contentMaxWidth, alignment: .leading)
                 .padding(.horizontal, isContextDrawer ? 14 : 28)
-                .padding(.vertical, 16)
                 .frame(maxWidth: .infinity)
             }
+            .scrollEdgeEffectHidden(true, for: .top)
             .onAppear {
                 proxy.scrollTo("mac-ai-bottom-anchor", anchor: .bottom)
                 Task { @MainActor in
@@ -833,7 +906,7 @@ struct MacAIChatView: View {
     }
 
     @ViewBuilder
-    private func messageRow(_ msg: AIMessageRecord) -> some View {
+    private func messageRow(_ msg: AIMessageRecord, isLastMessage: Bool) -> some View {
         let isHighlighted = highlightedMessageID == msg.id
         Group {
             if msg.isTopicDivider {
@@ -847,6 +920,7 @@ struct MacAIChatView: View {
                     activeStream: ai.activeStream,
                     isMultiPersona: isMultiPersonaConversation,
                     isCompact: isContextDrawer,
+                    canRetry: isLastMessage && !ai.isStreaming,
                     scheme: scheme,
                     reduceTransparency: reduceTransparency,
                     reduceMotion: reduceMotion,
@@ -878,7 +952,7 @@ struct MacAIChatView: View {
             isHighlighted
                 ? SharedAITheme.accent.opacity(scheme == .dark ? 0.20 : 0.14)
                 : Color.clear,
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
         )
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: isHighlighted)
     }
@@ -1082,10 +1156,19 @@ struct MacAIChatView: View {
         .onAppear { isSearchFocused = true }
     }
 
-    // MARK: - Composer Bar (Enter Send, Shift+Enter Newline, ⌘V Paste Image, Drag & Drop)
+    // MARK: - Muse-Style Floating Single-Pill Composer Bar
 
-    private var composerArea: some View {
-        VStack(spacing: 8) {
+    private var composerMaxWidth: CGFloat {
+        isContextDrawer ? .infinity : 740
+    }
+
+    private var floatingBottomComposer: some View {
+        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+        let canSend = ai.isActiveProviderReady
+            && (!inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || stagedAttachment != nil)
+        let pillHeightControl: CGFloat = isContextDrawer ? 28 : 32
+
+        return VStack(spacing: 8) {
             if let thumb = stagedThumbnail {
                 HStack(spacing: 10) {
                     Button {
@@ -1107,128 +1190,192 @@ struct MacAIChatView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button {
+                    MacAIHoverCircleButton(
+                        systemImage: "xmark",
+                        iconSize: 10,
+                        iconWeight: .bold,
+                        diameter: 22,
+                        helpText: "移除图片"
+                    ) {
                         stagedAttachment = nil
                         stagedThumbnail = nil
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.plain)
-                    .help("移除图片")
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 7)
+                .padding(.vertical, 8)
                 .background(
-                    SharedAIChatStyle.assistantBubbleFill(scheme: scheme, reduceTransparency: reduceTransparency),
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    MacAIStyle.floatingPillFill(for: scheme, reduceTransparency: reduceTransparency),
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
                 )
-                .frame(maxWidth: contentMaxWidth)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(MacAIStyle.floatingPillBorder(for: scheme), lineWidth: 0.7)
+                }
+                .shadow(color: MacAIStyle.floatingPillShadow(for: scheme), radius: 10, y: 3)
+                .frame(maxWidth: composerMaxWidth)
             }
 
             HStack(alignment: .bottom, spacing: 8) {
-                Button {
-                    showFileImporter = true
-                } label: {
-                    Image(systemName: "photo.badge.plus")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 30, height: 30)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .help("添加本地图片（也可直接拖拽或粘贴剪贴板图片）")
-                .accessibilityIdentifier("mac-ai-attach-image")
+                composerPlusMenu(diameter: pillHeightControl)
 
-                Button {
-                    pasteClipboardImage()
-                } label: {
-                    Image(systemName: "doc.on.clipboard")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 30)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .help("粘贴剪贴板中的图片")
+                composerTextField
 
-                TextField(
-                    ai.isActiveProviderReady
-                        ? (isContextDrawer ? "和 \(activePersona.name) 聊聊…" : "和 \(activePersona.name) 聊聊（支持拖入图片，Enter 发送）…")
-                        : "请先在设置中配置 AI 模型…",
-                    text: $inputText,
-                    axis: .vertical
-                )
-                .textFieldStyle(.plain)
-                .font(.callout)
-                .lineLimit(1...5)
-                .focused($isInputFocused)
-                .disabled(!ai.isActiveProviderReady)
-                .onKeyPress(keys: [.return]) { press in
-                    if press.modifiers.contains(.shift) {
-                        return .ignored
-                    }
-                    if let textInput = NSApp.keyWindow?.firstResponder as? NSTextInputClient,
-                       textInput.hasMarkedText() {
-                        return .ignored
-                    }
-                    submitCurrentInput()
-                    return .handled
-                }
-                .accessibilityIdentifier("mac-ai-composer-input")
-                .padding(.vertical, 5)
-
-                if ai.isStreaming {
-                    Button {
-                        ai.stopStreaming()
-                    } label: {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 28, height: 28)
-                            .background(Color.red.opacity(0.85), in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("停止生成")
-                    .accessibilityIdentifier("mac-ai-stop-button")
-                } else {
-                    let canSend = ai.isActiveProviderReady
-                        && (!inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || stagedAttachment != nil)
-                    Button {
-                        submitCurrentInput()
-                    } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 28, height: 28)
-                            .background(canSend ? SharedAITheme.accent : Color.secondary.opacity(0.35), in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canSend)
-                    .help("发送 (Enter)")
-                    .accessibilityIdentifier("mac-ai-send-button")
-                }
+                composerTrailingAction(canSend: canSend, diameter: pillHeightControl)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.horizontal, isContextDrawer ? 10 : 12)
+            .padding(.vertical, isContextDrawer ? 7 : 8)
             .background(
-                SharedAIChatStyle.assistantBubbleFill(scheme: scheme, reduceTransparency: reduceTransparency),
-                in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+                MacAIStyle.floatingPillFill(for: scheme, reduceTransparency: reduceTransparency),
+                in: shape
             )
             .overlay {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(
-                        isInputFocused
-                            ? SharedAITheme.accent.opacity(0.55)
-                            : SharedAIChatStyle.assistantBubbleBorder(scheme: scheme, reduceTransparency: reduceTransparency),
-                        lineWidth: isInputFocused ? 1 : 0.75
-                    )
+                shape.strokeBorder(
+                    MacAIStyle.floatingPillBorder(for: scheme, focused: isInputFocused),
+                    lineWidth: isInputFocused ? 1.0 : 0.65
+                )
             }
-            .frame(maxWidth: contentMaxWidth)
+            .shadow(
+                color: MacAIStyle.floatingPillShadow(for: scheme, focused: isInputFocused),
+                radius: isInputFocused ? 20 : 16,
+                y: 4
+            )
+            .animation(reduceMotion ? nil : MacMotion.micro, value: isInputFocused)
+            .frame(maxWidth: composerMaxWidth)
         }
         .padding(.horizontal, isContextDrawer ? 12 : 24)
-        .padding(.top, 8)
-        .padding(.bottom, 14)
+        .padding(.top, 18)
+        .padding(.bottom, isContextDrawer ? 14 : 20)
+        .frame(maxWidth: .infinity)
+        .background(alignment: .bottom) {
+            MacAIEdgeBlurVeil(
+                edge: .bottom,
+                scheme: scheme,
+                pureBlack: pureBlack,
+                reduceTransparency: reduceTransparency
+            )
+        }
+    }
+
+    private var composerTextField: some View {
+        TextField(
+            ai.isActiveProviderReady
+                ? (isContextDrawer ? "消息" : "消息（可拖入或 ⌘V 粘贴图片）")
+                : "请先在设置中配置 AI 模型…",
+            text: $inputText,
+            axis: .vertical
+        )
+        .textFieldStyle(.plain)
+        .font(isContextDrawer ? .callout : .system(size: 14.5))
+        .lineLimit(1...(isContextDrawer ? 4 : 6))
+        .focused($isInputFocused)
+        .disabled(!ai.isActiveProviderReady)
+        .onKeyPress(keys: [.return]) { press in
+            if press.modifiers.contains(.shift) {
+                return .ignored
+            }
+            if let textInput = NSApp.keyWindow?.firstResponder as? NSTextInputClient,
+               textInput.hasMarkedText() {
+                return .ignored
+            }
+            submitCurrentInput()
+            return .handled
+        }
+        .accessibilityIdentifier("mac-ai-composer-input")
+        .padding(.vertical, isContextDrawer ? 4 : 5)
+    }
+
+    private func composerPlusMenu(diameter: CGFloat) -> some View {
+        MacAIHoverCircleMenu(
+            systemImage: "plus",
+            iconSize: isContextDrawer ? 14 : 16,
+            iconWeight: .medium,
+            diameter: diameter,
+            isActive: stagedAttachment != nil,
+            helpText: "添加图片或切换模式（支持拖拽与 ⌘V 粘贴图片）",
+            accessibilityIdentifier: "mac-ai-attach-image"
+        ) {
+            Button {
+                showFileImporter = true
+            } label: {
+                Label("选择本地图片…", systemImage: "photo.on.rectangle")
+            }
+            Button {
+                pasteClipboardImage()
+            } label: {
+                Label("粘贴剪贴板图片 (⌘V)", systemImage: "doc.on.clipboard")
+            }
+            if ai.activeProfile.providerKind != .appleFoundation {
+                Divider()
+                Toggle("深度思考", isOn: Binding(
+                    get: { ai.activeProfile.thinkingEnabled },
+                    set: { enabled in ai.updateActiveProfile { $0.thinkingEnabled = enabled } }
+                ))
+            }
+            Divider()
+            Button {
+                showPersonaSheet = true
+            } label: {
+                Label("角色契约与茶话会…", systemImage: "person.crop.circle.badge.plus")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func composerTrailingAction(canSend: Bool, diameter: CGFloat) -> some View {
+        if ai.isStreaming {
+            Button {
+                ai.stopStreaming()
+            } label: {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: diameter, height: diameter)
+                    .background(Color.red.opacity(0.88), in: Circle())
+                    .shadow(color: Color.red.opacity(0.28), radius: 5, y: 2)
+            }
+            .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.90, pressedOpacity: 0.90))
+            .help("停止生成")
+            .accessibilityIdentifier("mac-ai-stop-button")
+        } else if canSend {
+            Button {
+                submitCurrentInput()
+            } label: {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(Color.white)
+                    .frame(width: diameter, height: diameter)
+                    .background(SharedAITheme.sparkleGradient, in: Circle())
+                    .shadow(color: MacDesignTokens.accent(for: scheme).opacity(0.32), radius: 6, y: 2)
+            }
+            .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.90, pressedOpacity: 0.90))
+            .help("发送 (Enter)")
+            .accessibilityIdentifier("mac-ai-send-button")
+        } else if ai.activeProfile.providerKind != .appleFoundation && ai.isActiveProviderReady {
+            MacAIHoverCircleButton(
+                systemImage: "brain",
+                iconSize: 13.5,
+                iconWeight: .medium,
+                diameter: diameter,
+                isActive: ai.activeProfile.thinkingEnabled,
+                helpText: ai.activeProfile.thinkingEnabled ? "深度思考已开启（点击关闭）" : "深度思考已关闭（点击开启）",
+                accessibilityIdentifier: "mac-ai-composer-thinking"
+            ) {
+                ai.updateActiveProfile { $0.thinkingEnabled.toggle() }
+            }
+        } else {
+            Button {
+                submitCurrentInput()
+            } label: {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(MacAIStyle.inactiveSendForeground(for: scheme))
+                    .frame(width: diameter, height: diameter)
+                    .background(MacAIStyle.inactiveSendFill(for: scheme), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(true)
+            .accessibilityIdentifier("mac-ai-send-button")
+        }
     }
 
     private var dropOverlay: some View {
@@ -1405,6 +1552,7 @@ private struct MacAIAssistantMessageRow: View {
     let activeStream: AIActiveStreamState
     let isMultiPersona: Bool
     let isCompact: Bool
+    let canRetry: Bool
     let scheme: ColorScheme
     let reduceTransparency: Bool
     let reduceMotion: Bool
@@ -1420,6 +1568,7 @@ private struct MacAIAssistantMessageRow: View {
     let onApplyReviewDraft: (AIReviewDraftCardData) -> Void
 
     @State private var isReasoningExpanded = false
+    @State private var isHoveringRow = false
 
     private var isActiveStreamRow: Bool {
         activeStream.messageID == message.id && message.state == .streaming
@@ -1450,17 +1599,18 @@ private struct MacAIAssistantMessageRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            SharedAIAvatar(persona: persona, size: isCompact ? 26 : 30)
-                .padding(.top, 2)
-
-            VStack(alignment: .leading, spacing: 8) {
-                if isMultiPersona {
+        VStack(alignment: .leading, spacing: 8) {
+            if isMultiPersona {
+                HStack(spacing: 6) {
+                    SharedAIAvatar(persona: persona, size: 22)
                     Text(persona.name)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
+                .padding(.leading, 4)
+            }
 
+            HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 10) {
                     if showsProcessSection {
                         SharedAIProcessSection(
@@ -1498,23 +1648,22 @@ private struct MacAIAssistantMessageRow: View {
                         }
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 11)
+                .padding(.horizontal, isCompact ? 14 : 18)
+                .padding(.vertical, isCompact ? 11 : 14)
                 .background(
-                    SharedAIChatStyle.assistantBubbleFill(scheme: scheme, reduceTransparency: reduceTransparency),
-                    in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    MacAIStyle.assistantBubbleFill(for: scheme, reduceTransparency: reduceTransparency),
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous)
                 )
-                .overlay {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(
-                            SharedAIChatStyle.assistantBubbleBorder(scheme: scheme, reduceTransparency: reduceTransparency),
-                            lineWidth: 0.65
-                        )
-                }
+                .frame(maxWidth: isCompact ? .infinity : 640, alignment: .leading)
                 .contextMenu {
                     if !liveText.isEmpty {
                         Button(action: onCopy) {
                             Label(copied ? "已复制" : "复制回复", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        }
+                    }
+                    if canRetry {
+                        Button(action: onRetry) {
+                            Label("重新生成", systemImage: "arrow.counterclockwise")
                         }
                     }
                     Button(role: .destructive, action: onDelete) {
@@ -1522,22 +1671,76 @@ private struct MacAIAssistantMessageRow: View {
                     }
                 }
 
-                if !isActiveStreamRow && !message.richCards.isEmpty {
-                    SharedAIRichCardsRail(
-                        model: model,
-                        cards: message.richCards,
-                        scheme: scheme,
-                        messageID: message.id,
-                        onNavigate: onNavigate,
-                        onPlaySubject: onPlaySubject,
-                        onPreviewSubscriptions: onPreviewSubscriptions,
-                        onRetrySourceKeyword: onRetrySourceKeyword,
-                        onRequestSourceSearch: onRequestSourceSearch,
-                        onApplyReviewDraft: onApplyReviewDraft
-                    )
+                if !isCompact && !isActiveStreamRow && !liveText.isEmpty {
+                    HStack(spacing: 2) {
+                        MacAIHoverCircleButton(
+                            systemImage: copied ? "checkmark" : "doc.on.doc",
+                            iconSize: 11.5,
+                            iconWeight: .medium,
+                            diameter: 26,
+                            isActive: copied,
+                            helpText: copied ? "已复制" : "复制回复",
+                            action: onCopy
+                        )
+                        if canRetry {
+                            MacAIHoverCircleButton(
+                                systemImage: "arrow.uturn.backward",
+                                iconSize: 11.5,
+                                iconWeight: .medium,
+                                diameter: 26,
+                                helpText: "重新生成",
+                                action: onRetry
+                            )
+                        }
+                        MacAIHoverCircleMenu(
+                            systemImage: "ellipsis",
+                            iconSize: 12,
+                            iconWeight: .medium,
+                            diameter: 26,
+                            helpText: "更多操作"
+                        ) {
+                            Button(action: onCopy) {
+                                Label("复制回复", systemImage: "doc.on.doc")
+                            }
+                            if canRetry {
+                                Button(action: onRetry) {
+                                    Label("重新生成", systemImage: "arrow.counterclockwise")
+                                }
+                            }
+                            Divider()
+                            Button(role: .destructive, action: onDelete) {
+                                Label("删除消息", systemImage: "trash")
+                            }
+                        }
+                    }
+                    .opacity(isHoveringRow || copied ? 1 : 0)
+                    .allowsHitTesting(isHoveringRow || copied)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHoveringRow || copied)
+                }
+
+                if !isCompact {
+                    Spacer(minLength: 0)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if !isActiveStreamRow && !message.richCards.isEmpty {
+                SharedAIRichCardsRail(
+                    model: model,
+                    cards: message.richCards,
+                    scheme: scheme,
+                    messageID: message.id,
+                    onNavigate: onNavigate,
+                    onPlaySubject: onPlaySubject,
+                    onPreviewSubscriptions: onPreviewSubscriptions,
+                    onRetrySourceKeyword: onRetrySourceKeyword,
+                    onRequestSourceSearch: onRequestSourceSearch,
+                    onApplyReviewDraft: onApplyReviewDraft
+                )
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onHover { inside in
+            isHoveringRow = inside
         }
     }
 }
@@ -1641,6 +1844,22 @@ private struct MacAIConditionalEscapeShortcut: ViewModifier {
     func body(content: Content) -> some View {
         if enabled {
             content.keyboardShortcut(.escape, modifiers: [])
+        } else {
+            content
+        }
+    }
+}
+
+private struct MacAIChatClippingModifier: ViewModifier {
+    let isContextDrawer: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isContextDrawer {
+            content
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea(.container, edges: .top)
+                .clipped()
         } else {
             content
         }

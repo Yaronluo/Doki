@@ -452,10 +452,13 @@ struct MacSearchView: View {
             prompt: model.ai.aiSearchEnabled ? "AI 联想：地名、歌曲、梗、声优或番名…" : SearchScope.searchPrompt
         )
         .toolbar {
-            ToolbarSpacer(.flexible)
-            ToolbarItemGroup(placement: .primaryAction) {
+            if !trimmedQuery.isEmpty {
+                ToolbarItem(placement: .primaryAction) {
+                    viewModePicker
+                }
+            }
+            ToolbarItem(placement: .primaryAction) {
                 aiSearchToggleButton
-                viewModePicker
             }
         }
         .accessibilityIdentifier("search-root")
@@ -595,47 +598,23 @@ struct MacSearchView: View {
     }
 
     private var aiSearchToggleButton: some View {
-        let enabled = model.ai.aiSearchEnabled
-        return Button {
+        MacAISearchToggleToolbarButton(
+            persona: model.ai.activePersona,
+            isEnabled: model.ai.aiSearchEnabled,
+            isSearching: isAwaitingAIResults
+        ) {
             let next = !model.ai.aiSearchEnabled
-            model.ai.aiSearchEnabled = next
+            if reduceMotion {
+                model.ai.aiSearchEnabled = next
+            } else {
+                withAnimation(MacMotion.snappy) {
+                    model.ai.aiSearchEnabled = next
+                }
+            }
             if !next {
                 model.resetAISearchState()
             }
-        } label: {
-            HStack(spacing: 5) {
-                if enabled && isAwaitingAIResults {
-                    ProgressView()
-                        .controlSize(.mini)
-                } else {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(enabled ? AnyShapeStyle(SharedAITheme.sparkleGradient) : AnyShapeStyle(.secondary))
-                }
-                Text("AI 搜索")
-                    .font(.caption.weight(enabled ? .semibold : .medium))
-                    .foregroundStyle(enabled ? .primary : .secondary)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(
-                enabled
-                    ? SharedAITheme.accent.opacity(scheme == .dark ? 0.22 : 0.14)
-                    : Color.clear,
-                in: Capsule()
-            )
-            .overlay {
-                Capsule().strokeBorder(
-                    enabled ? SharedAITheme.accent.opacity(0.45) : Color.primary.opacity(0.12),
-                    lineWidth: 0.75
-                )
-            }
         }
-        .buttonStyle(.plain)
-        .help(enabled ? "关闭 AI 聚合搜索" : "开启 AI 聚合搜索（按圣地、歌曲、梗、声优中文名或厂牌简称联想）")
-        .accessibilityLabel(enabled ? "关闭 AI 搜索" : "开启 AI 搜索")
-        .accessibilityValue(enabled ? "已开启" : "已关闭")
-        .accessibilityIdentifier("search-ai-toggle")
     }
 
     private var viewModePicker: some View {

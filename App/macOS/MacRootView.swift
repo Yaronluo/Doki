@@ -211,14 +211,20 @@ struct MacRootView: View {
         )) {
             MacAIInspectorColumn(model: model, aiHost: aiHost)
                 .inspectorColumnWidth(min: 344, ideal: 396, max: 468)
+                .ignoresSafeArea(.container, edges: .top)
         }
+        .environment(aiHost)
         .background(Color(nsColor: .windowBackgroundColor))
         .background {
             MacLifecycleObserver(model: model)
         }
         .environment(\.dokiOpenAIContext) { @MainActor context in
-            model.ai.stagePageContext(context)
-            aiHost.openContextDrawer(context)
+            if aiHost.isContextDrawerVisible && aiHost.contextDrawerContext == context {
+                aiHost.closeContextDrawer()
+            } else {
+                model.ai.stagePageContext(context)
+                aiHost.openContextDrawer(context)
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .dokiMacOpenAIChat)) { _ in
             aiHost.openMainChat()
@@ -790,6 +796,7 @@ private struct MacDetailPane: View {
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @Environment(\.dokiReduceMotion) private var reduceMotion
     @State private var detailSize: CGSize = CGSize(width: 1200, height: 780)
+    @State private var detailSizeDebounceTask: Task<Void, Never>?
 
     private var activeTab: AppTab {
         switch model.selectedTab {
@@ -871,8 +878,12 @@ private struct MacDetailPane: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.dokiOpenAIContext) { @MainActor context in
-            model.ai.stagePageContext(context)
-            aiHost.openContextDrawer(context)
+            if aiHost.isContextDrawerVisible && aiHost.contextDrawerContext == context {
+                aiHost.closeContextDrawer()
+            } else {
+                model.ai.stagePageContext(context)
+                aiHost.openContextDrawer(context)
+            }
         }
         .onChange(of: model.selectedTab) { _, newTab in
             guard newTab == .settings else { return }
@@ -893,9 +904,20 @@ private struct MacDetailPane: View {
             }
         )
         .onPreferenceChange(MacDetailSizeKey.self) { newSize in
-            if abs(detailSize.width - newSize.width) > 0.5 || abs(detailSize.height - newSize.height) > 0.5 {
+            guard newSize.width > 100, newSize.height > 100 else { return }
+            let deltaW = abs(detailSize.width - newSize.width)
+            let deltaH = abs(detailSize.height - newSize.height)
+            guard deltaW >= 24 || deltaH >= 24 else { return }
+            detailSizeDebounceTask?.cancel()
+            detailSizeDebounceTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled else { return }
                 detailSize = newSize
             }
+        }
+        .onDisappear {
+            detailSizeDebounceTask?.cancel()
+            detailSizeDebounceTask = nil
         }
     }
 }

@@ -30,6 +30,7 @@ struct MacSubjectDetailView: View {
 
     @State private var extractor = SubjectPosterColorExtractor.shared
     @State private var measuredWidth: CGFloat?
+    @State private var widthDebounceTask: Task<Void, Never>?
     @State private var synopsisExpanded = false
     @State private var episodesReversed = false
     @State private var selectedSegmentStart: Int?
@@ -392,9 +393,22 @@ struct MacSubjectDetailView: View {
             .onGeometryChange(for: CGFloat.self) { geo in
                 geo.size.width
             } action: { newWidth in
-                if newWidth > 100, abs(newWidth - (measuredWidth ?? 0)) > 1 {
+                guard newWidth > 100 else { return }
+                if measuredWidth == nil {
+                    measuredWidth = newWidth
+                    return
+                }
+                guard abs(newWidth - (measuredWidth ?? 0)) >= 16 else { return }
+                widthDebounceTask?.cancel()
+                widthDebounceTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard !Task.isCancelled else { return }
                     measuredWidth = newWidth
                 }
+            }
+            .onDisappear {
+                widthDebounceTask?.cancel()
+                widthDebounceTask = nil
             }
             .dokiScrollActivity()
             .background {
@@ -449,18 +463,19 @@ struct MacSubjectDetailView: View {
                         .accessibilityIdentifier("detail-offline-menu")
                     }
 
-                    Button {
+                    MacAIToolbarButton(
+                        persona: model.ai.activePersona,
+                        isStreaming: model.ai.isStreaming,
+                        helpText: "结合当前作品向 \(model.ai.activePersona.name) 提问 (⌘J)",
+                        accessibilityIdentifier: "detail-ask-ai"
+                    ) {
                         let ctx = model.aiPageContext(for: subject)
                         if let openAIContext {
                             openAIContext(ctx)
                         } else {
                             NotificationCenter.default.post(name: .dokiMacOpenAIContext, object: ctx)
                         }
-                    } label: {
-                        Label("问看板娘", systemImage: "sparkles")
                     }
-                    .help("结合当前作品向看板娘提问 (⌘J)")
-                    .accessibilityIdentifier("detail-ask-ai")
 
                     moreMenu(subject: subject, primaryEpisode: primaryEpisode)
                 }
