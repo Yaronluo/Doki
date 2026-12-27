@@ -6,14 +6,14 @@
 
 **Your personal Apple cinema for anime.**
 
-*A native anime client crafted for Apple TV, iPhone, and Apple Silicon Mac.*
+*A native anime client crafted for iPhone, Apple Silicon Mac, and Apple TV.*
 
 <p>
   <a href="README.md">简体中文</a> · <b>English</b>
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/Platform-tvOS%2026%2B%20%7C%20iOS%2026%2B%20%7C%20macOS%2026%2B-0A84FF?style=flat-square&logo=apple&logoColor=white" alt="Platforms" />
+  <img src="https://img.shields.io/badge/Platform-iOS%2026%2B%20%7C%20macOS%2026%2B%20%7C%20tvOS%2026%2B-0A84FF?style=flat-square&logo=apple&logoColor=white" alt="Platforms" />
   <img src="https://img.shields.io/badge/Swift-6.0-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 6" />
   <img src="https://img.shields.io/badge/Design-Liquid%20Glass%20%26%20Metal-AF52DE?style=flat-square" alt="Liquid Glass & Metal" />
   <img src="https://img.shields.io/badge/Sources-Zero%20Built--in%20Rules-34C759?style=flat-square" alt="Zero Built-in Rules" />
@@ -21,10 +21,12 @@
 </p>
 
 <p>
+  <a href="#read-first-how-to-unlock-the-full-doki-experience">Full-Experience Setup</a> ·
+  <a href="#out-of-the-box-incomplete-vs-fully-configured">Version Comparison</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#why-doki">Why Doki</a> ·
   <a href="#tailored-for-every-screen">Three Platforms</a> ·
-  <a href="#getting-started">Getting Started</a> ·
+  <a href="#frequently-asked-questions-faq">FAQ</a> ·
   <a href="#contributing--building-from-source">Contributing &amp; Build</a> ·
   <a href="#acknowledgements--license">License &amp; Disclaimer</a>
 </p>
@@ -33,26 +35,92 @@
 
 ---
 
-Opening **Doki** feels like stepping into a private anime theater built just for your Apple devices.
+Opening **Doki** feels like stepping into a private anime theater built just for your Apple devices — crafted natively from the ground up with Apple's **Liquid Glass** and **Metal** across **iPhone**, **Apple Silicon Mac**, and **Apple TV 4K**, with **no NAS or always-on backend required**. Enjoy textless 4K stills, dynamic ambient palettes, **Bangumi** watchlist sync, silky-smooth **DanDanPlay danmaku**, **ArtCNN 2× real-time super-resolution**, and a three-platform **AI Companion & AI search suite**.
 
-Every series paints the screen in its own ambient palette extracted from high-resolution artwork. From **Apple TV 4K** in your living room, to **iPhone** in your pocket, to **Apple Silicon Mac** on your desk, each app is crafted natively from the ground up with Apple's **Liquid Glass** aesthetic — never a cramped one-size-fits-all port.
+---
 
-**No NAS, no home server, and no always-on backend required.** Jump straight in to browse seasonal anime, explore curated Studio Halls like Kyoto Animation, sync your watchlist with **Bangumi**, watch silky-smooth **DanDanPlay danmaku**, sharpen classic shows with **real-time Metal super-resolution**, and on iPhone chat with a context-aware **AI Companion** who actually knows what you're watching.
+## Read First: How to Unlock the Full Doki Experience
 
-> [!NOTE]
-> **Clean by Design · Zero Built-in Sources**: The main Doki repository ships with **zero built-in streaming site rules**. You can subscribe to the separately maintained [doki-sources](https://github.com/Yaronluo/doki-sources) feed or add any public HTTPS subscription URL (compatible with Doki, Kazumi, Animeko, and MacCMS). See the [Source Subscription Specification](Sources/OnlineRules/README.md).
+> [!IMPORTANT]
+> **Please complete the setup steps below before using Doki!**
+> By design, Doki is a clean open-source client that ships with **zero built-in streaming site rules, zero bundled third-party API keys, and no pre-configured accounts or servers**.
+> **You must complete the configuration checklist below to unlock every feature and get the full, best-in-class cinema experience shown in the screenshots. Otherwise, running Doki unconfigured out of the box gives you an incomplete, stripped-down version missing online playback, textless HD artwork, live danmaku, watchlist sync, AI Companion/search, and cross-device continuity.**
+
+Follow these steps in order — it takes roughly **3–5 minutes** to set everything up (all API keys and tokens stay strictly in your device's system Keychain):
+
+### Step 1 (Essential) · Add an Online Source Subscription → Unlock Streaming Playback
+
+The main Doki repo ships zero built-in streaming rules. Subscribe to the separately maintained public feed **[Yaronluo/doki-sources](https://github.com/Yaronluo/doki-sources)** (rule updates apply automatically on refresh without rebuilding the app):
+
+1. Open Doki → **Settings → Sources & Playback** (*Sources* on Apple TV) → **Add Subscription URL**
+2. Paste either URL below, tap **Fetch & Preview**, and confirm to enable playback across the app:
+
+```text
+# CDN Accelerated (jsDelivr, Recommended)
+https://cdn.jsdelivr.net/gh/Yaronluo/doki-sources@main/doki-sources.json
+
+# GitHub Raw (Fallback)
+https://raw.githubusercontent.com/Yaronluo/doki-sources/main/doki-sources.json
+```
+
+> **Tip**: On iPhone and Mac, you can also open the `doki://subscribe` deep links on [doki-sources](https://github.com/Yaronluo/doki-sources) for one-tap preview confirmation. Doki also natively supports community **Kazumi rule repos (`index.json`)**, **Animeko bundles**, and **MacCMS JSON** feeds — see the [Source Subscription Specification](Sources/OnlineRules/README.md).
+
+### Step 2 (Essential) · Add a TMDB API Token → Unlock Textless 4K Stills, Official Logos & Full Ambient Tinting
+
+1. Sign in to [TMDB](https://www.themoviedb.org) → **Settings → API** → request free developer access and copy your **API Read Access Token** (v4 Bearer Token starting with `eyJ...`).
+2. Open Doki → **Settings → Services & Credentials** (*Services* on Mac / *Services & Connections* on Apple TV) → **TMDB Image Enhancement**, paste your token, save, and tap *Test Connection*.
+
+### Step 3 (Essential) · Add DanDanPlay Credentials → Unlock High-FPS Danmaku & Hype Curves
+
+1. Request a free personal `AppId` and `AppSecret` from the [DanDanPlay Open Platform](https://doc.dandanplay.com/open/).
+2. In the same settings page (**Services & Credentials / Services / Services & Connections**), fill in the **DanDanPlay Danmaku** section and save to auto-match episode danmaku across the catalog.
+
+> **Multi-Device Shortcut (Optional)**: Using multiple Apple devices or want faster edge-cached artwork? Deploy the included **Cloudflare Worker Relay** in ~5 minutes (free tier includes 100k requests/day — see [CONTRIBUTING §3](CONTRIBUTING.md#3-tmdb-与弹弹play-配置直连--自建-cloudflare-relay) and [Relay Config Template](docs/build-config.example.json)) to sign TMDB + DanDanPlay requests centrally and accelerate Bangumi without entering keys on every device.
+
+### Step 4 (Strongly Recommended) · Sign In to Bangumi → Unlock Watchlist, Ratings & Studio Pilgrimage
+
+- Open Doki → **Settings → Bangumi** (*Account* on Mac / *Bangumi Account* on Apple TV) and sign in via email/OTP or a personal access token (stored in system Keychain; passwords are never persisted).
+- Instantly syncs your watching / plan-to-watch / completed lists, episode progress, half-star ratings, reviews, and live **personal pilgrimage progress** across all 20 curated Studio Halls (see [SETUP §3](docs/SETUP.md#3-服务凭据与账号)).
+
+### Step 5 (Strongly Recommended) · Add an AI API Key → Unlock Three-Platform AI Companion, AI Search & Translation
+
+- Open Doki → **Settings → Companion** (Apple TV supports scanning a QR code from your phone to push your API key effortlessly), and enter your own API key for **DeepSeek, OpenAI, Claude, Gemini, OpenAI-compatible gateways, or local Ollama**.
+- Instantly unlocks the **full AI Companion** on iPhone & Mac (chat, personalized recommendations, character contracts, two-character Tea Party, in-player frame watch-along & micro-banter), the **10-foot living-room AI suite** on Apple TV (AI Guide & micro-banter), **AI Aggregated Search** (find anime by nicknames, memes, pilgrimage locations, theme songs, or plot descriptions), and **one-tap Japanese synopsis & episode translation**.
+
+### Step 6 (Optional for Multi-Device) · Host `SyncServer` v4 → Unlock Millisecond Cross-Device Continuity & AI Sync
+
+- Using Doki across iPhone, Mac, and Apple TV? Self-host our tiny zero-dependency Python 3 + SQLite **`SyncServer` v4** (VPS + Cloudflare Tunnel recommended — see the [SyncServer Guide](SyncServer/README.md)).
+- Connect it in **Settings → Sync Center** (*Sync* on Mac) to sync exact playback timestamps, watch history, source subscriptions, danmaku offsets & filters, plus **layered AI sync** (AI preferences, character contracts, long-term bond memories, Japanese translation cache, unified chat timeline, and opt-in API key sync, off by default).
+
+---
+
+### Out-of-the-Box (Incomplete) vs. Fully Configured
+
+This side-by-side table shows exactly what you miss if you skip setup versus what unlocks once configured — if anything looks or behaves differently from the screenshots below, check the corresponding step here:
+
+| Feature Area | Out-of-the-Box (Unconfigured / Incomplete) | Fully Configured (Best Full Experience) | Setup Step |
+|---|---|---|---|
+| **Online Streaming & Playback** | ❌ **No online playback** (zero built-in sources; catalog browsing & Mac local video drag-and-drop only) | ✅ **Instant streaming everywhere**, background probing & progress-preserving source switching, smart OP/ED skip (post-credits aware), iPhone offline downloads | Step 1 (Source Subscription) |
+| **Artwork, 4K Stills & Ambient Tinting** | ⚠️ **Reduced visual fidelity**: basic Bangumi covers only — no textless 4K stills, episode stills, or official transparent logos | ✅ **Full cinema presentation**: TMDB textless 4K stills, episode stills, official title & 20 studio wordmarks, and full-page ambient color tinting (as seen in screenshots) | Step 2 (TMDB / Relay) |
+| **Live Danmaku & Hype Curves** | ❌ **No danmaku**, no seek-bar hype curves, no danmaku screenshots | ✅ **High-FPS DanDanPlay danmaku**: auto episode matching, subtitle-safe layout, per-source toggles & `±300s` offsets, burst folding, S/T conversion, keyword/regex filters, hype curves & danmaku screenshots | Step 3 (DanDanPlay / Relay) |
+| **Watchlist, Ratings & Studio Pilgrimage** | ⚠️ **Guest browsing only**: public charts, search & schedules work, but no synced watchlist, watched episodes, ratings, or studio progress | ✅ **Full Bangumi sync**: two-way watching/completed status, episode tracking, half-star ratings & reviews, plus live pilgrimage completion across 20 Studio Halls | Step 4 (Bangumi Sign-in) |
+| **AI Companion, AI Search & Translation** | ❌ **All AI features off**: no chat/watch-along/frame capture/micro-banter, keyword-only search, no Japanese synopsis/episode translation | ✅ **Full three-platform AI**: iPhone/Mac AI Companion, contracts & Tea Party, in-player frame watch-along, Apple TV AI Guide, associative AI Search (nicknames/memes/locations/OSTs), and full-site Japanese translation | Step 5 (AI API Key) |
+| **Cross-Device Continuity & AI Sync** | ⚠️ **Isolated devices**: progress, subscriptions, danmaku filters, and AI personas/memories stay local to each device | ✅ **Millisecond handoff**: sync playback seconds, history, source subscriptions, danmaku filters, AI personas/memories/translations/chat timeline & opt-in API keys | Step 6 (`SyncServer` v4) |
+| **Real-Time Upscaling (ArtCNN 2×) & Native UI** | ⚠️ Native Liquid Glass UI, schedules & GPU enhancer exist, but upscaling can only be tested on Mac local files without online sources | ✅ Full Apple Silicon **ArtCNN 2× real-time super-resolution**, light sharpening, debanding, HDR boost & live split-screen comparison for both online & local videos | Step 1 + Apple Silicon |
+| **Loading Speed & Reliability** | ⚠️ Direct upstream requests only — may occasionally load slowly or time out depending on network region | ✅ Optional **Cloudflare Relay** edge caching & Bangumi archive origin for fast, reliable artwork & search | Optional Cloudflare Relay |
 
 ### Platform Status, Priority & Installation Notes
 
-- **Maintenance Priority: `iPhone > Mac >> Apple TV`** — **iPhone** and **Mac** are the primary focus with fewer bugs and a more polished day-to-day experience. **Apple TV (tvOS)** is not a primary focus right now and may have more bugs; fixes will still arrive gradually, and if you urgently rely on Apple TV, feel free to pull the source code and submit a PR.
+- **Supported Devices**: iPhone (`iOS 26.0+`), Apple Silicon Mac (`macOS 26.0+`, `arm64`), and Apple TV (`tvOS 26.0+`). Dedicated iPad multi-column layout, Intel Macs, and non-Retina 1x displays are not currently targeted.
+- **Maintenance Priority: `iPhone > Mac >> Apple TV`** — **iPhone** and **Mac** are the primary focus with fewer bugs and a polished day-to-day experience. **Apple TV (tvOS)** is not a primary focus right now and may have more bugs; fixes will still arrive gradually, and PRs are very welcome if you urgently rely on Apple TV.
 - **Installation** — **Only macOS can be installed and used directly.** Both **iPhone** and **Apple TV** are not on the App Store and require sideloading or building/signing yourself with Xcode.
-- **AI Companion Scope** — **The AI Companion (*Doki-chan*) is currently iPhone-only** and is not yet available on Mac or Apple TV.
+- **Three-Platform AI Coverage** — **iPhone and Mac now share 100% parity for the full AI Companion suite** (unified chat timeline, character contracts, two-character Tea Party, AI Search, Japanese translation, and in-player frame watch-along). **Apple TV** ships a remote-friendly **10-foot AI suite** (QR phone key push, AI associative search, Japanese translation, micro-banter, and the in-player *AI Guide* tab).
 
 ---
 
 ## Screenshots
 
-> Every screenshot is captured from live **Bangumi + TMDB + DanDanPlay** data and automatically adapts to your GitHub Light / Dark theme.
+> Every screenshot is captured from **fully configured live data** (**Bangumi + TMDB + DanDanPlay + AI**) and automatically adapts to your GitHub Light / Dark theme.
 
 ### Apple TV (Living-Room 4K Cinema)
 
@@ -210,24 +278,25 @@ Every series paints the screen in its own ambient palette extracted from high-re
 - **Search everything in one place**: A single search concurrently finds **Anime, Studios, Voice Actors, Staff, and Characters**. Tap any voice actor or director to explore their complete career chronology.
 - **Broadcast calendars you'll actually enjoy opening**: A 4K theater lobby on Apple TV, a one-handed **radial fan date dial & glowing timeline** on iPhone, and an interactive **24-hour hover timeline & weekly matrix** on Mac.
 
-### 3. An AI Companion Who Actually Watches Anime With You (iPhone Only)
+### 3. Three-Platform AI Companion, Associative Search & Watch-Along
 
-- **Summon anywhere with frosted glass**: Tap the corner orb on Discover, Broadcast, Detail, or Studio pages — she already knows the show you're looking at, with no copy-pasting needed.
-- **Smart recommendations & watch-order guides**: Suggests shows tailored to your Bangumi watchlist, maps out *Main Series → Sequels → Movies* roadmaps, and returns tappable rich anime cards that jump straight to detail pages.
-- **Character contracts & Tea Party mode**: Chat with the built-in *Doki-chan*, form contracts with favorite anime characters with custom avatars, or invite two characters into a **Tea Party** together.
-- **In-player frame watch-along**: Capture the current video frame right inside the player to discuss a scene together. Bring your own API key for DeepSeek, OpenAI, Claude, Gemini, OpenAI-compatible gateways, or local Ollama — stored safely in your device Keychain.
+- **Context-aware everywhere (100% parity on iPhone & Mac)**: Summon the frosted-glass stage on iPhone or the sidebar main view & side `.inspector` drawer on Mac (with paste/drag image support) — backed by a **Muse-style unified timeline** with inline search and soft topic breaks, already aware of the anime or studio on screen.
+- **Tailored recommendations & rich archive cards**: Cross-references your full Bangumi watchlist to recommend shows, map *Main Series → Sequels → Movies* watch orders, and present tappable anime, cast, and studio archive cards.
+- **Character contracts, long-term memory & Tea Party mode**: Chat with *Doki-chan*, form contracts with favorite anime characters with custom avatars and persistent bond memories, or invite two characters into a **Tea Party** together.
+- **In-player frame watch-along, micro-banter & Apple TV 10-foot AI**: Capture video frames inside the player to discuss scenes together or enable subtle micro-banter bubbles. On Apple TV, push your API key by QR code from your phone to unlock the in-player **AI Guide** tab and micro-banter.
+- **AI Aggregated Search & one-tap Japanese translation**: Toggle the AI orb in search to find anime by **nicknames, plot descriptions, real-world pilgrimage spots, theme songs, quotes, or memes** — all grounded against real Bangumi entries. One-tap Japanese synopsis and full-season episode translation is built in across all platforms. Bring your own key for DeepSeek, OpenAI, Claude, Gemini, OpenAI-compatible gateways, or local Ollama (stored only in your Keychain).
 
 ### 4. Cinema Playback, Silky Danmaku & Real-Time Upscaling
 
-- **Thoughtful playback controls**: Automatic intro/outro skipping (while smartly preserving post-credits scenes), background source probing with seamless progress-preserving switching, gesture controls, A-B looping, frame stepping, external `.srt/.vtt` subtitles, and AirPlay. On iPhone, the seek bar weaves in a **live danmaku hype curve** so you can spot iconic moments instantly.
+- **Thoughtful, rock-solid playback**: Automatic intro/outro skipping (while smartly preserving post-credits scenes), background source probing with seamless progress-preserving switching, gesture controls, A-B looping, frame stepping, external `.srt/.vtt` subtitles, live-FPS freeze auto-recovery, and AirPlay. On iPhone, the seek bar weaves in a **live danmaku hype curve** so you can spot iconic moments instantly.
 - **High-FPS DanDanPlay danmaku**: Auto-matches episodes with smooth, subtitle-safe scrolling, per-source toggles and `±300s` timing offsets, burst deduplication, Traditional/Simplified conversion, and keyword/regex filters (*view-only across all platforms*).
 - **Make classic anime look crisp again**: Apple Silicon GPU-accelerated real-time enhancement offers **2× anime super-resolution (ArtCNN)**, light sharpening, debanding, and HDR tone boost — with live split-screen comparison so you can see the difference immediately.
 
 ### 5. Standalone Today, Seamlessly Synced Whenever You Want
 
-- **Zero backend required**: Works out of the box with no NAS or always-on PC. Sign in with **Bangumi** to sync watchlists, ratings, reviews, and watched episodes — or browse freely as a guest.
+- **Zero backend required**: No NAS or always-on PC needed — once your sources and credentials are configured, every device runs independently. Sign in with **Bangumi** for watchlists and ratings, or browse public charts as a guest.
 - **Open external subscriptions**: Zero built-in streaming rules. Paste any public HTTPS subscription URL (Doki, Kazumi, Animeko, or MacCMS) or open `doki://subscribe` preview links with full confirmation before adding.
-- **Optional millisecond cross-device sync**: Watching on Apple TV, iPhone, and Mac? Pair with our tiny zero-dependency `SyncServer` to keep exact playback timestamps, history, source subscriptions, and danmaku filters in sync across every screen.
+- **Optional millisecond cross-device & AI sync**: Watching across Apple TV, iPhone, and Mac? Pair with our tiny zero-dependency **`SyncServer` v4** to sync exact playback timestamps, history, source subscriptions, danmaku filters, plus **AI preferences, character contracts, bond memories, translations, chat timeline, and opt-in API key sync**.
 
 ---
 
@@ -235,59 +304,27 @@ Every series paints the screen in its own ambient palette extracted from high-re
 
 | Device | Status &amp; Installation | Best For | Signature Experience |
 |---|---|---|---|
-| **iPhone** (`iOS 26.0+`) | **Top Priority** · Fewer bugs<br/>Requires sideloading or Xcode signing | Commutes &amp; cozy watching | 4+1 Liquid Glass tab bar with floating search orb; **one-hand fan date dial**; dark Liquid Glass landscape player with **danmaku hype curve** &amp; touch gestures; **exclusive AI Companion**; **offline downloads with danmaku snapshots**; Home/Lock Widgets, Live Activities, airing reminders &amp; danmaku screenshots |
-| **Apple Silicon Mac** (`macOS 26.0+`) | **Primary Focus** · Fewer bugs<br/>**Direct install, ready to use** | Desktop multitasking | Native sidebar &amp; `Space` quick-look inspector; **24h Broadcast Desk** &amp; weekly matrix; **always-on-top floating mini player with danmaku**; menu bar tonight-airing companion; **drag local videos to attach danmaku**; Spotlight search &amp; full keyboard shortcuts |
-| **Apple TV** (`tvOS 26.0+`) | **Lower Priority** · May have more bugs (slow fixes, PRs welcome)<br/>Requires sideloading or Xcode signing | 4K couch cinema | Translucent sidebar &amp; effortless focus navigation; **4K Broadcast Cinema** with Play-button instant launch; native AVKit menus &amp; swipe-down *Chapters / Episode / Episodes* panels; TopShelf continue-watching; HLG HDR |
+| **iPhone** (`iOS 26.0+`) | **Top Priority** · Fewer bugs<br/>Requires sideloading or Xcode signing | Commutes &amp; cozy watching | 4+1 Liquid Glass tab bar with floating search orb; **one-hand fan date dial**; dark Liquid Glass landscape player with **danmaku hype curve**, touch gestures &amp; Liquid Glass AI watch-along drawer; **full AI Companion + AI Search**; **offline downloads with danmaku snapshots**; Home/Lock Widgets, Live Activities, airing reminders &amp; danmaku screenshots |
+| **Apple Silicon Mac** (`macOS 26.0+`) | **Primary Focus** · Fewer bugs<br/>**Direct install, ready to use** | Desktop multitasking | Native sidebar &amp; `Space` quick-look inspector; **24h Broadcast Desk** &amp; weekly matrix; **100% parity AI Companion suite** (sidebar view + `.inspector` drawer + 4-tab player AI watch-along &amp; upscaled frame capture + image paste/drop + AI Search); **always-on-top floating mini player with danmaku**; menu bar tonight-airing companion; **drag local videos to attach danmaku**; Spotlight search &amp; full keyboard shortcuts |
+| **Apple TV** (`tvOS 26.0+`) | **Lower Priority** · May have more bugs (slow fixes, PRs welcome)<br/>Requires sideloading or Xcode signing | 4K couch cinema | Translucent sidebar &amp; effortless focus navigation; **4K Broadcast Cinema** with Play-button instant launch; native AVKit menus &amp; swipe-down *Chapters / Episode / Episodes / **AI Guide*** panels; **10-foot AI suite** (QR phone key push, AI associative search, Japanese translation &amp; micro-banter); TopShelf continue-watching; HLG HDR |
 
 ---
 
-## Getting Started
+## Frequently Asked Questions (FAQ)
 
-### Supported Devices
+<details open>
+<summary><b>Expand / Collapse FAQ</b></summary>
 
-- **Supported**: Apple TV (`tvOS 26.0+`), iPhone (`iOS 26.0+`), Apple Silicon Mac (`macOS 26.0+`, `arm64`)
-- **Not currently targeted**: Dedicated iPad multi-column layout, Intel Macs, non-Retina 1x displays
-
-### Add Playback Sources in 10 Seconds
-
-The main Doki repo ships zero built-in site rules. A separately maintained public subscription feed is available at **[Yaronluo/doki-sources](https://github.com/Yaronluo/doki-sources)** — rule updates apply automatically when you refresh in-app, with no app rebuild needed:
-
-1. Open Doki → **Settings → Sources → Subscriptions → Add Subscription URL**
-2. Paste either URL below, tap **Fetch & Preview**, and confirm:
-
-```text
-# CDN Accelerated (jsDelivr, Recommended)
-https://cdn.jsdelivr.net/gh/Yaronluo/doki-sources@main/doki-sources.json
-
-# GitHub Raw (Fallback)
-https://raw.githubusercontent.com/Yaronluo/doki-sources/main/doki-sources.json
-```
-
-> **Tip**: On iPhone and Mac, you can also use the `doki://subscribe` deep links on [doki-sources](https://github.com/Yaronluo/doki-sources) for one-tap preview confirmation. Doki also natively supports community **Kazumi rule repos (`index.json`)**, **Animeko bundles**, and **MacCMS JSON** feeds.
-
-### Optional Services (100% Under Your Control)
-
-| Feature | How to Enable | Guide |
-|---|---|---|
-| **Online Playback Sources** | Add the [doki-sources](https://github.com/Yaronluo/doki-sources) URL above or any compatible HTTPS subscription feed | [Subscription Spec](Sources/OnlineRules/README.md) |
-| **Watchlist & Ratings** | Browse public catalogs with zero keys; sign in to Bangumi (email/OTP or personal token in system Keychain) to sync collections | [SETUP §3](docs/SETUP.md#3-服务凭据与账号) |
-| **HD Artwork & Danmaku** | Add your own TMDB / DanDanPlay credentials in *Settings → Custom Credential Overrides*, or host a personal Cloudflare Worker Relay | [Relay Config Template](docs/build-config.example.json) |
-| **AI Companion (iPhone Only)** | Add your own API key in iPhone *Settings → Companion* (DeepSeek / OpenAI / Claude / Gemini / local Ollama) | [Project Spec](docs/PROJECT_SPEC.md) |
-| **Cross-Device Sync (Optional)** | Self-host the zero-dependency Python 3 + SQLite `SyncServer` (VPS + Cloudflare Tunnel recommended) | [SyncServer Guide](SyncServer/README.md) |
-
-<details>
-<summary><b>Frequently Asked Questions (FAQ)</b></summary>
-
-- **Why are there no playback sources right after installing?**
-  The main Doki repository intentionally ships zero built-in streaming rules. Follow *Add Playback Sources in 10 Seconds* above to subscribe to [doki-sources](https://github.com/Yaronluo/doki-sources) or any compatible community feed (Kazumi / Animeko / MacCMS).
-- **Can I use Doki without Bangumi, TMDB, or DanDanPlay credentials?**
-  Yes. Public Bangumi catalogs, search, and broadcast schedules work out of the box with zero keys. Adding free personal TMDB / DanDanPlay keys (or a self-hosted Cloudflare Relay) unlocks full textless HD stills, studio wordmarks, and live danmaku.
+- **Why can't I stream episodes right after installing, and why does the app look different from the screenshots?**
+  Doki intentionally ships with zero built-in streaming rules and zero bundled TMDB / DanDanPlay / AI keys. Follow **[Read First: How to Unlock the Full Doki Experience](#read-first-how-to-unlock-the-full-doki-experience)** at the top to configure sources, TMDB, DanDanPlay, Bangumi, and AI for the full cinema experience shown in the screenshots — see the **[Version Comparison](#out-of-the-box-incomplete-vs-fully-configured)** table for exact differences.
+- **Can I run Doki without configuring any keys or accounts?**
+  Yes, it launches and lets you browse public Bangumi catalogs, search, and schedules (plus play local videos on Mac), but you will only experience the **incomplete version** without online streaming, 4K textless stills, live danmaku, watchlist sync, or AI features.
 - **How do I install Doki on Mac, iPhone, or Apple TV?**
   **macOS can be installed (or built from source) and used directly.** **iPhone** and **Apple TV** are not on the App Store and require sideloading or signing/building with Xcode using your own Apple Team ID.
-- **Do all three platforms share the same stability and maintenance pace?**
-  No. Maintenance priority is **iPhone > Mac >> Apple TV**: iPhone and Mac are the primary focus with fewer bugs, while Apple TV is lower priority and may currently have more bugs (fixes are still planned gradually; PRs are very welcome if you need Apple TV fixes urgently). The AI Companion is also currently iPhone-only.
+- **Do all three platforms share the same stability and AI capabilities?**
+  Maintenance priority is **iPhone > Mac >> Apple TV**: iPhone and Mac are the primary focus with fewer bugs, while Apple TV is lower priority and may currently have more bugs (fixes arrive gradually; PRs are very welcome). For AI, **both iPhone and Mac have 100% parity for the full AI Companion suite**, while Apple TV provides a remote-optimized 10-foot AI suite (QR key push, AI associative search, translation, micro-banter, and in-player AI Guide).
 - **Why does Doki require OS 26.0+ and skip iPad multi-column / Intel Macs?**
-  Doki's interface and video pipeline rely heavily on OS 26 Liquid Glass APIs and Apple Silicon Metal acceleration; keeping a focused baseline ensures native speed and polish across Apple TV, iPhone, and Apple Silicon Mac.
+  Doki's interface and video pipeline rely heavily on OS 26 Liquid Glass APIs and Apple Silicon Metal acceleration; keeping a focused baseline ensures native speed and polish across iPhone, Apple Silicon Mac, and Apple TV.
 - **Does Doki support posting danmaku, BitTorrent/magnet links, or Emby/Jellyfin/NAS?**
   No. Doki is designed as a lightweight, zero-backend anime client focused purely on viewing — danmaku posting, BT/PT, seeding, and server-side transcoding are intentionally out of scope.
 
@@ -380,7 +417,7 @@ chmod 600 .local/Signing.xcconfig
 | `App/tvOS` + `App/TopShelf` | Apple TV client and TopShelf extension |
 | `App/iOS` + `App/Widget` | iPhone client, Home/Lock Screen Widgets, and Live Activities |
 | `App/macOS` | Apple Silicon Mac desktop client and menu bar helper |
-| `App/AppleShared` | Shared iOS/macOS adapters (Metal shaders, dynamic tinting, `WKWebView` sniffer, danmaku screenshots, external subtitles) |
+| `App/AppleShared` | Shared iOS/macOS adapters (AI Companion UI, Metal shaders, dynamic tinting, `WKWebView` sniffer, danmaku screenshots, external subtitles) |
 | `Packages/DokiCore` | Domain models, Bangumi/TMDB/DanDanPlay clients, rule parser/matcher, and SQLite WAL persistence |
 | `Packages/DokiAppCore` | Platform-independent app and player state machines (zero SwiftUI/UIKit/AppKit dependencies) |
 | `Packages/DokiAI` | Multi-provider LLM client, SSE parser, GFM Markdown parser, and AI agent services |
@@ -388,7 +425,7 @@ chmod 600 .local/Signing.xcconfig
 | `Packages/DokiDanmaku` | Danmaku normalization, per-source offsets, track layout scheduler, and media clock smoothing |
 | `Packages/DokiUI` | Shared SwiftUI design tokens, dynamic color palettes, and animation primitives |
 | `Packages/DokiVideoEnhance` | Native FP16 Metal enhancement pipeline, ArtCNN tiled super-resolution, and HDR rendering |
-| `SyncServer/` | Optional zero-dependency Python 3 + SQLite WAL sync server (`/v2/sync`) |
+| `SyncServer/` | Optional zero-dependency Python 3 + SQLite WAL sync server (`/v2/sync`, including layered AI sync) |
 | `scripts/cloudflare/` | Optional Cloudflare Worker relay signing and edge SWR caching scripts |
 | `Sources/OnlineRules/` | External source subscription format specification (zero bundled site rules) |
 | `docs/` | Project specification, build/setup guide, and live handoff status |

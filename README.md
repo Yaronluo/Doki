@@ -6,14 +6,14 @@
 
 **把追番变成一场专属的 Apple 影院体验**
 
-*为 Apple TV、iPhone 与 Apple Silicon Mac 量身打造的原生追番客户端*
+*为 iPhone、Apple Silicon Mac 与 Apple TV 量身打造的原生追番客户端*
 
 <p>
   <b>简体中文</b> · <a href="README.en.md">English</a>
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/Platform-tvOS%2026%2B%20%7C%20iOS%2026%2B%20%7C%20macOS%2026%2B-0A84FF?style=flat-square&logo=apple&logoColor=white" alt="Platforms" />
+  <img src="https://img.shields.io/badge/Platform-iOS%2026%2B%20%7C%20macOS%2026%2B%20%7C%20tvOS%2026%2B-0A84FF?style=flat-square&logo=apple&logoColor=white" alt="Platforms" />
   <img src="https://img.shields.io/badge/Swift-6.0-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 6" />
   <img src="https://img.shields.io/badge/Design-Liquid%20Glass%20%26%20Metal-AF52DE?style=flat-square" alt="Liquid Glass & Metal" />
   <img src="https://img.shields.io/badge/Sources-Zero%20Built--in%20Rules-34C759?style=flat-square" alt="Zero Built-in Rules" />
@@ -21,10 +21,12 @@
 </p>
 
 <p>
+  <a href="#必看如何解锁完整功能与最佳体验">完整体验配置</a> ·
+  <a href="#开箱缺失版-vs-完整配置版对照">两版本对照</a> ·
   <a href="#界面预览">界面预览</a> ·
   <a href="#特色功能一览">特色功能</a> ·
   <a href="#三端专属体验">三端体验</a> ·
-  <a href="#上手与服务配置">上手使用</a> ·
+  <a href="#常见问题faq">常见问题</a> ·
   <a href="#参与开源共建与源码构建">参与开发</a> ·
   <a href="#致谢与免责声明">致谢与声明</a>
 </p>
@@ -33,26 +35,92 @@
 
 ---
 
-打开 **Doki**，就像推开一间专属于你的私人动画放映厅。
+打开 **Doki**，就像推开一间专属于你的私人动画放映厅——三端均基于 Apple **Liquid Glass** 与 **Metal** 从零原生打造，**不需要 NAS、不需要电脑常驻后台**，让你在 **iPhone**、**Apple Silicon Mac** 与 **Apple TV 4K** 上畅享高清无字剧照、动态氛围溶色、**Bangumi** 追番管理、高帧率 **弹弹play 弹幕**、**ArtCNN 2× 实时画质超分**，以及覆盖三端的 **AI 看板娘与聚合搜索**。
 
-每一部番剧都会随着高清剧照与海报自动晕染出独有的主题氛围色；从客厅里的 **Apple TV 4K**、随身携带的 **iPhone** 到书桌上的 **Mac**，三端都按各自最顺手的方式从零原生打造，完美融入 Apple **Liquid Glass** 液态玻璃质感。
+---
 
-**不需要 NAS、不需要电脑挂后台**——打开就能刷高分番剧、逛京都动画等厂牌殿堂、直连 **Bangumi** 管理追番与评分、看丝滑的 **弹弹play 弹幕**、开启 **实时画质超分**，iPhone 端还能随时唤出懂番的 **AI 看板娘** 陪你挑番、聊剧情、看新番。
+## 必看：如何解锁完整功能与最佳体验
 
-> [!NOTE]
-> **干净纯粹 · 零内置片源**：Doki 主仓库与开源源码**不包含任何真实在线视频站点规则**。你可以直接订阅独立维护的 [doki-sources](https://github.com/Yaronluo/doki-sources) 聚合仓库，或添加任意公开 HTTPS 聚合链接（兼容 Doki、Kazumi、Animeko 与苹果 CMS 格式），详见 [片源订阅指南](Sources/OnlineRules/README.md)。
+> [!IMPORTANT]
+> **请先完成下方配置再开始使用！**
+> Doki 是一款干净纯粹的开源纯客户端，**零内置任何真实片源站点规则、零内置第三方 API 密钥、零默认账号或云端服务器**。
+> **只有完成下方列出的配置步骤，你才能体验到 Doki 的完整全部功能，获得下文截图所展示的最佳影院使用体验；如果直接开箱不配置，你只能体验到缺失在线播放、高清无字剧照、实时弹幕、追番同步、AI 看板娘与跨端接力等核心能力的功能残缺版本。**
 
-### 使用前须知（平台优先级、安装方式与功能范围）
+按推荐顺序只需约 **3–5 分钟** 即可一次配齐（所有密钥与账号令牌均只保存在设备系统钥匙串，完全由你自己掌控）：
 
-- **维护优先级：`iPhone > Mac >> Apple TV`** — **iPhone 端**与 **Mac 端**是当前主力开发方向，Bug 较少、体验相对稳定；**Apple TV（tvOS）端**不是现阶段主力方向，当前 Bug 可能较多，后续仍会慢慢修复——如果你急需稳定使用 TV 端，欢迎自行拉取源码修复或提交 PR。
+### 第 1 步（核心必配）· 添加在线片源订阅 → 解锁在线追番播放
+
+Doki 主仓本身零内置片源。按下方步骤添加独立维护的公开聚合订阅 **[Yaronluo/doki-sources](https://github.com/Yaronluo/doki-sources)**（规则更新后刷新即可生效，无需重装 App）：
+
+1. 打开 Doki → **设置 → 片源与播放策略**（Apple TV 为 **播放源**）→ **添加聚合订阅链接**
+2. 复制下方任意一条链接粘贴，点击 **「获取并预览」** 确认即可全站起播：
+
+```text
+# 国内加速（jsDelivr，推荐）
+https://cdn.jsdelivr.net/gh/Yaronluo/doki-sources@main/doki-sources.json
+
+# GitHub Raw 原链（备选）
+https://raw.githubusercontent.com/Yaronluo/doki-sources/main/doki-sources.json
+```
+
+> **提示**：iPhone / Mac 也可在 [doki-sources 仓库页](https://github.com/Yaronluo/doki-sources) 通过 `doki://subscribe` 链接一键唤起预览；除官方聚合外，Doki 同样原生兼容社区 **Kazumi 规则仓（`index.json`）**、**Animeko 聚合包**与 **苹果 CMS JSON**，详见 [片源订阅规范](Sources/OnlineRules/README.md)。
+
+### 第 2 步（核心必配）· 配置 TMDB API Token → 解锁 4K 无字剧照、透明 Logo 与动态溶色
+
+1. 前往 [TMDB](https://www.themoviedb.org) 免费注册并进入 **设置 → API**，申请免费开发者权限，复制 **API Read Access Token**（以 `eyJ...` 开头的 v4 Bearer Token）。
+2. 打开 Doki → **设置 → 服务与凭据**（Mac 为 **服务**，Apple TV 为 **服务与连接**）→ **TMDB 图片增强**，粘贴保存并可点击「测试连接」验证。
+
+### 第 3 步（核心必配）· 配置弹弹play 凭据 → 解锁高帧率实时弹幕与高能曲线
+
+1. 前往 [弹弹play 开放平台](https://doc.dandanplay.com/open/) 免费申请个人使用的 `AppId` 与 `AppSecret`。
+2. 在同一设置页（**服务与凭据 / 服务 / 服务与连接**）的 **弹弹play 弹幕** 区域填入并保存即可自动匹配全站剧集弹幕。
+
+> **多设备省心方案（可选）**：如果你有多台 Apple 设备，或希望获得更快的边缘缓存加速，可花 5 分钟免费部署仓库自带的 **Cloudflare Worker Relay**（Workers 免费版每日 10 万次请求，详见 [CONTRIBUTING §3](CONTRIBUTING.md#3-tmdb-与弹弹play-配置直连--自建-cloudflare-relay) 与 [Relay 配置模板](docs/build-config.example.json)），统一代签 TMDB + 弹弹play 并加速 Bangumi，无需每台设备反复手填密钥。
+
+### 第 4 步（强烈推荐）· 登录 Bangumi 账号 → 解锁追番台账、评分与厂牌巡礼
+
+- 打开 Doki → **设置 → Bangumi**（Mac 为 **账号**，Apple TV 为 **Bangumi 账号**），使用原生邮箱验证码或个人令牌登录。
+- 登录后立即同步你的在看 / 想看 / 看过、分集已看进度、半星评分与短评，并在 20 家动画厂牌殿堂实时统计你的个人巡礼打卡进度（详见 [SETUP §3](docs/SETUP.md#3-服务凭据与账号)）。
+
+### 第 5 步（强烈推荐）· 配置 AI API Key → 解锁三端 AI 看板娘、AI 聚合搜索与日文翻译
+
+- 打开 Doki → **设置 → 看板娘**（Apple TV 支持用手机扫码一键推送 API Key，告别遥控器输入），填入你自己的 **DeepSeek / OpenAI / Claude / Gemini / OpenAI 兼容网关 / 本地 Ollama** 密钥。
+- 配置后立即解锁：iPhone & Mac **完整 AI 看板娘**（随时唤出聊番推番、角色契约、双角色茶话会、播放器截帧陪看与微吐槽）、Apple TV **客厅 AI 导览与微吐槽**、三端 **AI 聚合搜索**（外号、梗、圣地巡礼、主题曲、名台词都能联想直达），以及**全站日文简介与整季分集名一键翻译**。
+
+### 第 6 步（多设备进阶推荐）· 部署 `SyncServer` v4 → 解锁三端秒级跨端接力与 AI 同步
+
+- 如果你同时使用多台 Apple 设备（iPhone / Mac / Apple TV），可部署零外部依赖的 Python 3 + SQLite 轻量同步服务 **`SyncServer` v4**（推荐 VPS + Cloudflare Tunnel，详见 [SyncServer 部署手册](SyncServer/README.md)）。
+- 开启后在 **设置 → 同步中心**（Mac 为 **同步**）填入地址与设备令牌，即可毫秒同步精确播放秒数、观看历史、片源订阅、弹幕偏移与屏蔽词，以及 **AI 偏好、契约人设、长期羁绊记忆、日文译文缓存、主对话时间线**（还可按需单独开启 API Key 跨端同步，默认关闭）。
+
+---
+
+### 开箱缺失版 vs 完整配置版对照
+
+下面的对照表直观列出**「不配置直接用（开箱缺失版）」**与**「完成上述配置（完整体验版）」**的全部差异——如果你发现某些画面或按钮与截图不一致，通常就是对应配置尚未完成：
+
+| 体验维度 | 开箱默认版（未配置 / 功能缺失） | 完整配置版（完成上述配置 / 最佳体验） | 对应配置 |
+|---|---|---|---|
+| **在线追番与播放** | ❌ **无法在线播放**（零内置片源，点播放无可用源；仅能浏览资料或在 Mac 拖放本地视频） | ✅ **全站即点即播**、后台自动测速与保进度无缝换源、自动跳 OP/ED（防误跳彩蛋）、iPhone 离线缓存打包 | 第 1 步（片源订阅） |
+| **画质观感、剧照与氛围溶色** | ⚠️ **视觉大幅降级**：仅显示 Bangumi 基础封面，缺少无字 4K 剧照、分集剧照、官方作品与厂牌透明 Logo，影院感与动态溶色不完整 | ✅ **完整影院级视觉**：TMDB 无字 4K 剧照、分集剧照、官方作品 & 20 家厂牌透明 Logo 与整页实时动态氛围溶色（即下方截图真实效果） | 第 2 步（TMDB / Relay） |
+| **实时弹幕与高能曲线** | ❌ **无任何弹幕**，无进度条弹幕高能曲线，无法导出含弹幕截图 | ✅ **弹弹play 高帧率弹幕**：自动匹配剧集、字幕防挡、来源开关与 `±300s` 偏移、刷屏折叠、简繁转换、关键词/正则屏蔽、高能曲线与含弹幕截图 | 第 3 步（弹弹play / Relay） |
+| **追番管理与厂牌巡礼** | ⚠️ **仅游客浏览**：只能看公开榜单、搜索与放送表，无法记录/同步在看、看过、评分短评与厂牌打卡 | ✅ **完整个人追番台账**：双向同步 Bangumi 在看/想看/看过、分集进度、半星评分与短评，自动计算 20 家厂牌个人巡礼进度 | 第 4 步（Bangumi 登录） |
+| **AI 看板娘、AI 搜梗与日文翻译** | ❌ **AI 功能全关**：无看板娘陪聊/推番/角色契约/茶话会/截帧陪看，仅支持关键词常规搜索，日文简介与分集名无 AI 翻译 | ✅ **三端 AI 全面解锁**：iPhone/Mac 完整看板娘与播放器截帧陪看、Apple TV 客厅 AI 导览与微吐槽、外号/梗/圣地巡礼 AI 聚合搜索、全站日文简介与分集一键翻译 | 第 5 步（AI API Key） |
+| **跨设备无缝接力与 AI 同步** | ⚠️ **单机孤立**：iPhone、Mac、Apple TV 各自独立，换设备需手动找进度，片源、屏蔽词、AI 人设与对话无法互通 | ✅ **三端毫秒接力**：同步精确播放秒数、历史、片源订阅、弹幕屏蔽词、AI 偏好/契约人设/长期羁绊记忆/译文/主对话流与（可选）API Key | 第 6 步（SyncServer v4） |
+| **实时超分（ArtCNN 2×）与原生界面** | ⚠️ 原生液态玻璃界面、放送日历与超分引擎本身可用，但因无在线片源，仅能在 Mac 播本地视频时体验超分 | ✅ 在线番剧与本地视频全面启用 Apple Silicon **ArtCNN 2× 实时超分**、轻锐化、去色带、HDR 高光增强与实时分屏对比 | 第 1 步 + Apple Silicon |
+| **封面与搜索响应速度** | ⚠️ 纯直连上游公开接口，部分网络环境下可能偶发图片加载偏慢或超时 | ✅ 搭配可选 **Cloudflare Relay** 边缘缓存与 Bangumi 归档加速，剧照与检索毫秒响应 | 可选 Cloudflare Relay |
+
+### 使用前须知（支持设备、维护优先级与安装方式）
+
+- **支持设备**：全系 **iPhone（`iOS 26.0+`）**、**Apple Silicon Mac（`macOS 26.0+`，M 系列芯片）**、**Apple TV（`tvOS 26.0+`）**；暂未适配 iPad 专属多栏布局、Intel Mac 与非 Retina 屏。
+- **维护优先级：`iPhone > Mac >> Apple TV`** — **iPhone 端**与 **Mac 端**是当前主力开发方向，Bug 较少、体验稳定；**Apple TV（tvOS）端**不是现阶段主力方向，当前 Bug 可能较多，后续仍会慢慢修复——如果你急需稳定使用 TV 端，欢迎自行拉取源码修复或提交 PR。
 - **安装方式** — **目前只有 Mac 端可以直接安装即用**；**iPhone 端与 Apple TV 端**暂未上架 App Store，需要自行通过 Xcode 编译安装或使用侧载工具自签安装。
-- **AI 看板娘范围** — **AI 看板娘（Doki 酱）目前仅支持 iPhone 端**，Mac 端与 Apple TV 端暂未提供。
+- **三端 AI 覆盖说明** — **iPhone 端与 Mac 端已实现 100% 对等的完整 AI 看板娘套件**；**Apple TV 端**提供面向遥控器优化的**客厅 10-foot AI 套件**（扫码推密钥、AI 联想搜索、日文资料翻译、播放器微吐槽与 Info 面板「AI 导览」）。
 
 ---
 
 ## 界面预览
 
-> 全部截图均取自 **Bangumi + TMDB + 弹弹play** 真实联网数据，支持随 GitHub 浅色 / 深色主题自动切换。
+> 全部截图均取自**完成完整配置后的真实联网数据**（Bangumi + TMDB + 弹弹play + AI），支持随 GitHub 浅色 / 深色主题自动切换。
 
 ### Apple TV（客厅 4K 大屏）
 
@@ -210,84 +278,53 @@
 - **搜一次，找全所有关联**：统一搜索同时覆盖 **番剧 / 厂牌 / 声优 / 导演与制作人员 / 角色**；点进喜欢的声优或监督，沿着「影人编年史」按年份一路补完 TA 的全部作品。
 - **告别枯燥表格的放送日历**：三端各自重做放送页——Apple TV 是 **4K 客厅放映大厅**，iPhone 配有单手拨转的 **扇形日期转盘与发光时间轴**，Mac 配有鼠标滑过就能实时预览的 **24 小时放送光轨与一周排片矩阵**。
 
-### 3. 真正懂番的 AI 看板娘 & 陪看伴侣（目前仅支持 iPhone 端）
+### 3. 覆盖三端的 AI 看板娘、聚合搜索与陪看伴侣
 
-- **随时唤出，自带上下文**：从首页、放送、番剧详情或厂牌页右上角轻点图标即可拉出**全屏磨砂透底聊天舞台**，她直接知道你正在看哪部作品，无需手动报剧名。
-- **推番、排补番顺序、卡片直达**：可结合你的 Bangumi 追番记录为你挑番，自动梳理「本篇 → 续作 → 剧场版」入坑路线；回复中的推荐番剧与厂牌以精美卡片呈递，点一下直接跳进详情页。
-- **角色契约 & 双角色茶话会**：不仅内置贴心的「Doki 酱」，还可以与任意喜欢的动画角色签下「契约」、上传自定义头像，甚至同时邀请两位角色开启**茶话会**聊剧情。
-- **边看边聊的播放器陪看**：看番遇到名场面或没看懂的伏笔？在播放器里直接一键截帧发给看板娘一起聊；支持自由接入你自己的 DeepSeek、OpenAI、Claude、Gemini、兼容网关或本地 Ollama，API Key 仅存于系统钥匙串。
+- **随时唤出，自带页面上下文（iPhone & Mac 100% 对等）**：iPhone 顶栏轻点玻璃头像球拉出全屏磨砂聊天舞台，Mac 支持侧栏主视图与随页右侧 `.inspector` 抽屉（支持粘贴/拖放图片）；采用 **Muse 式全局单一主时间线**，支持原地轻搜索与软切新话题，她直接知道你正在看哪部作品或厂牌。
+- **推番、排补番顺序、融合档案卡直达**：结合你的 Bangumi 全量追番台账精准挑番与算交集，梳理「本篇 → 续作 → 剧场版」入坑路线；推荐的番剧、声优与厂牌以精美实图档案卡呈递，点一下直达详情页。
+- **角色契约、长期羁绊与双角色茶话会**：内置贴心的「Doki 酱」，也可与任意喜欢的动画角色签下「契约」、上传自定义头像并沉淀长期羁绊记忆，甚至同时邀请两位角色开启**茶话会**聊剧情。
+- **播放器截帧陪看、微吐槽 & Apple TV 客厅 AI**：看番遇到名场面或伏笔，在播放器里一键截帧发给看板娘一起聊，或开启轻盈的实时微吐槽气泡；Apple TV 支持手机扫码一键推送 API Key，提供 Info 面板第 4 Tab **「AI 导览」**与微吐槽。
+- **AI 聚合搜索 & 全站日文一键翻译**：开启搜索栏 AI 玻璃球，输入**外号、剧情描述、圣地巡礼地名、主题曲、名台词或梗**即可联想并经 Bangumi 实名核验直达条目；详情页与分集列表支持一键翻译日文简介与整季标题。支持 DeepSeek / OpenAI / Claude / Gemini / 兼容网关 / 本地 Ollama，API Key 仅存系统钥匙串。
 
 ### 4. 影院级沉浸播放、高帧率弹幕与老番超分
 
-- **顺手省心的播放体验**：支持自动跳过片头/片尾（智能识别片尾彩蛋不误跳）、播中后台自动测速与**保留进度无缝换源**、倍速与长按加速、A-B 循环、逐帧步进、外挂 `.srt/.vtt` 字幕以及系统隔空播放（AirPlay）。
-- **丝滑不遮挡的弹弹play 弹幕**：自动匹配对应剧集弹幕库，高帧率流畅渲染且智能避开底部字幕区；支持逐来源开关、微调时间偏移（`±300s`）、刷屏重复折叠、简繁转换以及关键词/正则屏蔽（专注安静观影，不提供发弹幕功能）。
+- **顺手稳定的播放体验**：支持自动跳过片头/片尾（智能识别片尾彩蛋不误跳）、播中后台自动测速与**保进度无缝换源**、倍速与长按加速、A-B 循环、逐帧步进、外挂 `.srt/.vtt` 字幕、实时帧率防定格自愈与系统隔空播放（AirPlay）。
+- **丝滑不遮挡的弹弹play 弹幕**：自动匹配对应剧集弹幕库，高帧率流畅渲染且智能避开底部字幕区；支持逐来源开关、微调时间偏移（`±300s`）、刷屏重复折叠、简繁转换以及关键词/正则屏蔽（专注安静观影，全端不提供发弹幕功能）。
 - **老番也能看清每一帧**：依托 Apple 芯片 GPU 硬件加速，播放时可实时开启**二次元 2× 超分辨率（ArtCNN）**、轻锐化、去色带与 HDR 高光增强，让 720P/1080P 老番画面瞬间清晰通透，还支持分屏实时对比前后效果。
 
 ### 5. 零后台即开即用，三端也能无缝接力
 
-- **日常零负担**：不需要 NAS，不需要在家挂电脑，装上就能直接用；绑定 **Bangumi** 即可同步你的在看、想看、看过、评分（支持半星）与短评，不想登录也能游客模式畅用。
-- **自由开放的片源订阅**：软件本身零内置片源，支持在设置里添加公开 HTTPS 聚合订阅链接，广泛兼容 **Doki 目录**、**Kazumi 规则**、**Animeko 聚合包**与 **苹果 CMS**，遇到不支持的格式自动宽容跳过；也支持 `doki://subscribe` 一键预览确认导入。
-- **三端进度无缝衔接（可选）**：同时拥有 Apple TV、iPhone 和 Mac？可选自建超轻量 `SyncServer`，让三端的精确播放秒数、历史记录、片源订阅与弹幕屏蔽词毫秒同步，在客厅看到一半，出门掏出手机接着看。
+- **日常零负担**：不需要 NAS，不需要在家挂电脑，配好片源与凭据即可独立运行；绑定 **Bangumi** 同步追番与评分，不想登录也能游客浏览。
+- **自由开放的片源订阅**：主仓零内置片源，支持添加公开 HTTPS 聚合订阅链接，广泛兼容 **Doki 目录**、**Kazumi 规则**、**Animeko 聚合包**与 **苹果 CMS**，遇到不支持格式自动宽容跳过；也支持 `doki://subscribe` 一键预览确认导入。
+- **三端进度与 AI 分层同步（可选）**：可选自建零依赖 `SyncServer` v4，让 Apple TV、iPhone 和 Mac 毫秒同步精确播放秒数、历史记录、片源订阅、弹幕屏蔽词，以及 **AI 偏好、契约人设、长期羁绊记忆、日文译文、主对话时间线与（默认关闭的可选）API Key**。
 
 ---
 
 ## 三端专属体验
 
-Doki 从不「一套界面硬套三个平台」，而是为客厅、掌心和书桌分别打磨最舒服的交互：
+Doki 从不「一套界面硬套三个平台」，而是为掌心、书桌和客厅分别打磨最舒服的原生交互：
 
 | 设备 | 当前状态与安装方式 | 最适合的场景 | 专属贴心设计 |
 |---|---|---|---|
-| **iPhone** (`iOS 26.0+`) | **第一主力** · Bug 较少<br/>需自行侧载 / Xcode 自签安装 | 通勤、睡前、随手追更 | 4+1 液态玻璃底部导航与独立悬浮搜索球；**单手扇形日期转盘**；横屏深色液态玻璃播放器（进度条融合**弹幕高能曲线**、滑动调光/音量/快进、长按 2×）；**独占 AI 看板娘**；**离线缓存连弹幕一起打包**；桌面/锁屏小组件、灵动岛、开播提醒与含弹幕截图 |
-| **Apple Silicon Mac** (`macOS 26.0+`) | **主力方向** · Bug 较少<br/>**直接安装即可使用** | 边工作边追番 / 桌面影音 | 原生分栏导航 + `Space` 空格键快速预览；**24h 广播导播台**与一周排片矩；**置顶悬浮带弹幕小窗**（多任务神技）；菜单栏常驻今晚新番助手；**拖进本地视频直接挂弹幕**；Spotlight 全局搜番与完整键盘快捷键 |
-| **Apple TV** (`tvOS 26.0+`) | **非主力维护** · Bug 可能较多（慢慢修，欢迎自提 PR）<br/>需自行侧载 / Xcode 自签安装 | 窝在沙发看 4K 大屏 | 极简透色侧栏与顺滑遥控器焦点流；**4K 放映大厅**按 Play 键直播；原生播放器传输栏菜单 + 方向下键呼出「章节 / 本集 / 选集」；主屏 TopShelf 续播直达；支持 HLG 高光增强 |
+| **iPhone** (`iOS 26.0+`) | **第一主力** · Bug 较少<br/>需自行侧载 / Xcode 自签安装 | 通勤、睡前、随手追更 | 4+1 液态玻璃底部导航与独立悬浮搜索球；**单手扇形日期转盘**；横屏深色液态玻璃播放器（进度条融合**弹幕高能曲线**、滑动调光/音量/快进、长按 2×、液态玻璃 AI 陪看抽屉）；**完整 AI 看板娘 + AI 聚合搜索**；**离线缓存连弹幕一起打包**；桌面/锁屏小组件、灵动岛、开播提醒与含弹幕截图 |
+| **Apple Silicon Mac** (`macOS 26.0+`) | **主力方向** · Bug 较少<br/>**直接安装即可使用** | 边工作边追番 / 桌面影音 | 原生分栏导航 + `Space` 空格键快速预览；**24h 广播导播台**与一周排片矩；**100% 对等 AI 看板娘套件**（侧栏主视图 + 随页 `.inspector` 抽屉 + 播放器 4-Tab AI 陪看/超分截帧 + 拖放传图 + AI 聚合搜索）；**置顶悬浮带弹幕小窗**；菜单栏常驻今晚新番助手；**拖进本地视频直接挂弹幕**；Spotlight 全局搜番与完整键盘快捷键 |
+| **Apple TV** (`tvOS 26.0+`) | **非主力维护** · Bug 可能较多（慢慢修，欢迎自提 PR）<br/>需自行侧载 / Xcode 自签安装 | 窝在沙发看 4K 大屏 | 极简透色侧栏与顺滑遥控器焦点流；**4K 放映大厅**按 Play 键直播；原生播放器传输栏菜单 + 方向下键呼出「章节 / 本集 / 选集 / **AI 导览**」；**客厅 10-foot AI 套件**（手机扫码一键推 API Key、AI 联想搜索、日文资料翻译与微吐槽）；主屏 TopShelf 续播直达；支持 HLG 高光增强 |
 
 ---
 
-## 上手与服务配置
+## 常见问题（FAQ）
 
-### 支持的设备与系统
+<details open>
+<summary><b>展开 / 收起常见问题解答</b></summary>
 
-- **支持**：Apple TV（`tvOS 26.0+`）、全系 iPhone（`iOS 26.0+`）、Apple Silicon Mac（`macOS 26.0+`，M 系列芯片）
-- **暂未适配**：iPad 专属多栏布局、Intel 芯片 Mac、非 Retina 屏
-
-### 10 秒添加在线片源
-
-Doki 主仓库本身不内置片源规则；我们提供了独立维护的公开聚合订阅仓库 **[Yaronluo/doki-sources](https://github.com/Yaronluo/doki-sources)**，规则更新后客户端直接刷新即可生效，无需重新安装 App：
-
-1. 打开 Doki → **设置 → 播放源 → 片源订阅 → 添加聚合订阅链接**
-2. 复制下方任意一条链接粘贴，点击**「获取并预览」**确认后即可立即使用：
-
-```text
-# 国内加速（jsDelivr，推荐）
-https://cdn.jsdelivr.net/gh/Yaronluo/doki-sources@main/doki-sources.json
-
-# GitHub Raw 原链（备选）
-https://raw.githubusercontent.com/Yaronluo/doki-sources/main/doki-sources.json
-```
-
-> **提示**：iPhone / Mac 也可以在 [doki-sources 仓库页](https://github.com/Yaronluo/doki-sources) 直接使用 `doki://subscribe` 链接一键唤起预览；除了官方聚合链接外，Doki 同样兼容社区现成的 **Kazumi 规则仓（`index.json`）**、**Animeko 聚合包**与 **苹果 CMS JSON**。
-
-### 按需开启各项服务（全部自主可控）
-
-| 想用什么功能 | 怎么配置 | 说明文档 |
-|---|---|---|
-| **在线播放片源** | 添加上方 [doki-sources](https://github.com/Yaronluo/doki-sources) 链接或任意兼容的 HTTPS 聚合订阅链接 | [片源订阅规范](Sources/OnlineRules/README.md) |
-| **追番同步 & 评分短评** | 打开即看公开榜单与资料；登录后同步 Bangumi 追番台账（支持邮箱验证码或个人令牌，存系统钥匙串） | [SETUP §3](docs/SETUP.md#3-服务凭据与账号) |
-| **高清剧照 & 弹幕** | 在「设置 → 自定义凭据覆盖」填入自有 TMDB / 弹弹play 密钥，或部署个人 Cloudflare Relay 代签与边缘缓存 | [Relay 配置模板](docs/build-config.example.json) |
-| **AI 看板娘（仅 iPhone 端）** | 在 iPhone 端「设置 → 看板娘」填入自有 API Key（支持 DeepSeek / OpenAI / Claude / Gemini / 本地 Ollama） | [功能规范](docs/PROJECT_SPEC.md) |
-| **三端秒级同步（可选）** | 部署零外部依赖的 Python 3 + SQLite 轻量同步服务 `SyncServer`（推荐 VPS + Cloudflare Tunnel） | [SyncServer 部署手册](SyncServer/README.md) |
-
-<details>
-<summary><b>常见问题（FAQ）</b></summary>
-
-- **装好打开后为什么搜不到在线播放源？**
-  Doki 主仓与开源代码本身不内置任何视频站点规则。按上方「10 秒添加在线片源」在设置中添加 [doki-sources](https://github.com/Yaronluo/doki-sources) 或任意社区兼容链接（Kazumi / Animeko / 苹果 CMS）即可。
-- **没有 Bangumi、TMDB 或弹弹play 账号/密钥也能用吗？**
-  可以。Bangumi 公开榜单、搜索与放送表无需登录即可直接浏览；填写免费的 TMDB Token 与弹弹play 密钥（或自建 Cloudflare Relay）后即可解锁完整无字高清剧照、厂牌 Logo 与实时弹幕。
+- **为什么刚装好打开后不能在线看番，画面和截图也不一样？**
+  因为 Doki 主仓库零内置真实视频站点规则，也不内置第三方 TMDB / 弹弹play / AI 密钥。请按页面最顶部的 **[完整体验配置](#必看如何解锁完整功能与最佳体验)** 完成片源订阅、TMDB、弹弹play、Bangumi 与 AI 配置即可获得与截图完全一致的完整体验；差异对照见上方 **[开箱缺失版 vs 完整配置版对照](#开箱缺失版-vs-完整配置版对照)**。
+- **不填任何密钥或账号也能用吗？**
+  可以打开，但只能体验**功能缺失版**：仅支持游客浏览 Bangumi 公开榜单、搜索与放送表（以及在 Mac 端拖放本地视频观看）。想要在线追番、看 4K 无字剧照、加载实时弹幕、同步追番进度或使用 AI 看板娘，请务必按顶部清单配齐对应项。
 - **目前怎么安装到 Mac / iPhone / Apple TV？**
   **Mac 端可以直接安装（或源码编译）即用**；**iPhone 端与 Apple TV 端**目前未上架 App Store，需要自行使用侧载工具（自签）或通过 Xcode 填入个人 Apple Team ID 编译安装。
-- **三个平台的稳定性和更新节奏一样吗？**
-  不一样。当前开发优先级为 **iPhone > Mac >> Apple TV**：iPhone 端与 Mac 端为主力方向，Bug 较少；Apple TV 端目前 Bug 可能较多且不是主力方向，但会慢慢持续修复。如果你急需稳定使用 TV 端，欢迎直接拉取源码自行修复或提交 PR。另外，AI 看板娘目前仅在 iPhone 端提供。
+- **三个平台的稳定性和 AI 支持一样吗？**
+  维护优先级为 **iPhone > Mac >> Apple TV**：iPhone 与 Mac 为主力方向、Bug 较少；Apple TV 端目前 Bug 可能较多且非主力方向，但会慢慢持续修复（急用欢迎拉源码自修或提 PR）。AI 能力方面，**iPhone 与 Mac 均已拥有 100% 对等的完整看板娘套件**，Apple TV 提供面向客厅遥控器优化的 10-foot AI 套件（扫码配密钥、AI 联想搜索、日文翻译、播放器 AI 导览与微吐槽）。
 - **为什么要求 OS 26.0+，且暂不支持 iPad 专属分栏或 Intel Mac？**
   三端核心界面深度使用 OS 26 原生 Liquid Glass 材质与 Apple Silicon Metal 实时画质增强管线，为了保持纯粹流畅的体验暂不维护旧系统与 Intel 分支。
 - **支持发弹幕、BT 磁力下载或连接 Emby / Jellyfin / NAS 吗？**
@@ -382,7 +419,7 @@ chmod 600 .local/Signing.xcconfig
 | `App/tvOS` + `App/TopShelf` | Apple TV 客户端与 TopShelf 扩展 |
 | `App/iOS` + `App/Widget` | iPhone 客户端、桌面/锁屏 Widget 与灵动岛 |
 | `App/macOS` | Apple Silicon Mac 桌面客户端与菜单栏助手 |
-| `App/AppleShared` | iOS/macOS 共享适配层（Metal 着色器、动态取色、`WKWebView` 嗅探、含弹幕截图、外挂字幕） |
+| `App/AppleShared` | iOS/macOS 共享适配层（AI 看板娘组件、Metal 着色器、动态取色、`WKWebView` 嗅探、含弹幕截图、外挂字幕） |
 | `Packages/DokiCore` | 领域模型、Bangumi/TMDB/弹弹play 客户端、片源规则解析与 SQLite WAL 持久化 |
 | `Packages/DokiAppCore` | 跨端应用与播放器状态机（零 SwiftUI/UIKit/AppKit 依赖） |
 | `Packages/DokiAI` | 多主流 LLM 协议客户端、SSE 流解析、Markdown 解析器与寻源/翻译工具 |
@@ -390,7 +427,7 @@ chmod 600 .local/Signing.xcconfig
 | `Packages/DokiDanmaku` | 弹幕规范化、来源分桶偏移、碰撞轨道调度与媒体时钟平滑 |
 | `Packages/DokiUI` | 跨端共享视觉组件、动态溶色与加载动效底座 |
 | `Packages/DokiVideoEnhance` | 原生 FP16 Metal 实时画质增强、ArtCNN 分块超分与 HDR 管线 |
-| `SyncServer/` | 可选零依赖 Python 3 + SQLite WAL 跨端同步服务端（`/v2/sync`） |
+| `SyncServer/` | 可选零依赖 Python 3 + SQLite WAL 跨端同步服务端（`/v2/sync`，含 AI 分层同步） |
 | `scripts/cloudflare/` | 可选 Cloudflare Worker 中继代签与边缘 SWR 缓存脚本 |
 | `Sources/OnlineRules/` | 片源聚合订阅格式规范文档（仓库零内置真实片源规则） |
 | `docs/` | 统一项目规范、构建配置手册与实时交付状态 |

@@ -2,6 +2,11 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-21）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2026-12-28 · DOCS-README-FULL-SETUP-001 · GitHub 中英文 README 置顶完整配置清单与版本对照表
+
+- 需求与改动：按用户要求更新 [`README.md`](../../README.md) 与 [`README.en.md`](../../README.en.md)，将「必看：如何解锁完整功能与最佳体验」的 6 步配置操作（片源订阅、TMDB Token、弹弹play 凭据 / 可选 Cloudflare Relay、Bangumi 登录、AI API Key、可选 `SyncServer` v4）和「开箱默认版（未配置/功能缺失）vs 完整配置版（最佳体验）」对照表置于页面最前，显式提示访客完成配置方能体验完整功能与最佳体验；同步修正已过时的「AI 看板娘仅限 iPhone」文案为三端现状（iPhone/Mac 100% 对等 + Apple TV 客厅 10-foot AI、AI 聚合搜索、全站日文翻译与 `SyncServer` v4 AI 分层同步）。
+- 验证：`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`local-cleanup.sh --check` 与 `acceptance.py check DOCS-README-FULL-SETUP-001` 全绿。
+
 ## 2026-12-28 · MAC-AI-ORB-PROMPT-001 · macOS 工具栏 AI 头像球比例对齐 iPhone 与双端 AI 搜索提示词统一
 
 - 需求与背景：用户截图反馈 macOS 搜索页两处问题：① 工具栏 AI 头像偏小（系统工具栏自动包裹 ~36pt 液态玻璃圆壳并带大内边距，内部仅 `22pt` 头像，占比仅 ~61%），希望对齐 iPhone 端满占比玻璃球观感并同步放大全站顶栏 AI 头像；② 开启 AI 搜索后搜索框提示词与 iPhone 端不一致且末尾被截断。
