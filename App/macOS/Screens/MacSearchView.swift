@@ -216,6 +216,25 @@ enum MacSearchLogic {
         }
         return original
     }
+
+    /// Mirrors `IOSSearchView.directSourceResultsBlock`: only render the direct-source
+    /// results area once the user has explicitly triggered direct source search
+    /// (loading, results, or an error for the active query), eliminating the idle
+    /// banner on normal/entity/empty search screens.
+    static func shouldShowDirectSourceResultsSection(
+        usesFixtures: Bool,
+        trimmedQuery: String,
+        isSearchingDirectSources: Bool,
+        directSourceSearchQuery: String,
+        directSourceSearchResultsCount: Int,
+        directSourceSearchError: String?
+    ) -> Bool {
+        guard !usesFixtures, !trimmedQuery.isEmpty else { return false }
+        let matchesQuery = directSourceSearchQuery == trimmedQuery
+        let hasResults = matchesQuery && directSourceSearchResultsCount > 0
+        let hasError = matchesQuery && directSourceSearchError != nil
+        return isSearchingDirectSources || hasResults || hasError
+    }
 }
 
 struct MacSearchView: View {
@@ -244,6 +263,7 @@ struct MacSearchView: View {
     @State private var followFilter: MacSearchFollowFilter = .all
     @State private var entitySort: MacSearchEntitySort = .relevance
     @State private var idleEntityShuffleSeed = 0
+    @Namespace private var scopeBarNamespace
 
     private var listMode: Bool {
         initialListMode ?? storedListMode
@@ -427,7 +447,6 @@ struct MacSearchView: View {
                     idleContent
                 } else {
                     scopePickerRow
-                        .padding(.horizontal, MacDiscoverPalette.horizontalInset)
                     resultsContent(metrics: metrics)
                 }
             }
@@ -543,27 +562,30 @@ struct MacSearchView: View {
 
             if !trimmedQuery.isEmpty {
                 let aiCount = model.ai.aiSearchEnabled ? model.displayedAISearchResults.count : 0
-                let totalText = if isAwaitingCurrentScope {
-                    "正在检索…"
-                } else if model.combinedSearchDisplayTotal == 0 && aiCount > 0 {
-                    "AI 联想 \(aiCount) 项"
-                } else {
-                    "共 \(model.combinedSearchDisplayTotal) \(model.searchScope.unitLabel)"
-                }
-                HStack(spacing: 6) {
-                    if model.isSearchingCurrentScope || isAwaitingCurrentScope {
+                if model.isSearchingCurrentScope || isAwaitingCurrentScope {
+                    HStack(spacing: 6) {
                         ProgressView()
                             .controlSize(.mini)
+                        Text("正在检索…")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
                     }
-                    Text(totalText)
-                        .font(.caption.weight(.medium))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(pillInactiveFill, in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(pillBorderColor(active: false), lineWidth: 0.75)
+                    }
+                } else if model.combinedSearchDisplayTotal == 0 && aiCount > 0 {
+                    Text("AI 联想 \(aiCount) 项")
+                        .font(.caption.weight(.medium).monospacedDigit())
                         .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(pillInactiveFill, in: Capsule())
-                .overlay {
-                    Capsule().strokeBorder(pillBorderColor(active: false), lineWidth: 0.75)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(pillInactiveFill, in: Capsule())
+                        .overlay {
+                            Capsule().strokeBorder(pillBorderColor(active: false), lineWidth: 0.75)
+                        }
                 }
             } else if model.popularSubjects.isEmpty {
                 HStack(spacing: 6) {
@@ -586,14 +608,34 @@ struct MacSearchView: View {
     }
 
     private var scopePickerRow: some View {
-        Picker("搜索范围", selection: $model.searchScope) {
-            ForEach(SearchScope.allCases) { scope in
-                Text(scope.title).tag(scope)
+        let showActiveCount = !isAwaitingCurrentScope && !model.isSearchingCurrentScope
+        let activeCount = model.combinedSearchDisplayTotal
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(SearchScope.allCases) { scope in
+                    let selected = model.searchScope == scope
+                    MacSearchScopePill(
+                        title: scope.title,
+                        count: (selected && showActiveCount) ? activeCount : nil,
+                        selected: selected,
+                        inactiveFill: pillInactiveFill,
+                        namespace: scopeBarNamespace
+                    ) {
+                        if reduceMotion {
+                            model.searchScope = scope
+                        } else {
+                            withAnimation(MacMotion.snappy) {
+                                model.searchScope = scope
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("search-scope-\(scope.rawValue)")
+                }
             }
+            .padding(.horizontal, MacDiscoverPalette.horizontalInset)
+            .padding(.vertical, 2)
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .frame(maxWidth: 460)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("search-scope-picker")
     }
 
@@ -613,6 +655,9 @@ struct MacSearchView: View {
             }
             if !next {
                 model.resetAISearchState()
+            } else if !model.usesFixtures && !model.ai.isActiveProviderReady {
+                MacSettingsRouter.shared.select(.ai)
+                openSettings()
             }
         }
     }
@@ -1421,14 +1466,22 @@ struct MacSearchView: View {
     @ViewBuilder
     private var directSourceResultsSection: some View {
         let trimmed = model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !model.usesFixtures, !trimmed.isEmpty, !model.onlineRules.isEmpty {
-            let matching = model.directSourceSearchQuery == trimmed ? model.directSourceSearchResults : []
+        let matching = model.directSourceSearchQuery == trimmed ? model.directSourceSearchResults : []
+        let shouldShow = MacSearchLogic.shouldShowDirectSourceResultsSection(
+            usesFixtures: model.usesFixtures,
+            trimmedQuery: trimmed,
+            isSearchingDirectSources: model.isSearchingDirectSources,
+            directSourceSearchQuery: model.directSourceSearchQuery,
+            directSourceSearchResultsCount: matching.count,
+            directSourceSearchError: model.directSourceSearchError
+        )
+        if shouldShow {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
                     Label("片源直搜", systemImage: "antenna.radiowaves.left.and.right")
                         .font(.subheadline.weight(.semibold))
                     Spacer(minLength: 0)
-                    Button(model.isSearchingDirectSources ? "搜索中…" : (matching.isEmpty ? "直搜已订阅片源" : "重新直搜")) {
+                    Button(model.isSearchingDirectSources ? "搜索中…" : "重新直搜") {
                         Task { await model.searchDirectSources(query: trimmed) }
                     }
                     .buttonStyle(.bordered)
@@ -2732,5 +2785,69 @@ private struct MacSearchEntityTileCard: View {
         .simultaneousGesture(TapGesture().onEnded { onNavigate() })
         .macDebouncedHover(isHovering: $hovering)
         .accessibilityIdentifier("search-entity-\(entity.id)")
+    }
+}
+
+private struct MacSearchScopePill: View {
+    let title: String
+    let count: Int?
+    let selected: Bool
+    let inactiveFill: Color
+    let namespace: Namespace.ID
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(title)
+                    .font(.subheadline.weight(selected ? .semibold : .medium))
+                    .lineLimit(1)
+
+                if let count {
+                    Text("\(count)")
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .contentTransition(.numericText())
+                        .foregroundStyle(MacDesignTokens.ctaText(for: scheme).opacity(0.78))
+                }
+            }
+            .foregroundStyle(selected ? MacDesignTokens.ctaText(for: scheme) : .primary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background {
+                ZStack {
+                    Capsule().fill(
+                        hovering && !selected
+                            ? MacDesignTokens.surface2(for: scheme, reduceTransparency: reduceTransparency)
+                            : inactiveFill
+                    )
+                    if selected {
+                        Capsule()
+                            .fill(MacDesignTokens.ctaFill(for: scheme))
+                            .shadow(
+                                color: .black.opacity(scheme == .dark ? 0.28 : 0.12),
+                                radius: 5,
+                                y: 1.5
+                            )
+                            .matchedGeometryEffect(id: "mac-search-scope-selection", in: namespace)
+                    }
+                }
+            }
+            .overlay {
+                if !selected {
+                    Capsule().strokeBorder(
+                        MacDesignTokens.hairline(for: scheme, hovering: hovering),
+                        lineWidth: 0.75
+                    )
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.96))
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

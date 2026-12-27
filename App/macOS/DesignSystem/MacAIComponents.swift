@@ -427,7 +427,13 @@ struct MacAIToolbarButton: View {
     }
 }
 
-/// Native macOS 26 toolbar toggle for AI Search in `MacSearchView`.
+/// Native macOS 26 avatar-only toolbar toggle for AI Search in `MacSearchView`.
+///
+/// Mirrors `MacAIToolbarButton` (24×24 native circular Liquid Glass orb) and
+/// `IOSAISearchToggleToolbarButton` (muted low-saturation standby portrait when
+/// OFF, full-color portrait + sakura-iris gradient rim + compact sparkle badge
+/// and aura ring while searching when ON, with sparkle fallback when no avatar
+/// is set).
 struct MacAISearchToggleToolbarButton: View {
     let persona: AIPersona
     let isEnabled: Bool
@@ -456,49 +462,53 @@ struct MacAISearchToggleToolbarButton: View {
         .accessibilityIdentifier(accessibilityIdentifier)
     }
 
+    @ViewBuilder
     private var labelContent: some View {
-        let accent = MacDesignTokens.accent(for: scheme)
-        return HStack(spacing: 5.5) {
-            if isEnabled && isSearching {
-                ProgressView()
-                    .controlSize(.mini)
-                    .tint(accent)
-            } else if hasPersonaAvatar {
-                SharedAIAvatar(persona: persona, size: 17)
-                    .saturation(isEnabled ? 1.0 : 0.18)
-                    .opacity(isEnabled ? 1.0 : 0.72)
+        if hasPersonaAvatar {
+            ZStack {
+                SharedAIAvatar(persona: persona, size: 22)
+                    .saturation(isEnabled ? 1.0 : 0.14)
+                    .opacity(isEnabled ? 1.0 : 0.68)
                     .overlay {
                         Circle().strokeBorder(
                             isEnabled
                                 ? AnyShapeStyle(SharedAITheme.sparkleGradient)
-                                : AnyShapeStyle(Color.primary.opacity(0.14)),
+                                : AnyShapeStyle(scheme == .dark ? Color.white.opacity(0.20) : Color.black.opacity(0.10)),
                             lineWidth: isEnabled ? 1.35 : 0.65
                         )
                     }
-                    .overlay(alignment: .bottomTrailing) {
-                        if isEnabled {
-                            Circle()
-                                .fill(SharedAITheme.sparkleGradient)
-                                .frame(width: 6.5, height: 6.5)
-                                .overlay {
-                                    Circle().strokeBorder(
-                                        scheme == .dark ? Color(dokiHex: "1C1C22") : Color.white,
-                                        lineWidth: 1
-                                    )
-                                }
-                                .offset(x: 1, y: 1)
+                    .overlay {
+                        if isEnabled && isSearching {
+                            SharedAIAvatarAuraRing(size: 20, isActive: true)
                         }
                     }
-            } else {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(isEnabled ? AnyShapeStyle(SharedAITheme.sparkleGradient) : AnyShapeStyle(.secondary))
-                    .symbolEffect(.pulse, isActive: isEnabled && isSearching && !reduceMotion)
+                    .overlay(alignment: .bottomTrailing) {
+                        if isEnabled {
+                            ZStack {
+                                Circle()
+                                    .fill(SharedAITheme.sparkleGradient)
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 5, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                            .frame(width: 9, height: 9)
+                            .overlay {
+                                Circle().strokeBorder(
+                                    scheme == .dark ? Color(dokiHex: "1C1C22") : Color.white,
+                                    lineWidth: 1
+                                )
+                            }
+                            .offset(x: 1, y: 1)
+                        }
+                    }
             }
-
-            Text("AI 搜索")
-                .font(.system(size: 12, weight: isEnabled ? .semibold : .medium))
-                .foregroundStyle(isEnabled ? accent : Color.primary)
+            .frame(width: 24, height: 24)
+        } else {
+            Image(systemName: "sparkles")
+                .font(.system(size: 13.5, weight: isEnabled ? .semibold : .medium))
+                .foregroundStyle(isEnabled ? AnyShapeStyle(SharedAITheme.sparkleGradient) : AnyShapeStyle(.secondary))
+                .symbolEffect(.pulse, isActive: isEnabled && isSearching && !reduceMotion)
+                .frame(width: 24, height: 24)
         }
     }
 }

@@ -351,6 +351,8 @@ final class BrowseRenderingSnapshotTests: XCTestCase {
             (NSSize(width: 1200, height: 780), .light, "治愈", .all, true, "results-list-light"),
             (NSSize(width: 1200, height: 780), .light, "治愈", .subjects, false, "results-grid-light"),
             (NSSize(width: 1200, height: 780), .light, "京都动画", .all, true, "all-studio-light"),
+            (NSSize(width: 1200, height: 780), .light, "花泽香菜", .all, true, "all-va-light"),
+            (NSSize(width: 1200, height: 780), .dark, "花泽香菜", .all, true, "all-va-dark"),
             (NSSize(width: 1200, height: 780), .dark, "京都", .studios, true, "studios-dark"),
             (NSSize(width: 1200, height: 780), .light, "花泽香菜", .voiceActors, true, "voice-actors-light"),
             (NSSize(width: 1200, height: 780), .dark, "芙莉莲", .characters, false, "characters-grid-dark"),

@@ -413,6 +413,69 @@ final class BrowseModelTests: XCTestCase {
         )
         XCTAssertNil(MacSearchLogic.secondaryTitle(for: sameTitle))
 
+        // Direct source results section stays hidden at rest (parity with iPhone),
+        // rendering only once triggered (loading, matching results, or error).
+        XCTAssertFalse(
+            MacSearchLogic.shouldShowDirectSourceResultsSection(
+                usesFixtures: false,
+                trimmedQuery: "高桥李依",
+                isSearchingDirectSources: false,
+                directSourceSearchQuery: "",
+                directSourceSearchResultsCount: 0,
+                directSourceSearchError: nil
+            )
+        )
+        XCTAssertFalse(
+            MacSearchLogic.shouldShowDirectSourceResultsSection(
+                usesFixtures: true,
+                trimmedQuery: "高桥李依",
+                isSearchingDirectSources: true,
+                directSourceSearchQuery: "高桥李依",
+                directSourceSearchResultsCount: 2,
+                directSourceSearchError: nil
+            )
+        )
+        XCTAssertTrue(
+            MacSearchLogic.shouldShowDirectSourceResultsSection(
+                usesFixtures: false,
+                trimmedQuery: "冷门番",
+                isSearchingDirectSources: true,
+                directSourceSearchQuery: "冷门番",
+                directSourceSearchResultsCount: 0,
+                directSourceSearchError: nil
+            )
+        )
+        XCTAssertTrue(
+            MacSearchLogic.shouldShowDirectSourceResultsSection(
+                usesFixtures: false,
+                trimmedQuery: "冷门番",
+                isSearchingDirectSources: false,
+                directSourceSearchQuery: "冷门番",
+                directSourceSearchResultsCount: 3,
+                directSourceSearchError: nil
+            )
+        )
+        XCTAssertFalse(
+            MacSearchLogic.shouldShowDirectSourceResultsSection(
+                usesFixtures: false,
+                trimmedQuery: "新关键词",
+                isSearchingDirectSources: false,
+                directSourceSearchQuery: "冷门番",
+                directSourceSearchResultsCount: 3,
+                directSourceSearchError: "尚未启用任何在线片源订阅"
+            )
+        )
+        XCTAssertTrue(
+            MacSearchLogic.shouldShowDirectSourceResultsSection(
+                usesFixtures: false,
+                trimmedQuery: "冷门番",
+                isSearchingDirectSources: false,
+                directSourceSearchQuery: "冷门番",
+                directSourceSearchResultsCount: 0,
+                directSourceSearchError: "尚未启用任何在线片源订阅"
+            )
+        )
+
         let diffTitle = Subject(
             id: "diff",
             bgmSubjectId: 2,
