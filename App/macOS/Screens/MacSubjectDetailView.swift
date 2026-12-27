@@ -440,6 +440,21 @@ struct MacSubjectDetailView: View {
                     quickPlayLabel: watchAction.episode.map { "继续\(model.episodeShortLabel(for: $0, in: subject))" },
                     onQuickPlay: watchAction.episode.map { ep in
                         { model.presentPlayer(for: subject, episode: ep) }
+                    },
+                    aiButton: {
+                        MacAIToolbarButton(
+                            persona: model.ai.activePersona,
+                            isStreaming: model.ai.isStreaming,
+                            helpText: "结合当前作品向 \(model.ai.activePersona.name) 提问 (⌘J)",
+                            accessibilityIdentifier: "detail-ask-ai"
+                        ) {
+                            let ctx = model.aiPageContext(for: subject)
+                            if let openAIContext {
+                                openAIContext(ctx)
+                            } else {
+                                NotificationCenter.default.post(name: .dokiMacOpenAIContext, object: ctx)
+                            }
+                        }
                     }
                 ) {
                     if !sortedEpisodes.isEmpty {
@@ -461,20 +476,6 @@ struct MacSubjectDetailView: View {
                         }
                         .help("离线缓存")
                         .accessibilityIdentifier("detail-offline-menu")
-                    }
-
-                    MacAIToolbarButton(
-                        persona: model.ai.activePersona,
-                        isStreaming: model.ai.isStreaming,
-                        helpText: "结合当前作品向 \(model.ai.activePersona.name) 提问 (⌘J)",
-                        accessibilityIdentifier: "detail-ask-ai"
-                    ) {
-                        let ctx = model.aiPageContext(for: subject)
-                        if let openAIContext {
-                            openAIContext(ctx)
-                        } else {
-                            NotificationCenter.default.post(name: .dokiMacOpenAIContext, object: ctx)
-                        }
                     }
 
                     moreMenu(subject: subject, primaryEpisode: primaryEpisode)

@@ -77,6 +77,7 @@ public enum SearchScope: String, CaseIterable, Identifiable, Hashable, Codable, 
     }
 
     public static let searchPrompt = "搜索番剧、声优、制作人员、厂牌或角色"
+    public static let aiSearchPrompt = "AI 聚合搜索已开启 · 外号、中文名、描述"
 
     public var includesSubjects: Bool {
         self == .all || self == .subjects

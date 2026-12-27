@@ -411,7 +411,7 @@ struct IOSSearchView: View {
             text: $model.searchQuery,
             placement: .navigationBarDrawer(displayMode: .always),
             prompt: model.ai.aiSearchEnabled
-                ? "AI 聚合搜索已开启 · 外号、中文名、描述"
+                ? SearchScope.aiSearchPrompt
                 : SearchScope.searchPrompt
         )
         .toolbar {

@@ -468,7 +468,7 @@ struct MacSearchView: View {
         .searchable(
             text: $model.searchQuery,
             placement: .toolbar,
-            prompt: model.ai.aiSearchEnabled ? "AI 联想：地名、歌曲、梗、声优或番名…" : SearchScope.searchPrompt
+            prompt: model.ai.aiSearchEnabled ? SearchScope.aiSearchPrompt : SearchScope.searchPrompt
         )
         .toolbar {
             if !trimmedQuery.isEmpty {
@@ -479,6 +479,7 @@ struct MacSearchView: View {
             ToolbarItem(placement: .primaryAction) {
                 aiSearchToggleButton
             }
+            .sharedBackgroundVisibility(.hidden)
         }
         .accessibilityIdentifier("search-root")
         .task {

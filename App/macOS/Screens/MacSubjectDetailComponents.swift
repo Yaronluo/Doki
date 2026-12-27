@@ -842,11 +842,12 @@ struct MacDetailTagChip: View {
 /// Isolates `isScrolledPastHeader` inside a leaf `ViewModifier` so crossing the
 /// banner scroll threshold only updates the window toolbar title/background and
 /// compact play CTA without re-evaluating `MacSubjectDetailView.body`.
-struct MacSubjectDetailScrollChromeModifier<Trailing: View>: ViewModifier {
+struct MacSubjectDetailScrollChromeModifier<Trailing: View, StandaloneAI: View>: ViewModifier {
     let title: String
     let threshold: CGFloat
     let quickPlayLabel: String?
     let onQuickPlay: (() -> Void)?
+    @ViewBuilder let aiButton: () -> StandaloneAI
     @ViewBuilder let trailingItems: () -> Trailing
 
     @Environment(\.dokiReduceMotion) private var reduceMotion
@@ -881,6 +882,10 @@ struct MacSubjectDetailScrollChromeModifier<Trailing: View>: ViewModifier {
                         }
                         trailingItems()
                     }
+                    ToolbarItem(placement: .primaryAction) {
+                        aiButton()
+                    }
+                    .sharedBackgroundVisibility(.hidden)
                 }
             }
             .overlay(alignment: .topTrailing) {
@@ -894,6 +899,7 @@ struct MacSubjectDetailScrollChromeModifier<Trailing: View>: ViewModifier {
                             .font(.caption.weight(.semibold))
                         }
                         trailingItems()
+                        aiButton()
                     }
                     .padding(.top, 10)
                     .padding(.trailing, 14)

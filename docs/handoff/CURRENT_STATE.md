@@ -1,6 +1,6 @@
 # 当前状态（唯一实时事实摘要）
 
-> 最后更新：2026-12-27（`AI-SYNC-001` 落地三端 AI 全量分层跨端同步与可选自建服务器 API Key 同步（ADR-306）：扩展 SyncServer v4 `/v2/sync` 与 `PreferenceSyncKind` 新增 `ai_settings` / `ai_persona` / `ai_memory` / `ai_translation` / `ai_message` / `ai_timeline_meta` / `ai_api_key`（删除记录同步擦除服务端 `payload_json`）；客户端实现人设头像压缩、聊天消息去原图 base64 与 300 条窗口/清空水位线/流式防覆写、500 条译文缓存复用、老设备升级一次性历史回填（`seedExistingAIDataForPreferenceSyncIfNeeded`）与本地备份 v3；API Key 同步默认关闭，按真实保存时间戳而非点开关时间裁决冲突，支持云端优先导入横幅（云端清空自动隐藏）、换服自动关闭防泄密、清除云端密钥绝不误删任何设备本机钥匙串；SyncServer 14/14、主机 927/927、macOS 6/6、iOS 1/1、tvOS 7/7 与三端浅/深色快照实看全绿）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
+> 最后更新：2026-12-28（`MAC-AI-ORB-PROMPT-001` 统一 iOS/macOS 搜索框开启 AI 后的占位词至共享常量 `SearchScope.aiSearchPrompt`（`AI 聚合搜索已开启 · 外号、中文名、描述`），并将 macOS 搜索页、详情页、厂牌页与放送页顶栏独立 AI 头像球升级为对标 iPhone 83% 满占比的 `36×36pt` 液态玻璃球 / `30×30pt` 头像（搭配 `.sharedBackgroundVisibility(.hidden)` 消除系统多余内边距，详情/厂牌/放送侧栏抽屉内 `MacInColumnGlassActionBar` 自动切紧凑 `24pt`）；共享包主机 928/928、macOS 定向单测/快照与 `cua-driver` 6 张真实联网终图、iOS `AICompanionIOSTests` 15/15 全绿）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
 
 ## 1. 三端与共享模块状态
 
@@ -23,6 +23,7 @@
 
 | 日期 | 任务 ID | 状态 | 一句话摘要 | 详情 |
 |---|---|---|---|---|
+| 2026-12-28 | `MAC-AI-ORB-PROMPT-001` | `verified` | 统一 iOS/macOS 开启 AI 搜索提示词至 `DokiCore` 共享常量 `SearchScope.aiSearchPrompt`，并将 macOS 全站顶栏独立 AI 头像球升级为对标 iPhone 占比的 `36×36pt` 液态玻璃球 / `30×30pt` 头像（`.sharedBackgroundVisibility(.hidden)` 去系统多余内边距，`MacInColumnGlassActionBar` 自动切紧凑 `24pt`）；主机 928/928、iOS 15/15、macOS 定向单测/快照与 `cua-driver` 6 张真实联网终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-27 | `AI-SYNC-001` | `verified` | 落地三端 AI 分层跨端同步与可选自建服务器 API Key 同步（ADR-306）：SyncServer v4 新增 7 项 AI 同步 kind（删除即擦除 `payload_json`），覆盖非敏感 AI 偏好、契约人设（头像 ≤128 KB 压缩）、长期羁绊记忆、日文资料译文缓存（500 条）、主时间线对话与清空水位线（去原图 base64/300 条窗口/流式防覆写/tvOS 默认关）、老设备升级一次性历史回填，以及默认关闭的可选 API Key 同步（按真实保存时间裁决、云端优先导入横幅自动显隐、换服自动关闭、清除云端绝不误删各端本机钥匙串），同步升级本地备份 v3；SyncServer 14/14、主机 927/927、macOS 6/6、iOS 1/1、tvOS 7/7 与三端浅/深色快照实看全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-27 | `MAC-SEARCH-UI-POLISH-001` | `verified` | 重设计 macOS 搜索页三处体验问题：工具栏 `MacAISearchToggleToolbarButton` 改为与 iPhone / Mac 全站一致的 24×24 纯头像玻璃球（低饱和待机 / 全彩樱紫描边与小星标 / 检索呼吸环，未配置直达设置）；搜索范围栏由默认 `NSSegmentedControl` 升级为高对比单色滑动胶囊条 `MacSearchScopePill`（内置计数、去标题重复计数胶囊）；同步 iPhone `IOS-SEARCH-EMPTY-POLISH-001` 移除常驻「片源直搜」空闲条（仅 0 结果/报错主动点击后按需展开）；`DokiMacTests` 15/15、13 张浅/深色离线快照与 `cua-driver` 后台真实联网实图实看全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-27 | `VIDEO-FREEZE-FIX-001` | `verified` | 根治三端播放「画面定格但声音继续、手动拉进度条才恢复」：移除 iOS/macOS 关闭画质增强时常驻 `AVPlayerItemVideoOutput`（改为截图/AI 截帧按需临时挂卸回归纯原生零拷贝通道），新增零侵入 `VideoFreezeRescueTracker`（`AVPlayerItemTrack.currentVideoFrameRate` 实时帧率跌零 + `numberOfDroppedVideoFrames` 突增双信号）自动触发正向容差原位微 Seek 与去广告降级自愈，修正 `HLSManifestFilter` 视频 PES PTS 解析与 1.0× 音频算法，补齐 `VideoEnhancementSession` 帧停更自动退回原生层看门狗与 iOS 前后台/PiP/媒体服务重置保护；主机 365/365、iOS 9/9 + 实播录屏终图实看、macOS 15/15、tvOS 9/9 全绿 | [WORK_LOG](WORK_LOG.md) |

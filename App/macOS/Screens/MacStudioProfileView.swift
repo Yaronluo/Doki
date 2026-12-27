@@ -286,6 +286,7 @@ struct MacStudioProfileView: View {
                         }
                     }
                 }
+                .sharedBackgroundVisibility(.hidden)
             }
         }
         .overlay(alignment: .topTrailing) {

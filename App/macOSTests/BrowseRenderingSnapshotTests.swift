@@ -618,7 +618,7 @@ final class BrowseRenderingSnapshotTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(MacDesignTokens.hoverDwellMilliseconds, 80)
         XCTAssertNil(MacMotion.resolve(MacMotion.micro, reduceMotion: true))
         XCTAssertNotNil(MacMotion.resolve(MacMotion.micro, reduceMotion: false))
-        XCTAssertEqual(MacSettingsTab.allCases.count, 7)
+        XCTAssertEqual(MacSettingsTab.allCases.count, 8)
         XCTAssertEqual(MacSettingsRouter.tab(for: .sourceSettings), .playback)
         XCTAssertEqual(MacSettingsRouter.tab(for: .integrationSettings), .services)
         XCTAssertEqual(MacSettingsRouter.tab(for: .progressSyncSettings), .sync)

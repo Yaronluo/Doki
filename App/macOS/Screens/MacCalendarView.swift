@@ -426,6 +426,7 @@ struct MacCalendarView: View {
                         }
                     }
                 }
+                .sharedBackgroundVisibility(.hidden)
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button {
                         withAnimation(reduceMotion ? nil : MacMotion.snappy) {

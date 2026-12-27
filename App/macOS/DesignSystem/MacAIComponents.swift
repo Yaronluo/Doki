@@ -331,6 +331,17 @@ struct MacAIFloatingGlassPill<Content: View>: View {
     }
 }
 
+private struct MacInColumnGlassActionBarKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    fileprivate var macInColumnGlassActionBar: Bool {
+        get { self[MacInColumnGlassActionBarKey.self] }
+        set { self[MacInColumnGlassActionBarKey.self] = newValue }
+    }
+}
+
 /// Native macOS 26 Liquid Glass in-column action capsule used by detail/studio/broadcast
 /// views when the trailing AI inspector is open, keeping page action buttons cleanly at
 /// the top-right of the LEFT content column instead of overlapping the right AI drawer.
@@ -344,6 +355,7 @@ struct MacInColumnGlassActionBar<Content: View>: View {
         let inner = HStack(spacing: 10) {
             content()
         }
+        .environment(\.macInColumnGlassActionBar, true)
         .labelStyle(.iconOnly)
         .menuStyle(.borderlessButton)
         .buttonStyle(.plain)
@@ -376,8 +388,38 @@ struct MacInColumnGlassActionBar<Content: View>: View {
 
 // MARK: - Native macOS 26 Liquid Glass Toolbar Buttons (Zero Double-Capsule)
 
+private struct MacAIToolbarOrbGlass: ViewModifier {
+    let scheme: ColorScheme
+    let reduceTransparency: Bool
+
+    func body(content: Content) -> some View {
+        if !reduceTransparency, #available(macOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: Circle())
+        } else {
+            content
+                .background(
+                    MacAIStyle.floatingPillFill(for: scheme, reduceTransparency: true),
+                    in: Circle()
+                )
+                .overlay {
+                    Circle().strokeBorder(
+                        MacAIStyle.floatingPillBorder(for: scheme),
+                        lineWidth: 0.75
+                    )
+                }
+        }
+    }
+}
+
 /// Unified standalone toolbar entry for "问看板娘" across Subject Detail, Studio
 /// Profile, and Broadcast Calendar.
+///
+/// Mirrors `IOSAIToolbarButton` (~83% avatar-to-orb fill ratio): when hosted in
+/// its own `ToolbarItem` with `.sharedBackgroundVisibility(.hidden)`, renders a
+/// `30pt` circular persona portrait inside a `36×36pt` native macOS 26 Liquid
+/// Glass orb (3pt bezel), matching native macOS 26 toolbar control height.
+/// Automatically switches to a compact `24pt` portrait when embedded inside the
+/// `32pt` `MacInColumnGlassActionBar`.
 struct MacAIToolbarButton: View {
     let persona: AIPersona
     var isStreaming: Bool = false
@@ -386,7 +428,9 @@ struct MacAIToolbarButton: View {
     let action: () -> Void
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @Environment(\.dokiReduceMotion) private var reduceMotion
+    @Environment(\.macInColumnGlassActionBar) private var inCompactBar
 
     private var hasPersonaAvatar: Bool {
         if persona.customAvatarData != nil { return true }
@@ -398,42 +442,90 @@ struct MacAIToolbarButton: View {
 
     var body: some View {
         Button(action: action) {
-            if hasPersonaAvatar {
-                ZStack {
-                    SharedAIAvatar(persona: persona, size: 22)
-                        .overlay {
-                            Circle().strokeBorder(
-                                isStreaming
-                                    ? AnyShapeStyle(SharedAITheme.sparkleGradient)
-                                    : AnyShapeStyle(scheme == .dark ? Color.white.opacity(0.24) : Color.black.opacity(0.10)),
-                                lineWidth: isStreaming ? 1.25 : 0.65
-                            )
-                        }
-                    if isStreaming {
-                        SharedAIAvatarAuraRing(size: 20, isActive: true)
-                    }
-                }
-                .frame(width: 24, height: 24)
+            if inCompactBar {
+                compactLabel
             } else {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(SharedAITheme.sparkleGradient)
-                    .symbolEffect(.pulse, isActive: isStreaming && !reduceMotion)
+                standaloneOrbLabel
             }
         }
+        .buttonStyle(.plain)
         .help(helpText)
         .accessibilityLabel("问看板娘（\(persona.name)）")
         .accessibilityIdentifier(accessibilityIdentifier)
     }
+
+    @ViewBuilder
+    private var standaloneOrbLabel: some View {
+        ZStack {
+            if hasPersonaAvatar {
+                SharedAIAvatar(persona: persona, size: 30)
+                    .overlay {
+                        Circle().strokeBorder(
+                            isStreaming
+                                ? AnyShapeStyle(SharedAITheme.sparkleGradient)
+                                : AnyShapeStyle(scheme == .dark ? Color.white.opacity(0.22) : Color.black.opacity(0.08)),
+                            lineWidth: isStreaming ? 1.35 : 0.55
+                        )
+                    }
+                    .overlay {
+                        if isStreaming {
+                            SharedAIAvatarAuraRing(size: 28, isActive: true)
+                        }
+                    }
+            } else {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(SharedAITheme.sparkleGradient)
+                    .symbolEffect(.pulse, isActive: isStreaming && !reduceMotion)
+            }
+        }
+        .frame(width: 36, height: 36)
+        .contentShape(Circle())
+        .modifier(
+            MacAIToolbarOrbGlass(
+                scheme: scheme,
+                reduceTransparency: reduceTransparency
+            )
+        )
+    }
+
+    @ViewBuilder
+    private var compactLabel: some View {
+        if hasPersonaAvatar {
+            ZStack {
+                SharedAIAvatar(persona: persona, size: 24)
+                    .overlay {
+                        Circle().strokeBorder(
+                            isStreaming
+                                ? AnyShapeStyle(SharedAITheme.sparkleGradient)
+                                : AnyShapeStyle(scheme == .dark ? Color.white.opacity(0.24) : Color.black.opacity(0.10)),
+                            lineWidth: isStreaming ? 1.25 : 0.65
+                        )
+                    }
+                if isStreaming {
+                    SharedAIAvatarAuraRing(size: 22, isActive: true)
+                }
+            }
+            .frame(width: 26, height: 26)
+            .contentShape(Circle())
+        } else {
+            Image(systemName: "sparkles")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(SharedAITheme.sparkleGradient)
+                .symbolEffect(.pulse, isActive: isStreaming && !reduceMotion)
+                .frame(width: 24, height: 24)
+        }
+    }
 }
 
-/// Native macOS 26 avatar-only toolbar toggle for AI Search in `MacSearchView`.
+/// Standalone `36×36` Liquid Glass AI search toggle orb for `MacSearchView`.
 ///
-/// Mirrors `MacAIToolbarButton` (24×24 native circular Liquid Glass orb) and
-/// `IOSAISearchToggleToolbarButton` (muted low-saturation standby portrait when
-/// OFF, full-color portrait + sakura-iris gradient rim + compact sparkle badge
-/// and aura ring while searching when ON, with sparkle fallback when no avatar
-/// is set).
+/// Mirrors `IOSAISearchToggleToolbarButton` 1:1 (scaled from iOS `44/36` to
+/// macOS 26 native toolbar `36/30`, 83% portrait fill): always hosted in its
+/// own `ToolbarItem` with `.sharedBackgroundVisibility(.hidden)`, showing a
+/// muted low-saturation standby portrait when OFF and a full-color portrait
+/// with sakura-iris rim + bottom-trailing sparkle badge (and aura ring while
+/// searching) when ON, or a `16pt` sparkle mark when no avatar is set.
 struct MacAISearchToggleToolbarButton: View {
     let persona: AIPersona
     let isEnabled: Bool
@@ -442,6 +534,7 @@ struct MacAISearchToggleToolbarButton: View {
     let action: () -> Void
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @Environment(\.dokiReduceMotion) private var reduceMotion
 
     private var hasPersonaAvatar: Bool {
@@ -454,62 +547,74 @@ struct MacAISearchToggleToolbarButton: View {
 
     var body: some View {
         Button(action: action) {
-            labelContent
+            ZStack {
+                if hasPersonaAvatar {
+                    SharedAIAvatar(persona: persona, size: 30)
+                        .saturation(isEnabled ? 1.0 : 0.12)
+                        .opacity(isEnabled ? 1.0 : 0.65)
+                        .overlay {
+                            Circle().strokeBorder(
+                                isEnabled
+                                    ? AnyShapeStyle(SharedAITheme.sparkleGradient)
+                                    : AnyShapeStyle(scheme == .dark ? Color.white.opacity(0.20) : Color.black.opacity(0.08)),
+                                lineWidth: isEnabled ? 1.4 : 0.55
+                            )
+                        }
+                        .overlay {
+                            if isEnabled && isSearching {
+                                SharedAIAvatarAuraRing(size: 28, isActive: true)
+                            }
+                        }
+                        .overlay(alignment: .bottomTrailing) {
+                            if isEnabled {
+                                ZStack {
+                                    Circle()
+                                        .fill(SharedAITheme.sparkleGradient)
+                                    Image(systemName: "sparkles")
+                                        .font(.system(size: 6.5, weight: .bold))
+                                        .foregroundStyle(.white)
+                                }
+                                .frame(width: 11, height: 11)
+                                .overlay {
+                                    Circle().strokeBorder(
+                                        scheme == .dark ? Color(dokiHex: "1C1C22") : Color.white,
+                                        lineWidth: 1.15
+                                    )
+                                }
+                                .offset(x: -1, y: -1)
+                            }
+                        }
+                } else {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 16, weight: isEnabled ? .semibold : .medium))
+                        .foregroundStyle(isEnabled ? AnyShapeStyle(SharedAITheme.sparkleGradient) : AnyShapeStyle(.secondary))
+                        .symbolEffect(.pulse, isActive: isEnabled && isSearching && !reduceMotion)
+                }
+            }
+            .frame(width: 36, height: 36)
+            .overlay {
+                if isEnabled && !hasPersonaAvatar {
+                    Circle()
+                        .inset(by: 1)
+                        .strokeBorder(
+                            SharedAITheme.sparkleGradient.opacity(scheme == .dark ? 0.55 : 0.48),
+                            lineWidth: 1
+                        )
+                }
+            }
+            .contentShape(Circle())
+            .modifier(
+                MacAIToolbarOrbGlass(
+                    scheme: scheme,
+                    reduceTransparency: reduceTransparency
+                )
+            )
         }
+        .buttonStyle(.plain)
         .help(isEnabled ? "关闭 AI 聚合搜索" : "开启 AI 聚合搜索（按圣地、歌曲、梗、声优中文名或厂牌简称联想）")
         .accessibilityLabel(isEnabled ? "关闭 AI 搜索" : "开启 AI 搜索")
         .accessibilityValue(isEnabled ? "已开启" : "已关闭")
         .accessibilityIdentifier(accessibilityIdentifier)
-    }
-
-    @ViewBuilder
-    private var labelContent: some View {
-        if hasPersonaAvatar {
-            ZStack {
-                SharedAIAvatar(persona: persona, size: 22)
-                    .saturation(isEnabled ? 1.0 : 0.14)
-                    .opacity(isEnabled ? 1.0 : 0.68)
-                    .overlay {
-                        Circle().strokeBorder(
-                            isEnabled
-                                ? AnyShapeStyle(SharedAITheme.sparkleGradient)
-                                : AnyShapeStyle(scheme == .dark ? Color.white.opacity(0.20) : Color.black.opacity(0.10)),
-                            lineWidth: isEnabled ? 1.35 : 0.65
-                        )
-                    }
-                    .overlay {
-                        if isEnabled && isSearching {
-                            SharedAIAvatarAuraRing(size: 20, isActive: true)
-                        }
-                    }
-                    .overlay(alignment: .bottomTrailing) {
-                        if isEnabled {
-                            ZStack {
-                                Circle()
-                                    .fill(SharedAITheme.sparkleGradient)
-                                Image(systemName: "sparkles")
-                                    .font(.system(size: 5, weight: .bold))
-                                    .foregroundStyle(.white)
-                            }
-                            .frame(width: 9, height: 9)
-                            .overlay {
-                                Circle().strokeBorder(
-                                    scheme == .dark ? Color(dokiHex: "1C1C22") : Color.white,
-                                    lineWidth: 1
-                                )
-                            }
-                            .offset(x: 1, y: 1)
-                        }
-                    }
-            }
-            .frame(width: 24, height: 24)
-        } else {
-            Image(systemName: "sparkles")
-                .font(.system(size: 13.5, weight: isEnabled ? .semibold : .medium))
-                .foregroundStyle(isEnabled ? AnyShapeStyle(SharedAITheme.sparkleGradient) : AnyShapeStyle(.secondary))
-                .symbolEffect(.pulse, isActive: isEnabled && isSearching && !reduceMotion)
-                .frame(width: 24, height: 24)
-        }
     }
 }
 

@@ -238,4 +238,9 @@ struct EntitySearchTests {
         #expect(SubjectSearch.japaneseKanjiQueryVariant(for: "花泽香菜") == "花澤香菜")
         #expect(SubjectSearch.japaneseKanjiQueryVariant(for: "MAPPA") == nil)
     }
+
+    @Test func searchPromptsStayConsistentAcrossPlatforms() {
+        #expect(SearchScope.searchPrompt == "搜索番剧、声优、制作人员、厂牌或角色")
+        #expect(SearchScope.aiSearchPrompt == "AI 聚合搜索已开启 · 外号、中文名、描述")
+    }
 }
