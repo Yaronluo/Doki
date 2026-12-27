@@ -22,7 +22,7 @@
 
 <p>
   <a href="#必看如何解锁完整功能与最佳体验">完整体验配置</a> ·
-  <a href="#小白零门槛复制给任意-ai-手把手带你配好">小白 AI 配置</a> ·
+  <a href="#懒得手动折腾一键交给你的-ai-全自动配好">一键交给 AI 配置</a> ·
   <a href="#开箱缺失版-vs-完整配置版对照">两版本对照</a> ·
   <a href="#界面预览">界面预览</a> ·
   <a href="#特色功能一览">特色功能</a> ·
@@ -53,68 +53,41 @@
 - **为什么不内置 TMDB / 弹弹play / AI 密钥与公共中继？** — 这些上游服务的免费接口额度与 Cloudflare Relay 流量均按个人账号严格限流，AI 大模型 API 更是按 Token 实时计费。一旦把作者个人密钥打进公开包或开源仓库，很快会被爬刷耗尽甚至封禁，导致所有人都无法正常使用。
 - **为什么不内置公共账号或官方云同步服务器？** — 你的 Bangumi 追番记录、AI 对话记忆与个人 API Key 均属于隐私数据；Doki 不设任何官方中转服务器，所有凭据只保存在你自己的 Apple 系统钥匙串中，跨端同步（`SyncServer`）也完全由你自己掌控。
 
-### 小白零门槛：复制给任意 AI，手把手带你配好
+### 懒得手动折腾？一键交给你的 AI 全自动配好
 
-**不会代码、看不懂英文页面、不想自己研究步骤？完全没关系！**
-下面这段提示词已经把所有网址、App 菜单位置和防踩坑要点都写进去了。你只需要：
+如果你不想自己一步步查文档、部署服务或折腾构建配置，可以**直接把整个配置流程交给你的 AI 助手 / AI 编程工具**（支持 **Claude Code、Codex、Antigravity、Cursor、Gemini CLI**，也支持 **ChatGPT / DeepSeek / Claude / 豆包** 等日常对话 AI）：
 
-1. 点击下方代码块右上角的 **Copy（复制）** 按钮
-2. 打开你平时用的**任意 AI**（手机或电脑上的 **DeepSeek / 豆包 / ChatGPT / Kimi / Claude** 都行，完全不需要装任何编程工具）
-3. 直接粘贴发给它——AI 会像 1 对 1 客服一样，**一次只教 1 小步、全程说人话**，遇到页面看不懂或报错直接截图发给它，5 分钟带你全部配齐！
+- **已有安装包、只想配好即用**：把下方提示词直接发给任意 AI，它会按你的设备一步步带你拿齐片源订阅、TMDB、弹弹play、Bangumi 与 AI 密钥并逐项核对连通。
+- **想要「全自动满血私享版」（推荐）**：在本地 `git clone https://github.com/Yaronluo/Doki.git` 后用本地 AI 编程工具打开仓库，直接粘贴下方提示词——AI 会自动帮你生成 `0600` 私密配置、部署免费 **Cloudflare Worker Relay**、按需部署 **`SyncServer` v4** 跨端同步，并把你的私人配置安全编译打包进本机 Mac App（或准备好 Xcode 一键真机安装到 iPhone / Apple TV），打开就是**零手填的满血完整版**。
 
-```text
-你好！我是纯新手，刚装了苹果追番软件 Doki，想在你的带领下把完整功能配齐（全部零代码，只在网页注册免费账号并把密钥填进 App）。
-
-请你严格遵守以下带教规则：
-1. 全程说大白话，不要讲命令行、代码或程序员术语，除非我主动问多设备同步。
-2. 一次只教 1 个小步骤！不要一口气发长篇大论。每一步讲清「打开哪个网址 → 点哪里 → 复制哪一串 → 粘到 Doki 的哪个菜单」，然后等我回复「好了」或发截图/报错，再教下一步。
-3. 安全第一：提醒我绝对不要把真实的密码、Token 或 API Key 发到聊天框里，我自己复制直接贴进 Doki 即可。
-
-以下是 Doki 的准确配置信息（直接按这个教我，不用猜菜单名）：
-- 三端设置菜单对应位置：
-  · iPhone：片源在「设置 → 片源与播放策略」；TMDB 和弹弹play 在「设置 → 服务与凭据」；Bangumi 在「设置 → Bangumi」；AI 在「设置 → 看板娘」。
-  · Mac：片源在「设置 → 片源与播放策略」；TMDB 和弹弹play 在「设置 → 服务」；Bangumi 在「设置 → 账号」；AI 在「设置 → 看板娘」。
-  · Apple TV：片源在「设置 → 播放源」；TMDB 和弹弹play 在「设置 → 服务与连接」；Bangumi 在「设置 → Bangumi 账号」；AI 在「设置 → 看板娘」（支持用手机扫码一键推密钥，不用遥控器打字）。
-- 第 1 步（在线看番片源）：如果我是直接下载的 GitHub Releases 安装包，已经自带公开片源，点一次刷新就行；如果里面是空的，教我点「添加聚合订阅链接」，粘贴 https://cdn.jsdelivr.net/gh/Yaronluo/doki-sources@main/doki-sources.json（连不上时换 https://raw.githubusercontent.com/Yaronluo/doki-sources/main/doki-sources.json），点「获取并预览」确认即可。
-- 第 2 步（高清无字剧照 & 透明 Logo，免费）：带我去 https://www.themoviedb.org 注册/登录 → 点头像进「设置 → API」免费申请开发者权限（用途填个人非商用整理番剧）→ 重点提醒我复制以 eyJ 开头的长串「API Read Access Token」（不是短的 API Key！）→ 粘贴到 Doki 的「TMDB 图片增强」里保存并点「测试连接」。
-- 第 3 步（高帧率实时弹幕，免费）：带我去 https://doc.dandanplay.com/open/ 免费申请个人的 AppId 和 AppSecret → 填到 Doki 的「弹弹play 弹幕」里保存并点「测试连接」。
-- 第 4 步（追番记录与评分同步，免费）：教我在 Doki 里直接用 Bangumi 邮箱验证码登录（没账号就先去 https://bgm.tv 免费注册）。
-- 第 5 步（AI 看板娘 + AI 搜梗 + 日文翻译）：帮我按预算选一个最省心的模型（如 DeepSeek 充几块钱能用很久，或我手头已有的 OpenAI / Claude / Gemini / 本地 Ollama），教我去对应官网生成 API Key 填进 Doki 的「看板娘」设置里并测试。
-
-现在请先用轻松友好的语气跟我打个招呼，只问我两个问题再开始第一步：
-1. 你是在 iPhone、Mac 还是 Apple TV 上用 Doki？
-2. 你是直接下载的安装包，还是自己编译的？想一步到位全配齐，还是先配最核心的「看番 + 高清图 + 弹幕」？
-```
-
-> **安全提醒**：跟聊天 AI 对话时，**永远不要把你的真实账号密码、API Key 或 Token 直接发到聊天框里**；只在网页里复制后直接粘贴进 Doki App 即可（Doki 会安全保存在你自己的 Apple 系统钥匙串中）。
-
-<details>
-<summary><b>进阶全自动：如果你在用本地 AI 编程工具（Claude Code / Codex / Antigravity / Cursor / Gemini CLI），点此展开一键全自动部署与打包提示词</b></summary>
-
-如果你熟悉开发工具，想让 AI **直接接管本地终端**，自动帮你部署免费 **Cloudflare Worker Relay**（多设备免手填 + 加速）、可选部署 **`SyncServer` v4** 跨端同步，并把你的私人配置直接编译进本机 Mac App（或准备好 Xcode 一键装到 iPhone / Apple TV）：
-
-1. 在电脑终端运行 `git clone https://github.com/Yaronluo/Doki.git`
-2. 用 **Claude Code / Codex / Antigravity / Cursor / Gemini CLI** 打开仓库目录，复制下方提示词直接发送：
+点击代码块右上角 **Copy**，直接粘贴给你的 AI 即可开工：
 
 ```text
-请先阅读本仓库的 README.md、CONTRIBUTING.md、docs/SETUP.md、docs/build-config.example.json 和 SyncServer/README.md，作为我的自动化部署与配置助手，帮我把 Doki 满血私享版全自动配好。
+请帮我把开源追番客户端 Doki（https://github.com/Yaronluo/Doki）的完整版全部配好。如果你在本地仓库目录中，请先阅读 README.md、CONTRIBUTING.md、docs/SETUP.md、docs/build-config.example.json 和 SyncServer/README.md；如果你是纯聊天 AI，直接按下方内置的准确路径与链接带我一步步完成即可。
 
-先问我 3 个简短问题，再按我的选择执行：
-1. 我要在哪些设备上用（Apple Silicon Mac / iPhone / Apple TV）？
-2. 是否需要你帮我部署免费的 Cloudflare Worker Relay（统一代签 TMDB + 弹弹play 并缓存加速）以及可选的 SyncServer v4（三端进度与 AI 同步）？
-3. 我已经有哪些现成凭据（TMDB / 弹弹play / Cloudflare / VPS / AI API Key），哪些需要你先给我链接一步步申请？
+开始前请先问我 3 个简短问题，再按我的选择全程带我 / 帮我自动完成：
+1. 我是「已经装好 App，只需带我配齐片源 + TMDB + 弹弹play + Bangumi + AI 密钥」，还是「希望你自动帮我部署免费 Cloudflare Relay / 可选 SyncServer v4，并直接从源码编译打包内置我私人配置的满血版 App」？
+2. 我会在哪些设备上使用（Apple Silicon Mac / iPhone / Apple TV）？
+3. 我是否已有 Cloudflare 账号（用于免费 Relay 加速）、VPS（用于可选跨端同步 SyncServer）以及想接入的 AI 模型（DeepSeek / OpenAI / Claude / Gemini / Ollama）？
 
-硬性安全与执行要求：
-- 需要网页注册或生成密钥的步骤，先给我直达链接和最简指引，由我本地填入后再继续。
-- 所有私钥/凭据只能写入 git 忽略且权限 0600 的本地文件（.env、.local/doki-relay.json、.local/build-config.json、.local/Signing.xcconfig），严禁在终端日志或对话中回显明文密钥，也严禁提交到 git。
-- 复用仓库内置脚本完成部署与打包：scripts/cloudflare/deploy-relay.py、scripts/cloudflare/upload-relay-secrets.py --check、xcodegen generate --spec project.yml、scripts/mac-lane.sh install-personal --launch 等，并逐项校验连通性。
+关键准确信息（配置时直接以此为准）：
+- 片源订阅：Release 预编译包已预置公开源（点刷新即可）；源码编译或手动添加时在「设置 → 片源与播放策略（TV 为播放源）→ 添加聚合订阅链接」填入 https://cdn.jsdelivr.net/gh/Yaronluo/doki-sources@main/doki-sources.json（备选 raw.githubusercontent.com）。
+- TMDB（高清无字剧照 & Logo）：https://www.themoviedb.org 设置 → API 免费申请以 eyJ 开头的 API Read Access Token（非短 API Key），填入「设置 → 服务与凭据（Mac 为服务 / TV 为服务与连接）→ TMDB 图片增强」。
+- 弹弹play（高帧率弹幕）：https://doc.dandanplay.com/open/ 免费申请 AppId 与 AppSecret，填入同一设置页的「弹弹play 弹幕」。
+- Bangumi：在「设置 → Bangumi（Mac 为账号 / TV 为 Bangumi 账号）」用邮箱验证码或个人令牌登录（https://bgm.tv）。
+- AI 看板娘与 AI 搜索：在「设置 → 看板娘」填入自有 API Key（Apple TV 支持手机扫码一键推送）。
+
+执行与安全要求：
+- 凡是需要我在网页注册/申请免费密钥或登录的步骤，给我直达链接与最简步骤，一次推进一个清晰阶段，等我确认后再继续。
+- 如果是本地仓库自动化配置：所有密钥只写入权限 0600 且已被 .gitignore 忽略的 .env、.local/doki-relay.json、.local/build-config.json 与 .local/Signing.xcconfig，严禁在日志/对话中回显明文密钥或提交到 git；按仓库内置脚本（scripts/cloudflare/deploy-relay.py、upload-relay-secrets.py --check、xcodegen generate --spec project.yml、scripts/mac-lane.sh install-personal --launch 等）完成部署、编译与连通性校验。
+- 每完成一步都帮我确认是否生效，直到全部功能就绪。
 ```
 
-</details>
+> **安全提醒**：如果使用**网页版公共 AI 聊天**，请只让 AI 指导步骤，**不要在聊天框里粘贴你的真实 API Key、Token 或服务器密码**；若使用**本机 AI 编程工具（Claude Code / Codex / Antigravity / Cursor 等）**，可让 AI 先生成好 `.env` / `.local/build-config.json` 模板，你自己在本地编辑器填入密钥后再让 AI 运行部署与打包脚本。
 
 ---
 
-如果你想自己对照步骤手动配置，按下方顺序只需约 **3–5 分钟** 即可一次配齐（所有密钥与账号令牌均只保存在设备系统钥匙串，完全由你自己掌控）：
+如果想自己手动一步步配置，按下方推荐顺序只需约 **3–5 分钟** 即可一次配齐（所有密钥与账号令牌均只保存在设备系统钥匙串，完全由你自己掌控）：
 
 ### 第 1 步（核心必配 · Release 包已预置）· 添加在线片源订阅 → 解锁在线追番播放
 

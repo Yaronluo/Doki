@@ -22,7 +22,7 @@
 
 <p>
   <a href="#read-first-how-to-unlock-the-full-doki-experience">Full-Experience Setup</a> ·
-  <a href="#beginner-friendly-copy--paste-to-any-ai-for-1-on-1-setup">Beginner AI Setup</a> ·
+  <a href="#let-your-ai-agent-set-everything-up-for-you">One-Click AI Setup</a> ·
   <a href="#out-of-the-box-incomplete-vs-fully-configured">Version Comparison</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#why-doki">Why Doki</a> ·
@@ -53,64 +53,37 @@ Opening **Doki** feels like stepping into a private anime theater built just for
 - **Why not bundle TMDB / DanDanPlay / AI keys or a shared public relay?** — Free-tier API quotas and Cloudflare Relay limits are tied to personal accounts, and LLM APIs bill per token. Embedding personal keys into an open-source repo or public installer would quickly exhaust quotas or trigger bans, breaking the experience for everyone.
 - **Why no official account or public sync server?** — Your Bangumi watchlist, AI chat memories, and API keys are private. Doki has zero official backend servers — all credentials stay solely in your Apple Keychain, and optional cross-device sync (`SyncServer`) remains 100% under your control.
 
-### Beginner-Friendly: Copy & Paste to Any AI for 1-on-1 Setup
+### Let Your AI Agent Set Everything Up for You
 
-**Not a developer and don't want to read technical docs? Zero problem!**
-The prompt below is completely self-contained with every exact URL, in-app menu path, and beginner tip baked right in. All you have to do is:
+Don't want to configure everything manually? You can **hand the entire setup to your AI assistant or coding agent** (**Claude Code, Codex, Antigravity, Cursor, Gemini CLI**, or everyday chat AIs like **ChatGPT / DeepSeek / Claude**):
 
-1. Click **Copy** in the top-right corner of the box below
-2. Open **any AI chat app you already use** (**ChatGPT, Claude, DeepSeek, Gemini**, etc. — right on your phone or browser, no coding tools needed!)
-3. Paste and send — the AI will act like a friendly 1-on-1 concierge, walking you through **one tiny step at a time in plain language**, and if you ever get stuck on a page or error, just send it a screenshot!
+- **Already installed a Release build?** Paste the prompt below into any AI assistant and it will walk you step-by-step through source subscriptions, TMDB, DanDanPlay, Bangumi, and AI API keys, checking each service along the way.
+- **Want a fully automated personal build (Recommended):** Clone the repo (`git clone https://github.com/Yaronluo/Doki.git`), open it with your local AI coding agent, and paste the prompt below. Your agent can create private `0600` configs, deploy your free **Cloudflare Worker Relay**, optionally set up **`SyncServer` v4**, and build/install a personal Mac app (or prep Xcode for your iPhone/Apple TV) with your own private relay pre-bundled — ready to launch with **zero manual typing inside the app**.
 
-```text
-Hi! I'm a non-technical beginner who just installed Doki (a native Apple anime app) and I want you to walk me through unlocking all its features — zero coding, just signing up for free keys in my browser and pasting them into the app.
-
-Please follow these rules strictly:
-1. Speak in plain, friendly everyday language — no terminal commands, code, or developer jargon unless I specifically ask about multi-device sync.
-2. Teach ONLY ONE small step per message! Do not send a giant wall of text. For each step, clearly state "open this URL → click here → copy this exact string → paste into this exact menu in Doki", then wait for me to say "done" (or send a screenshot/error) before moving to the next step.
-3. Safety first: remind me NEVER to paste my real passwords, tokens, or API keys into this chat — I should paste them directly into Doki.
-
-Here is Doki's exact setup reference (use these exact menus & URLs, do not guess):
-- Exact Settings paths by device:
-  · iPhone: Sources → "Settings → Sources & Playback"; TMDB & DanDanPlay → "Settings → Services & Credentials"; Bangumi → "Settings → Bangumi"; AI → "Settings → Companion".
-  · Mac: Sources → "Settings → Sources & Playback"; TMDB & DanDanPlay → "Settings → Services"; Bangumi → "Settings → Account"; AI → "Settings → Companion".
-  · Apple TV: Sources → "Settings → Sources"; TMDB & DanDanPlay → "Settings → Services & Connections"; Bangumi → "Settings → Bangumi Account"; AI → "Settings → Companion" (supports scanning a QR code from a phone to push the API key without typing on the remote!).
-- Step 1 (Online streaming sources): If I downloaded a prebuilt GitHub Release, the public source feed is already pre-configured — just refresh it. If empty, tell me to tap "Add Subscription URL", paste https://cdn.jsdelivr.net/gh/Yaronluo/doki-sources@main/doki-sources.json (fallback: https://raw.githubusercontent.com/Yaronluo/doki-sources/main/doki-sources.json), tap "Fetch & Preview", and confirm.
-- Step 2 (4K textless stills & official logos, free): Walk me to https://www.themoviedb.org → sign up/in → profile → Settings → API → apply for free personal/non-commercial developer access → emphasize copying the long "API Read Access Token" starting with "eyJ" (NOT the short API Key!) → paste into Doki's "TMDB Image Enhancement", save, and tap "Test Connection".
-- Step 3 (Live high-FPS danmaku, free): Walk me to https://doc.dandanplay.com/open/ to get a free personal AppId & AppSecret → enter them under "DanDanPlay Danmaku" in Doki, save, and tap "Test Connection".
-- Step 4 (Watchlist & ratings sync, free): Guide me to sign in to Bangumi right inside Doki via email verification code (or register free at https://bgm.tv first).
-- Step 5 (AI Companion, AI Search & Japanese translation): Help me pick an affordable/easy provider (e.g., DeepSeek, OpenAI, Claude, Gemini, or local Ollama), show me how to generate an API key on their website, paste it into Doki's "Companion" settings (or scan QR on Apple TV), and test it.
-
-Start with a warm, short greeting and ask ONLY these two questions before Step 1:
-1. Are you using Doki on iPhone, Mac, or Apple TV?
-2. Did you download a prebuilt Release or build from source — and do you want to set up everything at once, or start with the essentials (streaming + 4K artwork + danmaku)?
-```
-
-> **Safety Tip**: When chatting with any web/mobile AI, **never paste your real passwords, API keys, or tokens into the chat** — simply copy them from the provider website straight into the Doki app (Doki keeps them safely in your Apple Keychain).
-
-<details>
-<summary><b>Power Users / Developers: One-click prompt for local AI coding agents (Claude Code / Codex / Antigravity / Cursor / Gemini CLI) to auto-deploy Relay + SyncServer &amp; build a personal pre-bundled app</b></summary>
-
-If you use a local AI coding agent and want it to automate your **Cloudflare Worker Relay** (multi-device zero-typing + edge caching), optional **`SyncServer` v4**, and build/install a personal app with your private config pre-embedded:
-
-1. Run `git clone https://github.com/Yaronluo/Doki.git`
-2. Open the repo in **Claude Code / Codex / Antigravity / Cursor / Gemini CLI** and paste:
+Click **Copy** in the top-right corner and paste it straight to your AI:
 
 ```text
-Please read README.en.md, CONTRIBUTING.md, docs/SETUP.md, docs/build-config.example.json, and SyncServer/README.md in this repo, and act as my local deployment & build assistant to automate my full personal Doki setup.
+Please help me configure the full experience for Doki (https://github.com/Yaronluo/Doki). If you have access to the local repo, read README.en.md, CONTRIBUTING.md, docs/SETUP.md, docs/build-config.example.json, and SyncServer/README.md first; if you are a chat-only AI, use the exact URLs and menu paths below to guide me step by step.
 
-Ask me 3 quick questions first, then execute:
-1. Which Apple devices will I use (Apple Silicon Mac / iPhone / Apple TV)?
-2. Should you deploy a free personal Cloudflare Worker Relay (TMDB + DanDanPlay signing & caching) and optional SyncServer v4 (cross-device progress & AI sync)?
-3. Which credentials do I already have (TMDB / DanDanPlay / Cloudflare / VPS / AI API key), and which do I need links for first?
+Before doing anything, ask me 3 quick questions, then handle or guide the rest end to end:
+1. Do I want guided in-app setup for an already-installed build (sources + TMDB + DanDanPlay + Bangumi + AI key), OR full local automation (deploy my own free Cloudflare Worker Relay / optional SyncServer v4 and build a personal app with my private config embedded)?
+2. Which devices will I use (Apple Silicon Mac / iPhone / Apple TV)?
+3. Do I already have a Cloudflare account (for the free Relay), a VPS (for optional SyncServer cross-device sync), and which AI provider do I want to use (DeepSeek / OpenAI / Claude / Gemini / local Ollama)?
 
-Hard rules:
-- For browser sign-ups/key creation, give me direct links and shortest steps, and let me fill secrets locally before running scripts.
-- Store secrets ONLY in git-ignored chmod 0600 local files (.env, .local/doki-relay.json, .local/build-config.json, .local/Signing.xcconfig). Never echo raw secrets in logs/chat or commit them to git.
-- Use the repo's built-in scripts (scripts/cloudflare/deploy-relay.py, upload-relay-secrets.py --check, xcodegen generate --spec project.yml, scripts/mac-lane.sh install-personal --launch, etc.) and verify connectivity at each step.
+Exact setup reference:
+- Sources: Prebuilt Releases pre-configure the public feed (just refresh). For source builds or extra feeds, go to "Settings → Sources & Playback (Sources on Apple TV) → Add Subscription URL" and use https://cdn.jsdelivr.net/gh/Yaronluo/doki-sources@main/doki-sources.json (fallback: raw.githubusercontent.com).
+- TMDB (4K textless stills & logos): Free "API Read Access Token" starting with "eyJ" (not the short API Key) from https://www.themoviedb.org → Settings → API, entered under "Settings → Services & Credentials (Services on Mac / Services & Connections on Apple TV) → TMDB Image Enhancement".
+- DanDanPlay (live danmaku): Free personal AppId & AppSecret from https://doc.dandanplay.com/open/, entered under "DanDanPlay Danmaku" on the same page.
+- Bangumi: Sign in under "Settings → Bangumi (Account on Mac / Bangumi Account on Apple TV)" via email/OTP or personal token (https://bgm.tv).
+- AI Companion & AI Search: Enter your own API key under "Settings → Companion" (Apple TV supports QR phone key push).
+
+Execution & safety rules:
+- For any step that requires me to sign up or grab free keys in a browser, give me direct links and the shortest exact steps, progressing one clear stage at a time until confirmed.
+- For automated local setup: write secrets only to git-ignored, chmod 0600 local files (.env, .local/doki-relay.json, .local/build-config.json, .local/Signing.xcconfig). Never echo raw secrets in logs/chat or commit them to git. Use the repository's built-in scripts (scripts/cloudflare/deploy-relay.py, upload-relay-secrets.py --check, xcodegen generate --spec project.yml, scripts/mac-lane.sh install-personal --launch, etc.) to deploy, build, and verify connectivity.
+- Verify each step with me until every feature is up and running.
 ```
 
-</details>
+> **Security Tip**: If you use a **hosted web chatbot**, let it guide you step by step and **never paste your live API keys, tokens, or server passwords into the chat**. With a **local coding agent** (Claude Code, Codex, Antigravity, Cursor, etc.), have the agent generate the `0600` `.env` / `.local/build-config.json` templates, fill in your secrets locally yourself, and then let the agent run the deploy and build scripts.
 
 ---
 
