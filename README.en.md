@@ -43,17 +43,23 @@ Opening **Doki** feels like stepping into a private anime theater built just for
 
 > [!IMPORTANT]
 > **Please complete the setup steps below before using Doki!**
-> By design, Doki is a clean open-source client that ships with **zero built-in streaming site rules, zero bundled third-party API keys, and no pre-configured accounts or servers**.
-> **You must complete the configuration checklist below to unlock every feature and get the full, best-in-class cinema experience shown in the screenshots. Otherwise, running Doki unconfigured out of the box gives you an incomplete, stripped-down version missing online playback, textless HD artwork, live danmaku, watchlist sync, AI Companion/search, and cross-device continuity.**
+> By design, Doki is a clean open-source client: **the source repository ships zero built-in streaming site rules, and public builds ship zero bundled third-party API keys, accounts, or public cloud servers** *(Note: prebuilt **GitHub Releases** packages come pre-populated with the public [doki-sources](https://github.com/Yaronluo/doki-sources) subscription URL so you can refresh sources right away and remove/replace it anytime; building from source requires adding a feed once).*
+> **You must complete the configuration checklist below to unlock every feature and get the full, best-in-class cinema experience shown in the screenshots. Otherwise, running Doki unconfigured gives you an incomplete, stripped-down version missing textless 4K artwork, live danmaku, watchlist sync, AI Companion/search, cross-device continuity (and online playback if built from source).**
+
+### Why Doesn't Doki Bundle Everything Out of the Box?
+
+- **Why keep streaming rules out of the source repo?** — To keep the open-source codebase clean and compliant without hosting or hardcoding third-party media sites. Separating rules into an external subscription feed (like [doki-sources](https://github.com/Yaronluo/doki-sources)) also means broken sites can be fixed with a single in-app refresh instead of rebuilding or reinstalling the app. For convenience, **prebuilt GitHub Releases** pre-configure the public subscription URL (removable at any time).
+- **Why not bundle TMDB / DanDanPlay / AI keys or a shared public relay?** — Free-tier API quotas and Cloudflare Relay limits are tied to personal accounts, and LLM APIs bill per token. Embedding personal keys into an open-source repo or public installer would quickly exhaust quotas or trigger bans, breaking the experience for everyone.
+- **Why no official account or public sync server?** — Your Bangumi watchlist, AI chat memories, and API keys are private. Doki has zero official backend servers — all credentials stay solely in your Apple Keychain, and optional cross-device sync (`SyncServer`) remains 100% under your control.
 
 Follow these steps in order — it takes roughly **3–5 minutes** to set everything up (all API keys and tokens stay strictly in your device's system Keychain):
 
-### Step 1 (Essential) · Add an Online Source Subscription → Unlock Streaming Playback
+### Step 1 (Essential · Pre-configured in Releases) · Add an Online Source Subscription → Unlock Streaming Playback
 
-The main Doki repo ships zero built-in streaming rules. Subscribe to the separately maintained public feed **[Yaronluo/doki-sources](https://github.com/Yaronluo/doki-sources)** (rule updates apply automatically on refresh without rebuilding the app):
-
-1. Open Doki → **Settings → Sources & Playback** (*Sources* on Apple TV) → **Add Subscription URL**
-2. Paste either URL below, tap **Fetch & Preview**, and confirm to enable playback across the app:
+- **If you downloaded a prebuilt GitHub Release**: it already pre-configures the publicly maintained **[Yaronluo/doki-sources](https://github.com/Yaronluo/doki-sources)** subscription URL (only the subscription URL — zero hardcoded site rules, removable anytime in Settings). Refresh sources and **skip to Step 2**.
+- **If you built from source (or want extra feeds)**:
+  1. Open Doki → **Settings → Sources & Playback** (*Sources* on Apple TV) → **Add Subscription URL**
+  2. Paste either URL below, tap **Fetch & Preview**, and confirm to enable playback across the app:
 
 ```text
 # CDN Accelerated (jsDelivr, Recommended)
@@ -100,13 +106,13 @@ This side-by-side table shows exactly what you miss if you skip setup versus wha
 
 | Feature Area | Out-of-the-Box (Unconfigured / Incomplete) | Fully Configured (Best Full Experience) | Setup Step |
 |---|---|---|---|
-| **Online Streaming & Playback** | ❌ **No online playback** (zero built-in sources; catalog browsing & Mac local video drag-and-drop only) | ✅ **Instant streaming everywhere**, background probing & progress-preserving source switching, smart OP/ED skip (post-credits aware), iPhone offline downloads | Step 1 (Source Subscription) |
+| **Online Streaming & Playback** | ⚠️ **Prebuilt Releases** include the default public `doki-sources` subscription URL (refresh to stream); **building from source** has ❌ no online playback (catalog & Mac local videos only) | ✅ **Instant streaming everywhere** (with multi-feed support), background probing & progress-preserving source switching, smart OP/ED skip (post-credits aware), iPhone offline downloads | Step 1 (Source Subscription) |
 | **Artwork, 4K Stills & Ambient Tinting** | ⚠️ **Reduced visual fidelity**: basic Bangumi covers only — no textless 4K stills, episode stills, or official transparent logos | ✅ **Full cinema presentation**: TMDB textless 4K stills, episode stills, official title & 20 studio wordmarks, and full-page ambient color tinting (as seen in screenshots) | Step 2 (TMDB / Relay) |
 | **Live Danmaku & Hype Curves** | ❌ **No danmaku**, no seek-bar hype curves, no danmaku screenshots | ✅ **High-FPS DanDanPlay danmaku**: auto episode matching, subtitle-safe layout, per-source toggles & `±300s` offsets, burst folding, S/T conversion, keyword/regex filters, hype curves & danmaku screenshots | Step 3 (DanDanPlay / Relay) |
 | **Watchlist, Ratings & Studio Pilgrimage** | ⚠️ **Guest browsing only**: public charts, search & schedules work, but no synced watchlist, watched episodes, ratings, or studio progress | ✅ **Full Bangumi sync**: two-way watching/completed status, episode tracking, half-star ratings & reviews, plus live pilgrimage completion across 20 Studio Halls | Step 4 (Bangumi Sign-in) |
 | **AI Companion, AI Search & Translation** | ❌ **All AI features off**: no chat/watch-along/frame capture/micro-banter, keyword-only search, no Japanese synopsis/episode translation | ✅ **Full three-platform AI**: iPhone/Mac AI Companion, contracts & Tea Party, in-player frame watch-along, Apple TV AI Guide, associative AI Search (nicknames/memes/locations/OSTs), and full-site Japanese translation | Step 5 (AI API Key) |
 | **Cross-Device Continuity & AI Sync** | ⚠️ **Isolated devices**: progress, subscriptions, danmaku filters, and AI personas/memories stay local to each device | ✅ **Millisecond handoff**: sync playback seconds, history, source subscriptions, danmaku filters, AI personas/memories/translations/chat timeline & opt-in API keys | Step 6 (`SyncServer` v4) |
-| **Real-Time Upscaling (ArtCNN 2×) & Native UI** | ⚠️ Native Liquid Glass UI, schedules & GPU enhancer exist, but upscaling can only be tested on Mac local files without online sources | ✅ Full Apple Silicon **ArtCNN 2× real-time super-resolution**, light sharpening, debanding, HDR boost & live split-screen comparison for both online & local videos | Step 1 + Apple Silicon |
+| **Real-Time Upscaling (ArtCNN 2×) & Native UI** | ⚠️ Native Liquid Glass UI, schedules & GPU enhancer work (if built from source without feeds, upscaling is limited to Mac local videos) | ✅ Full Apple Silicon **ArtCNN 2× real-time super-resolution**, light sharpening, debanding, HDR boost & live split-screen comparison for both online & local videos | Step 1 + Apple Silicon |
 | **Loading Speed & Reliability** | ⚠️ Direct upstream requests only — may occasionally load slowly or time out depending on network region | ✅ Optional **Cloudflare Relay** edge caching & Bangumi archive origin for fast, reliable artwork & search | Optional Cloudflare Relay |
 
 ### Platform Status, Priority & Installation Notes
@@ -315,8 +321,8 @@ This side-by-side table shows exactly what you miss if you skip setup versus wha
 <details open>
 <summary><b>Expand / Collapse FAQ</b></summary>
 
-- **Why can't I stream episodes right after installing, and why does the app look different from the screenshots?**
-  Doki intentionally ships with zero built-in streaming rules and zero bundled TMDB / DanDanPlay / AI keys. Follow **[Read First: How to Unlock the Full Doki Experience](#read-first-how-to-unlock-the-full-doki-experience)** at the top to configure sources, TMDB, DanDanPlay, Bangumi, and AI for the full cinema experience shown in the screenshots — see the **[Version Comparison](#out-of-the-box-incomplete-vs-fully-configured)** table for exact differences.
+- **Why does the app look different from the screenshots, or why are there no sources when building from source?**
+  **Prebuilt GitHub Releases** pre-configure the public [doki-sources](https://github.com/Yaronluo/doki-sources) subscription URL (removable anytime), but intentionally bundle **no TMDB / DanDanPlay / AI keys or public sync server** due to quota limits, billing, and privacy; **source builds** ship zero pre-configured feeds. Follow **[Read First: How to Unlock the Full Doki Experience](#read-first-how-to-unlock-the-full-doki-experience)** at the top for the complete cinema experience — see the **[Version Comparison](#out-of-the-box-incomplete-vs-fully-configured)** table for exact differences.
 - **Can I run Doki without configuring any keys or accounts?**
   Yes, it launches and lets you browse public Bangumi catalogs, search, and schedules (plus play local videos on Mac), but you will only experience the **incomplete version** without online streaming, 4K textless stills, live danmaku, watchlist sync, or AI features.
 - **How do I install Doki on Mac, iPhone, or Apple TV?**
