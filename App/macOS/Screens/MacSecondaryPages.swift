@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import DokiCore
 import DokiUI
+import DokiAI
 import DokiAppCore
 
 // MARK: - Discovery Destination (Collections / Studios / Rankings / Dark Horses)
@@ -1003,8 +1004,26 @@ struct MacCreditDetailView: View {
                 }
 
                 if !summary.isEmpty {
+                    let fullBio = data.summaryParagraphs.joined(separator: "\n\n")
+                    let creditEntityType: AITranslationEntityType = character ? .characterBio : .personBio
+                    let creditEntityKey = "\(character ? "char" : "person")-\(creditID)"
+                    let creditGlossary = AITranslationGlossaryBuilder.forCredit(
+                        name: name,
+                        originalName: data.detail?.name,
+                        works: data.works
+                    )
+                    let displayedBio = model.ai.isShowingTranslatedMetadata(
+                        entityType: creditEntityType,
+                        entityID: creditEntityKey,
+                        sourceText: fullBio
+                    ) ? (model.ai.cachedTranslation(
+                        entityType: creditEntityType,
+                        entityID: creditEntityKey,
+                        sourceText: fullBio
+                    ) ?? summary) : summary
                     let bioMaxWidth = min(540, max(360, measuredWidth * 0.46))
-                    Text(summary)
+
+                    Text(displayedBio)
                         .font(.system(size: 14.5))
                         .lineSpacing(5)
                         .foregroundStyle(.secondary)
@@ -1012,19 +1031,43 @@ struct MacCreditDetailView: View {
                         .frame(maxWidth: bioMaxWidth, alignment: .leading)
                         .padding(.top, 2)
 
-                    Button {
-                        showBio = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text("阅读完整简介")
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.bold))
+                    HStack(spacing: 12) {
+                        Button {
+                            showBio = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text("阅读完整简介")
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.bold))
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(accent)
                         }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(accent)
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("credit-read-full-bio")
+
+                        SharedAIMetadataTranslatePill(
+                            ai: model.ai,
+                            entityType: creditEntityType,
+                            entityID: creditEntityKey,
+                            sourceText: fullBio,
+                            glossary: creditGlossary,
+                            compactLabel: "译简介",
+                            inlineError: false
+                        )
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("credit-read-full-bio")
+
+                    if !model.ai.isTranslatingMetadata(entityType: creditEntityType, entityID: creditEntityKey, sourceText: fullBio),
+                       let err = model.ai.translationError(entityType: creditEntityType, entityID: creditEntityKey, sourceText: fullBio) {
+                        SharedAIMetadataTranslationErrorRow(
+                            ai: model.ai,
+                            entityType: creditEntityType,
+                            entityID: creditEntityKey,
+                            sourceText: fullBio,
+                            glossary: creditGlossary,
+                            errorText: err
+                        )
+                    }
                 }
             }
             .frame(maxWidth: 700, alignment: .leading)
@@ -1357,7 +1400,38 @@ struct MacCreditBioSheet: View {
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     } else {
-                        MacSheetProse(paragraphs: paragraphs)
+                        let fullBio = paragraphs.joined(separator: "\n\n")
+                        let creditEntityType: AITranslationEntityType = character ? .characterBio : .personBio
+                        let creditEntityKey = "\(character ? "char" : "person")-\(creditID)"
+                        let creditGlossary = AITranslationGlossaryBuilder.forCredit(
+                            name: name,
+                            originalName: detail?.name,
+                            works: []
+                        )
+                        let displayedParagraphs: [String] = {
+                            if model.ai.isShowingTranslatedMetadata(
+                                entityType: creditEntityType,
+                                entityID: creditEntityKey,
+                                sourceText: fullBio
+                            ),
+                               let translated = model.ai.cachedTranslation(
+                                   entityType: creditEntityType,
+                                   entityID: creditEntityKey,
+                                   sourceText: fullBio
+                               ) {
+                                return BangumiBBCodeCleaner.paragraphs(translated)
+                            }
+                            return paragraphs
+                        }()
+                        SharedAIMetadataTranslatePill(
+                            ai: model.ai,
+                            entityType: creditEntityType,
+                            entityID: creditEntityKey,
+                            sourceText: fullBio,
+                            glossary: creditGlossary,
+                            compactLabel: "译简介"
+                        )
+                        MacSheetProse(paragraphs: displayedParagraphs)
                     }
 
                     if !facts.isEmpty {

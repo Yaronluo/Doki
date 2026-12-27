@@ -1,6 +1,7 @@
 import SwiftUI
 import DokiCore
 import DokiUI
+import DokiAI
 import DokiAppCore
 
 struct SubjectDetailView: View {
@@ -115,6 +116,41 @@ struct SubjectDetailView: View {
                     if !model.displaySynopsis(for: subject).isEmpty {
                         Button("完整简介") { showMore = false; reading = .synopsis }
                     }
+                    if model.ai.isActiveProviderReady, !episodes.isEmpty {
+                        let tuples = episodes.map { ep -> (id: String, title: String, synopsis: String?) in
+                            let t = model.displayEpisodeTitle(for: ep, subjectID: subject.id)
+                            let s = model.displayEpisodeSynopsis(for: ep, subjectID: subject.id)
+                            return (id: ep.id, title: t, synopsis: s.isEmpty ? nil : s)
+                        }
+                        let epStatus = model.ai.seasonEpisodeTranslationStatus(subjectID: subject.id, episodes: tuples)
+                        if epStatus.translatableCount > 0 {
+                            Button(epStatus.cachedCount > 0
+                                   ? (epStatus.showingTranslated ? "分集译文：切回原文" : "分集译文：显示中文")
+                                   : "AI 翻译本季 \(epStatus.translatableCount) 集标题") {
+                                showMore = false
+                                if epStatus.cachedCount > 0 {
+                                    model.ai.toggleSeasonEpisodeTranslations(episodes: tuples)
+                                } else {
+                                    let inputs = tuples.enumerated().map { idx, tuple in
+                                        AITranslationEpisodeInput(
+                                            id: tuple.id,
+                                            numberLabel: model.episodeShortLabel(for: episodes[idx], in: subject),
+                                            title: tuple.title,
+                                            synopsis: tuple.synopsis
+                                        )
+                                    }
+                                    Task {
+                                        await model.ai.translateSeasonEpisodes(
+                                            subjectID: subject.id,
+                                            subjectTitle: subject.title,
+                                            episodes: inputs,
+                                            glossary: TVAITranslationHelper.glossary(for: subject)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if subject.statistics != nil { Button("评分与资料") { showMore = false; reading = .rating } }
                     Button("我的评价") {
                         showMore = false
@@ -173,8 +209,49 @@ struct SubjectDetailView: View {
                     synopsisOverride: model.displaySynopsis(for: subject),
                     taglineOverride: model.displayTagline(for: subject),
                     episodeTitleOverride: targetEpisode.map { model.displayEpisodeTitle(for: $0, subjectID: subject.id) },
-                    episodeSynopsisOverride: targetEpisode.map { model.displayEpisodeSynopsis(for: $0, subjectID: subject.id) }
+                    episodeSynopsisOverride: targetEpisode.map { model.displayEpisodeSynopsis(for: $0, subjectID: subject.id) },
+                    ai: model.ai
                 )
+            }
+        }
+        .task(id: "\(subjectID)|\(model.ai.autoTranslateForeignMetadata)|\(episodes.count)") {
+            guard model.ai.autoTranslateForeignMetadata,
+                  model.ai.isActiveProviderReady,
+                  let subject else { return }
+            let rawSyn = model.displaySynopsis(for: subject)
+            let glossary = TVAITranslationHelper.glossary(for: subject)
+            if AITranslationLanguageDetector.needsTranslation(rawSyn),
+               model.ai.cachedTranslation(entityType: .subjectSynopsis, entityID: subject.id, sourceText: rawSyn) == nil {
+                await model.ai.translateMetadata(
+                    entityType: .subjectSynopsis,
+                    entityID: subject.id,
+                    sourceText: rawSyn,
+                    glossary: glossary
+                )
+            }
+            if !episodes.isEmpty, !model.ai.hasAttemptedSeasonTranslation(subjectID: subject.id) {
+                let tuples = episodes.map { ep -> (id: String, title: String, synopsis: String?) in
+                    let t = model.displayEpisodeTitle(for: ep, subjectID: subject.id)
+                    let s = model.displayEpisodeSynopsis(for: ep, subjectID: subject.id)
+                    return (id: ep.id, title: t, synopsis: s.isEmpty ? nil : s)
+                }
+                let status = model.ai.seasonEpisodeTranslationStatus(subjectID: subject.id, episodes: tuples)
+                if status.translatableCount > 0 && status.cachedCount < status.translatableCount {
+                    let inputs = tuples.enumerated().map { idx, tuple in
+                        AITranslationEpisodeInput(
+                            id: tuple.id,
+                            numberLabel: model.episodeShortLabel(for: episodes[idx], in: subject),
+                            title: tuple.title,
+                            synopsis: tuple.synopsis
+                        )
+                    }
+                    await model.ai.translateSeasonEpisodes(
+                        subjectID: subject.id,
+                        subjectTitle: subject.title,
+                        episodes: inputs,
+                        glossary: glossary
+                    )
+                }
             }
         }
         .sheet(item: $selectedComment) { comment in SubjectCommentReadingSheet(comment: comment) }
@@ -374,9 +451,16 @@ struct SubjectDetailView: View {
             focusTop: all ? nil : (kind == .recommendations ? 540 : 160), items: visible)
         if kind == .episodes, !all, let subject {
             section.header = AnyView(VStack(alignment: .leading, spacing: 0) {
+                let rawSyn = model.displaySynopsis(for: subject)
+                let displayedSyn = TVAITranslationHelper.displayedText(
+                    ai: model.ai,
+                    entityType: .subjectSynopsis,
+                    entityID: subject.id,
+                    sourceText: rawSyn
+                )
                 DetailAboutView(
                     subject: subject,
-                    synopsis: model.displaySynopsis(for: subject),
+                    synopsis: displayedSyn,
                     tagline: model.displayTagline(for: subject),
                     airingLabel: {
                         // Only surface TMDB when Bangumi still looks “not on air”.
@@ -420,7 +504,13 @@ struct SubjectDetailView: View {
             return episodes.map { episode in
                 let still = model.episodeStillURL(subjectID: subjectID, episode: episode)
                 let watched = model.isWatched(episode), fraction = model.fraction(for: episode)
-                let displayTitle = model.displayEpisodeTitle(for: episode, subjectID: subjectID)
+                let baseTitle = model.displayEpisodeTitle(for: episode, subjectID: subjectID)
+                let baseSynopsis = model.displayEpisodeSynopsis(for: episode, subjectID: subjectID)
+                let displayTitle = model.ai.displayedEpisodeTitle(
+                    episodeID: episode.id,
+                    originalTitle: baseTitle,
+                    originalSynopsis: baseSynopsis.isEmpty ? nil : baseSynopsis
+                )
                 let titleSuffix = displayTitle.isEmpty ? "" : " · \(displayTitle)"
                 return TVWallItem(id: episode.id, label: "第 \(episode.sort.formatted()) 话\(titleSuffix)\(watched ? "，已看完" : "")", menu: [
                     TVWallCommand(title: "本集详情", action: { selectedEpisodeID = episode.id; reading = .episode }),

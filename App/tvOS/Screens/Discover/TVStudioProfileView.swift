@@ -1,6 +1,7 @@
 import SwiftUI
 import DokiCore
 import DokiUI
+import DokiAI
 import DokiAppCore
 
 // MARK: - tvOS Detail Studio Card
@@ -197,7 +198,8 @@ struct TVStudioProfileView: View {
                 TVStudioBioSheet(
                     facts: browser.facts,
                     logoURLs: browser.logoURLs,
-                    pilgrimage: browser.pilgrimage
+                    pilgrimage: browser.pilgrimage,
+                    ai: model.ai
                 )
             }
         }
@@ -936,6 +938,7 @@ private struct TVStudioBioSheet: View {
     let facts: StudioProfileFacts
     let logoURLs: [URL]
     var pilgrimage: StudioPilgrimageProgress? = nil
+    var ai: AICompanionModel? = nil
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.displayScale) private var displayScale
@@ -1049,10 +1052,34 @@ private struct TVStudioBioSheet: View {
 
                     Divider().opacity(0.4)
 
-                    Text(facts.cleanedSummary.isEmpty ? "暂无简介" : facts.cleanedSummary)
+                    if let ai, !facts.cleanedSummary.isEmpty {
+                        TVAIMetadataTranslateButton(
+                            ai: ai,
+                            entityType: .studioBio,
+                            entityID: facts.curatedID ?? "person-\(facts.personID ?? 0)",
+                            sourceText: facts.cleanedSummary,
+                            glossary: TVAITranslationHelper.glossary(for: facts),
+                            label: "AI 翻译社史"
+                        )
+                    }
+
+                    let displayedBio: String = {
+                        guard let ai, !facts.cleanedSummary.isEmpty else {
+                            return facts.cleanedSummary
+                        }
+                        return TVAITranslationHelper.displayedText(
+                            ai: ai,
+                            entityType: .studioBio,
+                            entityID: facts.curatedID ?? "person-\(facts.personID ?? 0)",
+                            sourceText: facts.cleanedSummary
+                        )
+                    }()
+
+                    Text(displayedBio.isEmpty ? "暂无简介" : displayedBio)
                         .font(DokiType.body)
                         .lineSpacing(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .focusable()
                 }
                 .padding(64)
             }

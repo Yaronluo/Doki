@@ -1,6 +1,7 @@
 import SwiftUI
 import DokiCore
 import DokiUI
+import DokiAI
 import DokiAppCore
 
 struct CreditDetailView: View {
@@ -117,15 +118,50 @@ struct CreditDetailView: View {
                                         .lineLimit(2)
                                 }
                             }
+
+                            Spacer()
+
+                            if !data.cleanedSummary.isEmpty {
+                                TVAIMetadataTranslateButton(
+                                    ai: model.ai,
+                                    entityType: character ? .characterBio : .personBio,
+                                    entityID: "\(character ? "char" : "person")-\(creditID)",
+                                    sourceText: data.cleanedSummary,
+                                    glossary: TVAITranslationHelper.glossary(
+                                        forCreditName: data.detail?.name ?? "",
+                                        originalName: data.detail?.name,
+                                        works: data.works
+                                    ),
+                                    label: "AI 翻译简介"
+                                )
+                            }
                         }
 
-                        ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
+                        ForEach(Array(displayedParagraphs.enumerated()), id: \.offset) { _, paragraph in
                             Text(paragraph).font(DokiType.body).lineSpacing(10).focusable()
                         }
                     }.padding(60)
                 }.background(DokiBackground())
             }.dokiReadingPresentation(text: data.cleanedSummary, minimumHeight: 520)
         }
+    }
+
+    private var displayedSummaryText: String {
+        guard !data.cleanedSummary.isEmpty else { return "" }
+        return TVAITranslationHelper.displayedText(
+            ai: model.ai,
+            entityType: character ? .characterBio : .personBio,
+            entityID: "\(character ? "char" : "person")-\(creditID)",
+            sourceText: data.cleanedSummary
+        )
+    }
+
+    private var displayedParagraphs: [String] {
+        let translated = displayedSummaryText
+        if translated != data.cleanedSummary && !translated.isEmpty {
+            return BangumiBBCodeCleaner.paragraphs(translated)
+        }
+        return paragraphs
     }
     private var castEntries: [CharacterCastEntry] {
         if data.hasCastMetadata { return data.voiceActors }
@@ -172,6 +208,10 @@ struct CreditDetailView: View {
     }
 
     private var profileSummaryText: String {
+        let translated = displayedSummaryText
+        if !translated.isEmpty {
+            return translated.replacingOccurrences(of: "\n", with: " ")
+        }
         let summary = data.summaryParagraphs.prefix(2).joined(separator: " ")
         return summary.isEmpty ? "暂无简介" : summary
     }

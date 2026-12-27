@@ -68,6 +68,14 @@ struct SettingsView: View {
                 }
                 SettingsGroup(title: "应用") {
                     SettingsDestinationRow(
+                        title: "AI 助手",
+                        value: model.settingsAIValue,
+                        detail: "模型配置、日文资料翻译、AI 联想搜索与播放器陪看导览",
+                        identifier: "settings-row-AI 助手"
+                    ) {
+                        TVAISettingsView(model: model)
+                    }
+                    SettingsDestinationRow(
                         title: "手机助手与备份",
                         value: model.webRemoteServerRunning ? "运行中" : "未开启",
                         detail: "手机扫码推送搜索 / 凭据 / 规则，导出恢复完整备份",

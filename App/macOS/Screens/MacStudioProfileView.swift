@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import DokiCore
 import DokiUI
+import DokiAI
 import DokiAppCore
 
 // MARK: - Detail Studio Brand Card (Mac)
@@ -147,6 +148,7 @@ struct MacStudioProfileView: View {
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @Environment(\.dokiReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.dokiOpenAIContext) private var openAIContext
 
     @State private var browser: StudioProfileBrowseModel?
     @State private var measuredWidth: CGFloat = 1040
@@ -258,6 +260,24 @@ struct MacStudioProfileView: View {
                     .frame(width: 128)
 
                     studioMoreToolbarMenu(browser)
+
+                    Button {
+                        let ctx: AIPageContext = .studio(
+                            curatedID: browser.facts.curatedID,
+                            personID: browser.facts.personID,
+                            name: browser.facts.displayName,
+                            workCount: browser.pilgrimage.totalCount
+                        )
+                        if let openAIContext {
+                            openAIContext(ctx)
+                        } else {
+                            NotificationCenter.default.post(name: .dokiMacOpenAIContext, object: ctx)
+                        }
+                    } label: {
+                        Label("问看板娘", systemImage: "sparkles")
+                    }
+                    .help("结合当前厂牌向看板娘提问 (⌘J)")
+                    .accessibilityIdentifier("studio-ask-ai")
                 }
             }
         }
@@ -267,6 +287,35 @@ struct MacStudioProfileView: View {
             }
         }
         .accessibilityIdentifier("studio-profile-root")
+        .onAppear {
+            if let browser {
+                NotificationCenter.default.post(
+                    name: .dokiMacSetVisibleAIContext,
+                    object: AIPageContext.studio(
+                        curatedID: browser.facts.curatedID,
+                        personID: browser.facts.personID,
+                        name: browser.facts.displayName,
+                        workCount: browser.pilgrimage.totalCount
+                    )
+                )
+            }
+        }
+        .onChange(of: browser?.facts.displayName) { _, _ in
+            if let browser {
+                NotificationCenter.default.post(
+                    name: .dokiMacSetVisibleAIContext,
+                    object: AIPageContext.studio(
+                        curatedID: browser.facts.curatedID,
+                        personID: browser.facts.personID,
+                        name: browser.facts.displayName,
+                        workCount: browser.pilgrimage.totalCount
+                    )
+                )
+            }
+        }
+        .onDisappear {
+            NotificationCenter.default.post(name: .dokiMacSetVisibleAIContext, object: nil)
+        }
         .task(id: target) {
             let current: StudioProfileBrowseModel
             if let existing = browser, existing.target == target {
@@ -534,27 +583,63 @@ struct MacStudioProfileView: View {
             }
 
             if !facts.shortSummary.isEmpty {
+                let fullBio = facts.cleanedSummary.isEmpty ? facts.shortSummary : facts.cleanedSummary
+                let entityKey = facts.curatedID ?? "person-\(facts.personID ?? 0)"
+                let displayedBio = model.ai.isShowingTranslatedMetadata(
+                    entityType: .studioBio,
+                    entityID: entityKey,
+                    sourceText: fullBio
+                ) ? (model.ai.cachedTranslation(
+                    entityType: .studioBio,
+                    entityID: entityKey,
+                    sourceText: fullBio
+                ) ?? facts.shortSummary) : facts.shortSummary
+
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(facts.shortSummary)
+                    Text(displayedBio)
                         .font(.system(size: 13.5))
                         .lineSpacing(4.5)
                         .foregroundStyle(.primary.opacity(0.86))
                         .lineLimit(2)
                         .frame(maxWidth: 580, alignment: .leading)
 
-                    Button {
-                        showFullBio = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(facts.links.isEmpty ? "阅读完整社史与简介" : "阅读社史与官方档案")
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.bold))
+                    HStack(spacing: 12) {
+                        Button {
+                            showFullBio = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(facts.links.isEmpty ? "阅读完整社史与简介" : "阅读社史与官方档案")
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.bold))
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(accent)
                         }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(accent)
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("studio-read-full-bio")
+
+                        SharedAIMetadataTranslatePill(
+                            ai: model.ai,
+                            entityType: .studioBio,
+                            entityID: entityKey,
+                            sourceText: fullBio,
+                            glossary: AITranslationGlossaryBuilder.forStudio(facts),
+                            compactLabel: "译社史",
+                            inlineError: false
+                        )
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("studio-read-full-bio")
+
+                    if !model.ai.isTranslatingMetadata(entityType: .studioBio, entityID: entityKey, sourceText: fullBio),
+                       let err = model.ai.translationError(entityType: .studioBio, entityID: entityKey, sourceText: fullBio) {
+                        SharedAIMetadataTranslationErrorRow(
+                            ai: model.ai,
+                            entityType: .studioBio,
+                            entityID: entityKey,
+                            sourceText: fullBio,
+                            glossary: AITranslationGlossaryBuilder.forStudio(facts),
+                            errorText: err
+                        )
+                    }
                 }
             } else if browser.isProfileLoading {
                 HStack(spacing: 6) {
@@ -1002,7 +1087,7 @@ struct MacStudioProfileView: View {
 
     private func studioBioSheet(_ facts: StudioProfileFacts, pilgrimage: StudioPilgrimageProgress) -> some View {
         let logoURLs = browser?.logoURLs ?? (facts.logoURL.map { [$0] } ?? [])
-        return MacStudioBioSheet(facts: facts, logoURLs: logoURLs, pilgrimage: pilgrimage) { showFullBio = false }
+        return MacStudioBioSheet(facts: facts, logoURLs: logoURLs, pilgrimage: pilgrimage, ai: model.ai) { showFullBio = false }
     }
 
     private func isFollowed(_ subject: Subject) -> Bool {
@@ -1242,6 +1327,7 @@ struct MacStudioBioSheet: View {
     let facts: StudioProfileFacts
     var logoURLs: [URL] = []
     var pilgrimage: StudioPilgrimageProgress? = nil
+    var ai: AICompanionModel? = nil
     let onClose: () -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -1350,7 +1436,34 @@ struct MacStudioBioSheet: View {
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     } else {
-                        MacSheetProse(paragraphs: BangumiBBCodeCleaner.paragraphs(facts.cleanedSummary))
+                        let entityKey = facts.curatedID ?? "person-\(facts.personID ?? 0)"
+                        let displayedSummary: String = {
+                            guard let ai,
+                                  ai.isShowingTranslatedMetadata(
+                                      entityType: .studioBio,
+                                      entityID: entityKey,
+                                      sourceText: facts.cleanedSummary
+                                  ),
+                                  let translated = ai.cachedTranslation(
+                                      entityType: .studioBio,
+                                      entityID: entityKey,
+                                      sourceText: facts.cleanedSummary
+                                  ) else {
+                                return facts.cleanedSummary
+                            }
+                            return translated
+                        }()
+                        if let ai {
+                            SharedAIMetadataTranslatePill(
+                                ai: ai,
+                                entityType: .studioBio,
+                                entityID: entityKey,
+                                sourceText: facts.cleanedSummary,
+                                glossary: AITranslationGlossaryBuilder.forStudio(facts),
+                                compactLabel: "译社史"
+                            )
+                        }
+                        MacSheetProse(paragraphs: BangumiBBCodeCleaner.paragraphs(displayedSummary))
                     }
 
                     if !factsList.isEmpty {

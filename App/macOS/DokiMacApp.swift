@@ -105,6 +105,17 @@ struct DokiMacApp: App {
                 }
                 .disabled(model.playerRoute == nil || model.playbackPreferences.effectiveManualSkipIntroSeconds == nil)
             }
+            CommandMenu("看板娘") {
+                Button("打开看板娘主视图") {
+                    NotificationCenter.default.post(name: .dokiMacOpenAIChat, object: nil)
+                }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+
+                Button("切换看板娘面板") {
+                    NotificationCenter.default.post(name: .dokiMacToggleAIContextDrawer, object: nil)
+                }
+                .keyboardShortcut("j", modifiers: [.command])
+            }
         }
 
         Settings {

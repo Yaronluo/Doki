@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import DokiCore
 import DokiUI
+import DokiAI
 import DokiAppCore
 
 /// Search is a three-state stage rather than a form:
@@ -13,7 +14,9 @@ struct SearchView: View {
     var isActive = true
     @State private var submission = 0
     @State private var handledSubmission = 0
+    @State private var handledAISubmission = 0
     @State private var lastScope: SearchScope = .all
+    @State private var lastAIScope: SearchScope = .all
     var body: some View {
         let preview = model.posterPreviewIDs[.search] != nil
         TVSearchHost(query: model.searchQuery, preview: preview,
@@ -34,6 +37,22 @@ struct SearchView: View {
             lastScope = model.searchScope
             await model.searchForCurrentScope(
                 loadMore: false,
+                revalidate: submitted,
+                debounce: !submitted && !scopeChanged
+            )
+        }
+        .task(id: [model.hubURLString, model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines), model.searchScope.rawValue, String(model.ai.aiSearchEnabled), String(submission)]) {
+            let query = model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            let submitted = submission != handledAISubmission
+            handledAISubmission = submission
+            let scopeChanged = model.searchScope != lastAIScope
+            lastAIScope = model.searchScope
+            guard model.ai.aiSearchEnabled, !query.isEmpty else {
+                model.resetAISearchState()
+                return
+            }
+            await model.searchWithAI(
+                scope: model.searchScope,
                 revalidate: submitted,
                 debounce: !submitted && !scopeChanged
             )
@@ -210,18 +229,19 @@ private struct SearchScreen: View {
 
     private var sections: [TVWallSection] {
         guard hasQuery else { return idleSections }
+        let aiSections = aiSearchTopSections
         switch model.searchScope {
         case .all:
-            return allScopeSections
+            return [scopeSection] + aiSections + allScopeSections.dropFirst()
         case .subjects:
-            return [scopeSection] + subjectResultSections
+            return [scopeSection] + aiSections + subjectResultSections
         case .studios, .voiceActors, .staff, .characters:
-            return [scopeSection] + entityScopeSections
+            return [scopeSection] + aiSections + entityScopeSections
         }
     }
 
     private var scopeSection: TVWallSection {
-        let items: [TVWallItem] = SearchScope.allCases.map { scope in
+        var items: [TVWallItem] = SearchScope.allCases.map { scope in
             let selected = model.searchScope == scope
             let width = SearchScopeMetrics.width(for: scope.title)
             return TVWallItem(
@@ -238,6 +258,27 @@ private struct SearchScreen: View {
                 }
             )
         }
+        let aiEnabled = model.ai.aiSearchEnabled
+        items.append(TVWallItem(
+            id: "scope-ai-toggle",
+            label: aiEnabled ? "AI 联想：已开启" : "AI 联想：已关闭",
+            focusScale: 1,
+            width: SearchScopeMetrics.width(for: aiEnabled ? "AI 联想 ✓" : "AI 联想") + 22,
+            content: { focused in
+                AnyView(SearchScopePill(
+                    title: aiEnabled ? "✦ AI 联想" : "AI 联想",
+                    selected: aiEnabled,
+                    focused: focused
+                ))
+            },
+            select: {
+                let next = !model.ai.aiSearchEnabled
+                model.ai.aiSearchEnabled = next
+                if !next {
+                    model.resetAISearchState()
+                }
+            }
+        ))
         return TVWallSection(
             id: "search-scope",
             headerHeight: 6,
@@ -247,6 +288,135 @@ private struct SearchScreen: View {
             revealsWholeRow: true,
             items: items
         )
+    }
+
+    private var aiSearchTopSections: [TVWallSection] {
+        guard model.ai.aiSearchEnabled, hasQuery else { return [] }
+        let expectedKey = AppModel.aiSearchKey(scope: model.searchScope, query: trimmedQuery)
+        let isLoadingAI = model.isSearchingAI || (model.aiSearchError == nil && model.completedAISearchKey != expectedKey)
+        let items = model.displayedAISearchResults
+
+        if isLoadingAI && items.isEmpty {
+            return [TVWallSection(
+                id: "search-ai-loading",
+                header: AnyView(SearchSectionHeader(title: "✦ AI 搜索结果", count: "正在联想并核验站内条目…")),
+                headerHeight: 42,
+                size: CGSize(width: 520, height: 84),
+                gap: 20,
+                spacing: 28,
+                revealsWholeRow: true,
+                items: [TVWallItem(
+                    id: "search-ai-loading-card",
+                    label: "AI 正在联想",
+                    focusScale: 1,
+                    width: 520,
+                    content: { _ in
+                        AnyView(
+                            HStack(spacing: 14) {
+                                ProgressView()
+                                Text("AI 正在联想并核验站内真实条目…")
+                                    .font(.system(size: 21, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 22)
+                            .frame(width: 520, height: 84, alignment: .leading)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        )
+                    },
+                    select: {}
+                )]
+            )]
+        }
+
+        if let error = model.aiSearchError, items.isEmpty {
+            return [TVWallSection(
+                id: "search-ai-error",
+                header: AnyView(SearchSectionHeader(title: "✦ AI 搜索结果", count: error)),
+                headerHeight: 42,
+                size: CGSize(width: 300, height: 74),
+                gap: 20,
+                spacing: 28,
+                revealsWholeRow: true,
+                items: [TVWallItem(
+                    id: "search-ai-retry",
+                    label: model.ai.isActiveProviderReady ? "重试 AI 联想" : "前往设置配置 AI",
+                    focusScale: 1.03,
+                    width: 300,
+                    content: { focused in
+                        AnyView(
+                            Text(model.ai.isActiveProviderReady ? "重试 AI 联想" : "前往设置 → AI 助手")
+                                .font(.system(size: 22, weight: .semibold))
+                                .foregroundStyle(focused ? .black : .primary)
+                                .frame(width: 300, height: 74)
+                                .background(
+                                    focused ? Color.white : Color.primary.opacity(0.12),
+                                    in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                )
+                        )
+                    },
+                    select: {
+                        if model.ai.isActiveProviderReady {
+                            Task {
+                                await model.searchWithAI(scope: model.searchScope, revalidate: true, debounce: false, preferThinking: true)
+                            }
+                        } else {
+                            model.selectedTab = .settings
+                        }
+                    }
+                )]
+            )]
+        }
+
+        guard !items.isEmpty else { return [] }
+
+        let subtitle = model.aiSearchSummary?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let headerCount = (subtitle?.isEmpty == false) ? subtitle : "\(items.count) 项实名核验"
+
+        return [TVWallSection(
+            id: "search-ai-results",
+            header: AnyView(SearchSectionHeader(title: "✦ AI 搜索结果", count: headerCount)),
+            headerHeight: 44,
+            size: CGSize(width: 380, height: 132),
+            gap: 24,
+            spacing: 34,
+            revealsWholeRow: true,
+            items: items.map { item in
+                switch item.payload {
+                case .subject(let subject):
+                    return TVWallItem(
+                        id: "ai-subject-\(subject.id)",
+                        label: subject.title,
+                        focusScale: 1.04,
+                        width: 380,
+                        content: { focused in
+                            AnyView(TVAISearchSubjectCard(subject: subject, reason: item.reason, focused: focused))
+                        },
+                        select: {
+                            model.commitSearchTypingSession()
+                            model.pushSubjectRoute(.subject(subject.id))
+                        }
+                    )
+                case .entity(let entity):
+                    return TVWallItem(
+                        id: "ai-entity-\(entity.id)",
+                        label: entity.displayName,
+                        focusScale: 1.04,
+                        width: 380,
+                        content: { focused in
+                            AnyView(TVSearchEntityCard(
+                                entity: entity,
+                                studioLogoURLs: model.studioLogoCandidateURLs(for: entity),
+                                focused: focused
+                            ))
+                        },
+                        select: {
+                            model.commitSearchTypingSession()
+                            model.pushSubjectRoute(model.route(for: entity))
+                        }
+                    )
+                }
+            }
+        )]
     }
 
     private var allScopeSections: [TVWallSection] {
@@ -292,13 +462,19 @@ private struct SearchScreen: View {
         return result
     }
 
+    private var hasAISearchHits: Bool {
+        model.ai.aiSearchEnabled && !model.displayedAISearchResults.isEmpty
+    }
+
     private var subjectResultSections: [TVWallSection] {
         if results.isEmpty {
             if showsFirstLoad { return [loadingSection] }
             if showsError, let error = model.searchError {
                 return errorSections(error) + directSourceSections
             }
-            if showsEmpty { return emptySections + directSourceSections }
+            if showsEmpty {
+                return hasAISearchHits ? directSourceSections : (emptySections + directSourceSections)
+            }
             return [loadingSection]
         }
         var result: [TVWallSection] = []
@@ -323,7 +499,7 @@ private struct SearchScreen: View {
             if showsEntityError, let error = model.entitySearchError {
                 return entityErrorSections(error)
             }
-            if showsEntityEmpty { return entityEmptySections }
+            if showsEntityEmpty { return hasAISearchHits ? [] : entityEmptySections }
             return [loadingSection]
         }
         var result: [TVWallSection] = []
@@ -1367,6 +1543,78 @@ private struct SearchHistorySheet: View {
                 }
             }
             .navigationTitle("管理搜索历史")
+        }
+    }
+}
+
+private struct TVAISearchSubjectCard: View {
+    let subject: Subject
+    let reason: String?
+    let focused: Bool
+
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        HStack(spacing: 16) {
+            DokiArtworkView(
+                assetName: subject.posterAsset,
+                title: subject.title,
+                accentHex: subject.accentHex,
+                contentMode: .fill,
+                remoteURL: subject.preferredCardPosterURL,
+                pixelLimit: 260,
+                placeholderStyle: .poster
+            )
+            .frame(width: 78, height: 108)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(subject.title)
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundStyle(focused ? .black : .primary)
+                    .lineLimit(1)
+
+                HStack(spacing: 10) {
+                    if let rating = subject.rating, rating > 0 {
+                        HStack(spacing: 4) {
+                            Image(systemName: "star.fill")
+                                .font(.system(size: 14))
+                                .foregroundStyle(Color(dokiHex: "F5A623"))
+                            Text(String(format: "%.1f", rating))
+                                .font(.system(size: 18, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(focused ? .black.opacity(0.85) : .primary)
+                        }
+                    }
+                    if subject.year > 0 {
+                        Text(String(subject.year))
+                            .font(.system(size: 18).monospacedDigit())
+                            .foregroundStyle(focused ? .black.opacity(0.65) : .secondary)
+                    }
+                }
+
+                if let reason, !reason.isEmpty {
+                    Text(reason)
+                        .font(.system(size: 17))
+                        .foregroundStyle(focused ? .black.opacity(0.75) : .secondary)
+                        .lineLimit(2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(12)
+        .frame(width: 380, height: 132, alignment: .leading)
+        .background(
+            focused
+                ? Color.white
+                : (scheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.06)),
+            in: shape
+        )
+        .overlay {
+            shape.strokeBorder(
+                focused ? Color.white : DokiTheme.accent.opacity(0.42),
+                lineWidth: focused ? 2 : 1
+            )
         }
     }
 }

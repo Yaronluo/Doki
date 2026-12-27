@@ -1,8 +1,64 @@
 import AppKit
 import SwiftUI
+import Observation
 import DokiCore
 import DokiUI
+import DokiAI
 import DokiAppCore
+
+extension Notification.Name {
+    static let dokiMacOpenAIChat = Notification.Name("doki.mac.openAIChat")
+    static let dokiMacToggleAIContextDrawer = Notification.Name("doki.mac.toggleAIContextDrawer")
+    static let dokiMacOpenAIContext = Notification.Name("doki.mac.openAIContext")
+    static let dokiMacCloseAIContextDrawer = Notification.Name("doki.mac.closeAIContextDrawer")
+    static let dokiMacCloseCalendarInspector = Notification.Name("doki.mac.closeCalendarInspector")
+    static let dokiMacSetVisibleAIContext = Notification.Name("doki.mac.setVisibleAIContext")
+}
+
+private struct DokiMacOpenAIContextKey: EnvironmentKey {
+    static let defaultValue: (@MainActor (AIPageContext) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var dokiOpenAIContext: (@MainActor (AIPageContext) -> Void)? {
+        get { self[DokiMacOpenAIContextKey.self] }
+        set { self[DokiMacOpenAIContextKey.self] = newValue }
+    }
+}
+
+@MainActor
+@Observable
+final class MacAICompanionHostState {
+    var isShowingMainChat = false
+    var mainChatPath: [AppRoute] = []
+    var contextDrawerContext: AIPageContext? = nil
+    /// Tracks the currently visible Subject / Studio / Broadcast page so `⌘J`
+    /// can open the contextual AI inspector directly for the page on screen.
+    var activeVisibleContext: AIPageContext? = nil
+
+    var isContextDrawerVisible: Bool {
+        contextDrawerContext != nil && (!isShowingMainChat || !mainChatPath.isEmpty)
+    }
+
+    func openMainChat(preservingContext context: AIPageContext? = nil) {
+        contextDrawerContext = nil
+        mainChatPath.removeAll()
+        isShowingMainChat = true
+        _ = context
+    }
+
+    func openContextDrawer(_ context: AIPageContext) {
+        NotificationCenter.default.post(name: .dokiMacCloseCalendarInspector, object: nil)
+        if isShowingMainChat && mainChatPath.isEmpty {
+            isShowingMainChat = false
+        }
+        contextDrawerContext = context
+    }
+
+    func closeContextDrawer() {
+        contextDrawerContext = nil
+    }
+}
 
 enum MacSidebarPalette {
     /// Adaptive berry-rose / soft sakura icon tint matching Bgmori's macOS 27
@@ -49,6 +105,7 @@ struct MacSidebarScheduleSnapshot: Equatable, Sendable {
 struct MacRootView: View {
     @Bindable var model: AppModel
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var aiHost = MacAICompanionHostState()
 
     static let macBrowseTabs: [AppTab] = [.discover, .catalog, .calendar, .search]
 
@@ -139,19 +196,60 @@ struct MacRootView: View {
         // refresh; the sidebar now owns its snapshots so browse scrolling is
         // insulated from unrelated model updates.
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            MacSidebarColumn(model: model)
+            MacSidebarColumn(model: model, aiHost: aiHost)
         } detail: {
-            MacDetailPane(model: model)
+            MacDetailPane(model: model, aiHost: aiHost)
         }
         .navigationSplitViewStyle(.balanced)
+        .inspector(isPresented: Binding(
+            get: { aiHost.isContextDrawerVisible },
+            set: { presented in
+                if !presented {
+                    aiHost.closeContextDrawer()
+                }
+            }
+        )) {
+            MacAIInspectorColumn(model: model, aiHost: aiHost)
+                .inspectorColumnWidth(min: 344, ideal: 396, max: 468)
+        }
         .background(Color(nsColor: .windowBackgroundColor))
         .background {
             MacLifecycleObserver(model: model)
         }
+        .environment(\.dokiOpenAIContext) { @MainActor context in
+            model.ai.stagePageContext(context)
+            aiHost.openContextDrawer(context)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .dokiMacOpenAIChat)) { _ in
+            aiHost.openMainChat()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .dokiMacOpenAIContext)) { note in
+            guard let ctx = note.object as? AIPageContext else { return }
+            model.ai.stagePageContext(ctx)
+            aiHost.openContextDrawer(ctx)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .dokiMacCloseAIContextDrawer)) { _ in
+            aiHost.closeContextDrawer()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .dokiMacSetVisibleAIContext)) { note in
+            aiHost.activeVisibleContext = note.object as? AIPageContext
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .dokiMacToggleAIContextDrawer)) { _ in
+            if aiHost.isContextDrawerVisible {
+                aiHost.closeContextDrawer()
+            } else if let visibleCtx = aiHost.activeVisibleContext {
+                model.ai.stagePageContext(visibleCtx)
+                aiHost.openContextDrawer(visibleCtx)
+            } else if aiHost.isShowingMainChat && aiHost.mainChatPath.isEmpty {
+                aiHost.isShowingMainChat = false
+            } else {
+                aiHost.openMainChat()
+            }
+        }
         .macPlaybackPresentation(model: model)
         .task {
             #if DEBUG
-            MacDebugLaunch.apply(to: model)
+            MacDebugLaunch.apply(to: model, aiHost: aiHost)
             #endif
         }
     }
@@ -162,9 +260,14 @@ struct MacRootView: View {
 private enum MacDebugLaunch {
     /// UI-test-only deep link shared with the iPhone/tvOS `--demo-studio`
     /// captures, so a real studio page can be opened without fixture clicks.
-    static func apply(to model: AppModel) {
+    static func apply(to model: AppModel, aiHost: MacAICompanionHostState) {
         guard ProcessInfo.processInfo.environment["DOKI_UI_TESTING"] == "1" else { return }
         let arguments = ProcessInfo.processInfo.arguments
+
+        if arguments.contains("--demo-ai-chat") {
+            aiHost.openMainChat()
+            return
+        }
 
         func value(after flag: String) -> String? {
             guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else {
@@ -190,6 +293,7 @@ private enum MacDebugLaunch {
 /// collections, but its updates stay inside the leading split-view column.
 private struct MacSidebarColumn: View {
     let model: AppModel
+    @Bindable var aiHost: MacAICompanionHostState
     @Environment(\.openSettings) private var openSettings
 
     private var footerSnapshot: MacSidebarFooterSnapshot {
@@ -225,11 +329,27 @@ private struct MacSidebarColumn: View {
     var body: some View {
         MacSidebarView(
             selectedTab: MacRootView.normalizedSidebarTab(model.selectedTab),
-            onSelect: { model.selectedTab = $0 },
+            isAIChatSelected: aiHost.isShowingMainChat,
+            aiPersona: model.ai.activePersona,
+            isAIStreaming: model.ai.isStreaming,
+            onSelect: { tab in
+                aiHost.closeContextDrawer()
+                aiHost.isShowingMainChat = false
+                model.selectedTab = tab
+            },
+            onSelectAIChat: {
+                aiHost.openMainChat()
+            },
             schedule: sidebarSchedule,
-            onOpenSubject: { model.openSubjectFromAnyTab($0) },
+            onOpenSubject: { subjectID in
+                aiHost.closeContextDrawer()
+                aiHost.isShowingMainChat = false
+                model.openSubjectFromAnyTab(subjectID)
+            },
             footer: footerSnapshot,
             onTapAccount: {
+                aiHost.closeContextDrawer()
+                aiHost.isShowingMainChat = false
                 if MacRootView.normalizedSidebarTab(model.selectedTab) == .profile {
                     model.profilePath.append(.bangumiAuth)
                 } else {
@@ -253,7 +373,11 @@ private struct MacSidebarColumn: View {
 /// Stage Manager / window restore never drops or flashes unselected icons.
 struct MacSidebarView: View {
     let selectedTab: AppTab
+    var isAIChatSelected: Bool = false
+    var aiPersona: AIPersona = .dokiDefault
+    var isAIStreaming: Bool = false
     let onSelect: (AppTab) -> Void
+    var onSelectAIChat: (() -> Void)? = nil
     var schedule: MacSidebarScheduleSnapshot? = nil
     var onOpenSubject: ((String) -> Void)? = nil
     var footer: MacSidebarFooterSnapshot? = nil
@@ -264,12 +388,24 @@ struct MacSidebarView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
 
-    private var selectionBinding: Binding<AppTab?> {
+    private enum SidebarEntry: Hashable {
+        case tab(AppTab)
+        case aiCompanion
+    }
+
+    private var selectionBinding: Binding<SidebarEntry?> {
         Binding(
-            get: { selectedTab },
+            get: { isAIChatSelected ? .aiCompanion : .tab(selectedTab) },
             set: { newValue in
-                guard let newValue, newValue != selectedTab else { return }
-                onSelect(newValue)
+                guard let newValue else { return }
+                switch newValue {
+                case .tab(let tab):
+                    if isAIChatSelected || tab != selectedTab {
+                        onSelect(tab)
+                    }
+                case .aiCompanion:
+                    onSelectAIChat?()
+                }
             }
         )
     }
@@ -279,13 +415,43 @@ struct MacSidebarView: View {
             Section("浏览") {
                 ForEach(MacRootView.macBrowseTabs, id: \.self) { tab in
                     sidebarLabel(for: tab)
-                        .tag(tab)
+                        .tag(SidebarEntry.tab(tab))
                         .accessibilityIdentifier("mac-sidebar-\(tab.rawValue)")
+                }
+            }
+            if onSelectAIChat != nil {
+                Section("助手") {
+                    HStack(spacing: 6) {
+                        if aiPersona.customAvatarData == nil && aiPersona.avatarURL == nil {
+                            Label {
+                                Text("看板娘")
+                                    .foregroundStyle(Color.primary)
+                            } icon: {
+                                Image(systemName: "sparkles")
+                                    .symbolRenderingMode(.monochrome)
+                                    .foregroundStyle(MacSidebarPalette.iconAccent)
+                            }
+                            .labelStyle(.titleAndIcon)
+                        } else {
+                            SharedAIAvatar(persona: aiPersona, size: 18)
+                                .overlay {
+                                    Circle().strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.75)
+                                }
+                            Text("看板娘")
+                                .foregroundStyle(Color.primary)
+                        }
+                        Spacer(minLength: 0)
+                        if isAIStreaming {
+                            SharedAIProcessPulseDot(tint: SharedAITheme.accent, size: 5)
+                        }
+                    }
+                    .tag(SidebarEntry.aiCompanion)
+                    .accessibilityIdentifier("mac-sidebar-ai")
                 }
             }
             Section("个人") {
                 sidebarLabel(for: .profile)
-                    .tag(AppTab.profile)
+                    .tag(SidebarEntry.tab(.profile))
                     .accessibilityIdentifier("mac-sidebar-profile")
             }
             if let schedule, !schedule.items.isEmpty, let onOpenSubject {
@@ -618,7 +784,11 @@ private struct MacLifecycleObserver: View {
 
 private struct MacDetailPane: View {
     @Bindable var model: AppModel
+    @Bindable var aiHost: MacAICompanionHostState
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
+    @Environment(\.dokiReduceMotion) private var reduceMotion
     @State private var detailSize: CGSize = CGSize(width: 1200, height: 780)
 
     private var activeTab: AppTab {
@@ -629,40 +799,80 @@ private struct MacDetailPane: View {
         }
     }
 
+    private func routeFromMainAI(_ route: AppRoute) {
+        if route == .aiSettings || route == .sourceSubscription || route == .sourceSettings {
+            MacSettingsRouter.shared.select(MacSettingsRouter.tab(for: route))
+            openSettings()
+            return
+        }
+        aiHost.mainChatPath.append(route)
+    }
+
+    private func routeFromContextDrawer(_ route: AppRoute) {
+        if route == .aiSettings || route == .sourceSubscription || route == .sourceSettings {
+            MacSettingsRouter.shared.select(MacSettingsRouter.tab(for: route))
+            openSettings()
+            return
+        }
+        aiHost.closeContextDrawer()
+        switch activeTab {
+        case .discover: model.discoverPath.append(route)
+        case .catalog: model.catalogPath.append(route)
+        case .calendar: model.calendarPath.append(route)
+        case .search: model.searchPath.append(route)
+        case .library, .profile: model.profilePath.append(route)
+        case .settings: model.discoverPath.append(route)
+        }
+    }
+
     var body: some View {
-        // Switch tabs directly without `.transition(.opacity)` / `.animation(tabCrossfade)`:
-        // keeps macOS window toolbar items strictly scoped to the active NavigationStack
-        // while avoiding dual-tree simultaneous fade-overdraw hitches on tab switch.
         Group {
-            switch activeTab {
-            case .discover:
-                NavigationStack(path: $model.discoverPath) {
-                    MacDiscoverView(model: model, viewportSize: detailSize)
-                        .sharedBrowseDestinations(model: model)
+            if aiHost.isShowingMainChat {
+                NavigationStack(path: $aiHost.mainChatPath) {
+                    MacAIChatView(
+                        model: model,
+                        isContextDrawer: false,
+                        onNavigateRoute: routeFromMainAI
+                    )
+                    .navigationTitle("")
+                    .sharedBrowseDestinations(model: model)
                 }
-            case .catalog:
-                NavigationStack(path: $model.catalogPath) {
-                    MacCatalogView(model: model, viewportSize: detailSize)
-                        .sharedBrowseDestinations(model: model)
+            } else {
+                switch activeTab {
+                case .discover:
+                    NavigationStack(path: $model.discoverPath) {
+                        MacDiscoverView(model: model, viewportSize: detailSize)
+                            .sharedBrowseDestinations(model: model)
+                    }
+                case .catalog:
+                    NavigationStack(path: $model.catalogPath) {
+                        MacCatalogView(model: model, viewportSize: detailSize)
+                            .sharedBrowseDestinations(model: model)
+                    }
+                case .calendar:
+                    NavigationStack(path: $model.calendarPath) {
+                        MacCalendarView(model: model, viewportSize: detailSize)
+                            .sharedBrowseDestinations(model: model)
+                    }
+                case .search:
+                    NavigationStack(path: $model.searchPath) {
+                        MacSearchView(model: model, viewportSize: detailSize)
+                            .sharedBrowseDestinations(model: model)
+                    }
+                case .library, .profile:
+                    NavigationStack(path: $model.profilePath) {
+                        MacProfileView(model: model, viewportSize: detailSize)
+                            .sharedBrowseDestinations(model: model)
+                    }
+                case .settings:
+                    Color.clear
                 }
-            case .calendar:
-                NavigationStack(path: $model.calendarPath) {
-                    MacCalendarView(model: model, viewportSize: detailSize)
-                        .sharedBrowseDestinations(model: model)
-                }
-            case .search:
-                NavigationStack(path: $model.searchPath) {
-                    MacSearchView(model: model, viewportSize: detailSize)
-                        .sharedBrowseDestinations(model: model)
-                }
-            case .library, .profile:
-                NavigationStack(path: $model.profilePath) {
-                    MacProfileView(model: model, viewportSize: detailSize)
-                        .sharedBrowseDestinations(model: model)
-                }
-            case .settings:
-                Color.clear
             }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .environment(\.dokiOpenAIContext) { @MainActor context in
+            model.ai.stagePageContext(context)
+            aiHost.openContextDrawer(context)
         }
         .onChange(of: model.selectedTab) { _, newTab in
             guard newTab == .settings else { return }
@@ -694,5 +904,64 @@ private struct MacDetailSizeKey: PreferenceKey {
     static let defaultValue = CGSize(width: 1200, height: 780)
     static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
         value = nextValue()
+    }
+}
+
+private struct MacAIInspectorColumn: View {
+    @Bindable var model: AppModel
+    @Bindable var aiHost: MacAICompanionHostState
+    @Environment(\.openSettings) private var openSettings
+    @Environment(\.dokiReduceMotion) private var reduceMotion
+
+    private var activeTab: AppTab {
+        switch model.selectedTab {
+        case .library: .profile
+        case .settings: .discover
+        default: model.selectedTab
+        }
+    }
+
+    private func routeFromContextDrawer(_ route: AppRoute) {
+        if route == .aiSettings || route == .sourceSubscription || route == .sourceSettings {
+            MacSettingsRouter.shared.select(MacSettingsRouter.tab(for: route))
+            openSettings()
+            return
+        }
+        aiHost.closeContextDrawer()
+        if aiHost.isShowingMainChat {
+            aiHost.mainChatPath.append(route)
+            return
+        }
+        switch activeTab {
+        case .discover: model.discoverPath.append(route)
+        case .catalog: model.catalogPath.append(route)
+        case .calendar: model.calendarPath.append(route)
+        case .search: model.searchPath.append(route)
+        case .library, .profile: model.profilePath.append(route)
+        case .settings: model.discoverPath.append(route)
+        }
+    }
+
+    var body: some View {
+        if let drawerContext = aiHost.contextDrawerContext {
+            MacAIChatView(
+                model: model,
+                initialPageContext: drawerContext,
+                isContextDrawer: true,
+                onClose: {
+                    withAnimation(reduceMotion ? nil : MacMotion.snappy) {
+                        aiHost.closeContextDrawer()
+                    }
+                },
+                onExpandFullScreen: {
+                    model.ai.stagePageContext(drawerContext)
+                    aiHost.openMainChat(preservingContext: drawerContext)
+                },
+                onNavigateRoute: routeFromContextDrawer,
+                onClearPageContext: {
+                    aiHost.contextDrawerContext = nil
+                }
+            )
+        }
     }
 }

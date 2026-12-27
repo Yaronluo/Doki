@@ -5,6 +5,7 @@ import DokiCore
 import DokiDanmaku
 import DokiPlayback
 import DokiUI
+import DokiAI
 import DokiAppCore
 import DokiVideoEnhance
 
@@ -97,6 +98,10 @@ struct PlayerScreen: View {
     @State private var rateBeforeHoldFastForward: Double = 1
     @State private var autoNextRemainingSeconds: Int?
     @State private var autoNextCountdownTask: Task<Void, Never>?
+    @State private var activeWatchAlongCue: AIWatchAlongCue?
+    @State private var shownWatchAlongCueIDs: Set<String> = []
+    @State private var watchAlongDismissTask: Task<Void, Never>?
+    @State private var watchAlongEpisodeID: String?
     @FocusState private var overlayFocus: String?
     @Environment(\.dokiReduceMotion) private var reduceMotion
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
@@ -202,6 +207,7 @@ struct PlayerScreen: View {
                     episodeInfo: episodeInfoSnapshot,
                     infoChaptersData: makeInfoChaptersData(),
                     infoEpisodesData: makeInfoEpisodesData(),
+                    infoAIGuideData: makeInfoAIGuideData(),
                     onRestart: { playerModel.replay() },
                     videoGravity: pictureFill ? .resizeAspectFill : .resizeAspect,
                     matchContentFrameRate: model.playbackPreferences.matchContentFrameRate,
@@ -222,6 +228,26 @@ struct PlayerScreen: View {
                 titleCardOverlay
                     .opacity(transportChromeVisible ? 0 : 1)
                     .animation(nil, value: transportChromeVisible)
+                if let cue = activeWatchAlongCue,
+                   model.ai.watchAlongBubblesEnabled,
+                   !transportChromeVisible,
+                   playerModel.hasPresentedVideo,
+                   playerModel.phase == .playing {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            TVPlayerWatchAlongBubble(
+                                personaName: model.ai.activePersona.name,
+                                text: cue.text
+                            )
+                            Spacer()
+                        }
+                        .padding(.leading, 64)
+                        .padding(.bottom, 64)
+                    }
+                    .allowsHitTesting(false)
+                    .transition(reduceMotion ? .identity : .opacity)
+                }
                 if showsPlaybackInfo, transportChromeVisible, playerModel.hasPresentedVideo,
                    playerModel.phase != .failed, !showingFailureRecovery, !debugFailure {
                     TVPlayerPlaybackInfoHUD(
@@ -482,7 +508,36 @@ struct PlayerScreen: View {
         } message: { request in
             Text("「\(request.route.sourceDisplayName)」无法从当前进度继续。")
         }
+        .task(id: "\(model.ai.watchAlongBubblesEnabled)|\(episode?.id ?? "")|\(model.ai.activePersona.id)") {
+            watchAlongDismissTask?.cancel()
+            watchAlongDismissTask = nil
+            activeWatchAlongCue = nil
+            guard model.ai.watchAlongBubblesEnabled,
+                  model.ai.isActiveProviderReady,
+                  let subject,
+                  let ep = episode else {
+                return
+            }
+            if watchAlongEpisodeID != ep.id {
+                watchAlongEpisodeID = ep.id
+                shownWatchAlongCueIDs.removeAll()
+            }
+            await model.ai.prepareWatchAlongCues(
+                subjectTitle: subject.title,
+                episodeID: ep.id,
+                episodeLabel: model.episodeShortLabel(for: ep, in: subject),
+                episodeTitle: ep.title,
+                episodeSynopsis: ep.synopsis
+            )
+            while !Task.isCancelled && model.ai.watchAlongBubblesEnabled {
+                evaluateWatchAlongCueIfNeeded()
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
         .onDisappear {
+            watchAlongDismissTask?.cancel()
+            watchAlongDismissTask = nil
+            activeWatchAlongCue = nil
             idleTimer.release()
             enhanceSession.onDisplayCriteriaChanged = nil
             handleHoldFastForward(false)
@@ -696,6 +751,53 @@ struct PlayerScreen: View {
             nextEpisode: model.nextDirectEpisode(after: currentRoute),
             onSelectEpisode: { selectEpisodeFromRail($0) }
         )
+    }
+
+    private func makeInfoAIGuideData() -> TVPlayerAIGuidePanelData? {
+        guard model.ai.isActiveProviderReady,
+              let subject,
+              let ep = episode else { return nil }
+        let episodes = model.episodes(for: subject)
+        return TVPlayerAIGuidePanelData(
+            model: model,
+            subject: subject,
+            episode: ep,
+            allEpisodes: episodes,
+            episodeLabel: model.episodeShortLabel(for: ep, in: subject),
+            currentTimeSecondsProvider: { Int(playerModel.clock.currentTime) }
+        )
+    }
+
+    private func evaluateWatchAlongCueIfNeeded() {
+        guard model.ai.watchAlongBubblesEnabled,
+              playerModel.phase == .playing,
+              !transportChromeVisible,
+              playerModel.failure == nil,
+              playerModel.clock.duration > 30,
+              let ep = episode else { return }
+        let cues = model.ai.watchAlongCues(for: ep.id)
+        guard !cues.isEmpty else { return }
+        let progress = playerModel.clock.currentTime / max(1, playerModel.clock.duration)
+        for cue in cues where !shownWatchAlongCueIDs.contains(cue.id) {
+            if abs(progress - cue.progressFraction) <= 0.025 {
+                shownWatchAlongCueIDs.insert(cue.id)
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+                    activeWatchAlongCue = cue
+                }
+                let cueID = cue.id
+                watchAlongDismissTask?.cancel()
+                watchAlongDismissTask = Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(6))
+                    guard !Task.isCancelled else { return }
+                    if activeWatchAlongCue?.id == cueID {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
+                            activeWatchAlongCue = nil
+                        }
+                    }
+                }
+                break
+            }
+        }
     }
 
     private var skipPlanSignature: String {
@@ -1110,6 +1212,18 @@ struct PlayerScreen: View {
         ).make())
 
         items.append(TVPlayerSettingsMenus.speedMenu(current: playbackSpeed, onSet: { setPlaybackSpeed($0) }))
+
+        if model.ai.isActiveProviderReady {
+            let bubblesOn = model.ai.watchAlongBubblesEnabled
+            items.append(UIAction(
+                title: bubblesOn ? "微吐槽 · 开" : "微吐槽 · 关",
+                image: UIImage(systemName: "sparkles"),
+                state: bubblesOn ? .on : .off
+            ) { _ in
+                model.ai.watchAlongBubblesEnabled.toggle()
+                toolbarRevision &+= 1
+            })
+        }
 
         items.append(TVPlayerSettingsMenus.moreMenu(
             model: model,
@@ -2395,6 +2509,7 @@ struct PlayerViewControllerRepresentable: UIViewControllerRepresentable {
     var episodeInfo: PlayerEpisodeInfoSnapshot?
     var infoChaptersData: TVPlayerChaptersPanelData?
     var infoEpisodesData: TVPlayerEpisodesPanelData?
+    var infoAIGuideData: TVPlayerAIGuidePanelData?
     var onRestart: (() -> Void)?
     var videoGravity: AVLayerVideoGravity = .resizeAspect
     var matchContentFrameRate: Bool = true
@@ -2585,6 +2700,8 @@ struct PlayerViewControllerRepresentable: UIViewControllerRepresentable {
         coordinator.infoRevision = nil
         coordinator.episodesHost = nil
         coordinator.episodesRevision = nil
+        coordinator.aiGuideHost = nil
+        coordinator.aiGuideRevision = nil
         coordinator.infoTabsSignature = ""
         coordinator.rebuildInfo = nil
         coordinator.onNext = nil
@@ -2879,14 +2996,37 @@ struct PlayerViewControllerRepresentable: UIViewControllerRepresentable {
             coordinator.episodesRevision = nil
         }
 
+        if let infoAIGuideData {
+            let revision = "\(infoAIGuideData.subject.id)|\(infoAIGuideData.episode.id)|\(infoAIGuideData.model.ai.activePersonaID)"
+            if coordinator.aiGuideHost == nil {
+                let host = TVPlayerAIGuidePanelHost(
+                    rootView: TVPlayerAIGuidePanel(data: infoAIGuideData)
+                )
+                host.title = "AI 导览"
+                host.view.backgroundColor = .clear
+                host.preferredContentSize = CGSize(width: 1_600, height: 308)
+                coordinator.aiGuideHost = host
+                coordinator.aiGuideRevision = revision
+            } else if coordinator.aiGuideRevision != revision,
+                      let host = coordinator.aiGuideHost {
+                host.rootView = TVPlayerAIGuidePanel(data: infoAIGuideData)
+                coordinator.aiGuideRevision = revision
+            }
+        } else if coordinator.aiGuideHost != nil {
+            coordinator.aiGuideHost = nil
+            coordinator.aiGuideRevision = nil
+        }
+
         var tabs: [UIViewController] = []
         if let chaptersHost = coordinator.chaptersHost { tabs.append(chaptersHost) }
         if let infoHost = coordinator.infoHost { tabs.append(infoHost) }
         if let episodesHost = coordinator.episodesHost { tabs.append(episodesHost) }
+        if let aiGuideHost = coordinator.aiGuideHost { tabs.append(aiGuideHost) }
         let tabsSignature = [
             coordinator.chaptersHost.map { "chapters:\(ObjectIdentifier($0).hashValue)" } ?? "",
             coordinator.infoHost.map { "info:\(ObjectIdentifier($0).hashValue)" } ?? "",
             coordinator.episodesHost.map { "episodes:\(ObjectIdentifier($0).hashValue)" } ?? "",
+            coordinator.aiGuideHost.map { "ai:\(ObjectIdentifier($0).hashValue)" } ?? "",
         ].joined(separator: "|")
         if coordinator.infoTabsSignature != tabsSignature {
             coordinator.infoTabsSignature = tabsSignature
@@ -2954,6 +3094,8 @@ struct PlayerViewControllerRepresentable: UIViewControllerRepresentable {
         var infoRevision: String?
         var episodesHost: TVPlayerEpisodesPanelHost?
         var episodesRevision: String?
+        var aiGuideHost: TVPlayerAIGuidePanelHost?
+        var aiGuideRevision: String?
         var infoTabsSignature = ""
         var rebuildInfo: (() -> Void)?
         var suppressInfoRebuild = false

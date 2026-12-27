@@ -110,6 +110,29 @@ enum PlaybackScreenshotComposer {
         #endif
     }
 
+    /// Captures a clean raw `CGImage` of the current playback frame without writing to disk
+    /// or modifying the system clipboard (used by AI companion frame questions).
+    @MainActor
+    static func captureRawCGImage(
+        player: AVPlayer,
+        mediaTime: Double,
+        liveFrame: CGImage? = nil
+    ) async -> CGImage? {
+        if let liveFrame {
+            return liveFrame
+        }
+        guard let item = player.currentItem else { return nil }
+        if let outputFrame = copyFrameFromAttachedVideoOutput(item: item) {
+            return outputFrame
+        }
+        let generator = AVAssetImageGenerator(asset: item.asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .init(seconds: 0.25, preferredTimescale: 600)
+        generator.requestedTimeToleranceAfter = .init(seconds: 0.25, preferredTimescale: 600)
+        let time = CMTime(seconds: max(0, mediaTime), preferredTimescale: 600)
+        return try? await generate(generator, at: time)
+    }
+
     @MainActor
     private static func copyFrameFromAttachedVideoOutput(item: AVPlayerItem) -> CGImage? {
         guard let output = item.outputs.compactMap({ $0 as? AVPlayerItemVideoOutput }).first else {

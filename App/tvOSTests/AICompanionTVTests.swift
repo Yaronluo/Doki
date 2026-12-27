@@ -1,0 +1,166 @@
+import SwiftUI
+import XCTest
+@testable import Doki
+import DokiCore
+import DokiUI
+import DokiAI
+import DokiAppCore
+
+@MainActor
+final class AICompanionTVTests: XCTestCase {
+    private func makeFixtureModel() throws -> (AppModel, UserDefaults, String) {
+        let suite = "doki.tv.ai.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let model = AppModel(defaults: defaults)
+        model.usesFixtures = true
+        return (model, defaults, suite)
+    }
+
+    func testWebRemoteAIConfigEndpointUpdatesProviderAndFlags() async throws {
+        let (model, defaults, suite) = try makeFixtureModel()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let payload: [String: Any] = [
+            "provider": AIProviderKind.ollama.rawValue,
+            "baseURL": "http://127.0.0.1:11434/v1",
+            "modelID": "qwen2.5:14b",
+            "aiSearchEnabled": true,
+            "autoTranslate": true,
+            "watchAlong": true
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let (status, _, data) = await LocalWebRemoteServer.shared.processAPI(
+            method: "POST",
+            path: "/api/ai-config",
+            body: body,
+            model: model
+        )
+        XCTAssertEqual(status, "200 OK")
+        let response = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(response["ok"] as? Bool, true)
+        XCTAssertEqual(model.ai.activeProfile.providerKind, .ollama)
+        XCTAssertEqual(model.ai.activeProfile.modelID, "qwen2.5:14b")
+        XCTAssertTrue(model.ai.aiSearchEnabled)
+        XCTAssertTrue(model.ai.autoTranslateForeignMetadata)
+        XCTAssertTrue(model.ai.watchAlongBubblesEnabled)
+
+        let (st2, _, statusData) = await LocalWebRemoteServer.shared.processAPI(
+            method: "GET",
+            path: "/api/status",
+            body: Data(),
+            model: model
+        )
+        XCTAssertEqual(st2, "200 OK")
+        let statusObj = try XCTUnwrap(JSONSerialization.jsonObject(with: statusData) as? [String: Any])
+        XCTAssertEqual(statusObj["aiConfigured"] as? Bool, true)
+    }
+
+    func testTVTranslationHelperGlossaryAndFallback() throws {
+        let (model, defaults, suite) = try makeFixtureModel()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let subject = try XCTUnwrap(model.library.subjects.first)
+        let glossary = TVAITranslationHelper.glossary(for: subject)
+        if !subject.originalTitle.isEmpty && subject.originalTitle != subject.title {
+            XCTAssertTrue(glossary.contains { $0.source == subject.originalTitle && $0.target == subject.title })
+        }
+
+        let original = "これはテストのあらすじです。"
+        let displayed = TVAITranslationHelper.displayedText(
+            ai: model.ai,
+            entityType: .subjectSynopsis,
+            entityID: subject.id,
+            sourceText: original
+        )
+        XCTAssertEqual(displayed, original)
+    }
+
+    func testTVAISettingsAndPlayerGuideRenderCleanly() throws {
+        let (model, defaults, suite) = try makeFixtureModel()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        model.ai.selectProvider(.ollama)
+        model.ai.aiSearchEnabled = true
+        model.ai.autoTranslateForeignMetadata = true
+        model.ai.watchAlongBubblesEnabled = true
+
+        let subject = try XCTUnwrap(model.library.subjects.first)
+        let episode = try XCTUnwrap(model.episodes(for: subject).first)
+        model.ai.messages = [
+            AIMessageRecord(
+                conversationID: AICompanionModel.unifiedConversationID,
+                role: .assistant,
+                content: "第 1 话开篇以极克制的镜头建立起主角团的日常氛围，配乐与光影转场十分耐看，声优演译自然细腻。",
+                personaID: model.ai.activePersona.id,
+                state: .completed,
+                contextSubjectID: subject.id,
+                isPlayerMessage: true
+            )
+        ]
+
+        func renderPNG<V: View>(_ view: V, size: CGSize, style: UIUserInterfaceStyle, name: String) throws {
+            let host = UIHostingController(rootView: view.frame(width: size.width, height: size.height))
+            host.overrideUserInterfaceStyle = style
+            let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+            window.overrideUserInterfaceStyle = style
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            host.view.frame = CGRect(origin: .zero, size: size)
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            let renderer = UIGraphicsImageRenderer(size: size)
+            let img = renderer.image { _ in
+                host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+            }
+            let data = try XCTUnwrap(img.pngData())
+            XCTAssertGreaterThan(data.count, 4_000, "Snapshot \(name) should render pixels")
+            let att = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
+            att.name = name
+            att.lifetime = .keepAlways
+            add(att)
+        }
+
+        try renderPNG(
+            NavigationStack { TVAISettingsView(model: model) },
+            size: CGSize(width: 1920, height: 1080),
+            style: .dark,
+            name: "tv-ai-settings-dark"
+        )
+        try renderPNG(
+            NavigationStack { TVAISettingsView(model: model) },
+            size: CGSize(width: 1920, height: 1080),
+            style: .light,
+            name: "tv-ai-settings-light"
+        )
+
+        let guideData = TVPlayerAIGuidePanelData(
+            model: model,
+            subject: subject,
+            episode: episode,
+            allEpisodes: model.episodes(for: subject),
+            episodeLabel: "第 1 话",
+            currentTimeSecondsProvider: { 120 }
+        )
+        try renderPNG(
+            ZStack {
+                Color.black
+                VStack {
+                    Spacer()
+                    HStack {
+                        TVPlayerWatchAlongBubble(
+                            personaName: model.ai.activePersona.name,
+                            text: "这一段镜头调度与配乐配合太绝了！"
+                        )
+                        Spacer()
+                    }
+                    .padding(.leading, 64)
+                    .padding(.bottom, 360)
+                }
+                TVPlayerAIGuidePanel(data: guideData)
+            },
+            size: CGSize(width: 1920, height: 1080),
+            style: .dark,
+            name: "tv-player-ai-guide-and-bubble"
+        )
+    }
+}

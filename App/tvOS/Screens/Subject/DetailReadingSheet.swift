@@ -1,6 +1,8 @@
 import SwiftUI
 import DokiCore
 import DokiUI
+import DokiAI
+import DokiAppCore
 
 enum DetailReading: String, Identifiable {
     case synopsis, rating, episode
@@ -15,6 +17,7 @@ struct DetailReadingSheet: View {
     var taglineOverride: String? = nil
     var episodeTitleOverride: String? = nil
     var episodeSynopsisOverride: String? = nil
+    var ai: AICompanionModel? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     private var title: String {
@@ -34,6 +37,19 @@ struct DetailReadingSheet: View {
                     HStack(alignment: .top, spacing: 40) {
                         Text(title).font(.system(size: 40, weight: .semibold)).accessibilityIdentifier("detail-reading-title")
                         Spacer()
+                        if content == .synopsis, let ai {
+                            let rawSynopsis = rawBodyText
+                            if !rawSynopsis.isEmpty {
+                                TVAIMetadataTranslateButton(
+                                    ai: ai,
+                                    entityType: .subjectSynopsis,
+                                    entityID: subject.id,
+                                    sourceText: rawSynopsis,
+                                    glossary: TVAITranslationHelper.glossary(for: subject),
+                                    label: "AI 翻译简介"
+                                )
+                            }
+                        }
                     }
                     if content == .rating { statistics.focusable() }
                     else {
@@ -61,15 +77,28 @@ struct DetailReadingSheet: View {
             }.background(DokiBackground())
         }.dokiReadingPresentation(text: paragraphs.joined(separator: "\n\n"), minimumHeight: content == .rating ? 740 : 340)
     }
+    private var rawBodyText: String {
+        if content == .episode {
+            let override = episodeSynopsisOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return override.isEmpty ? (episode?.synopsis ?? "") : override
+        }
+        let override = synopsisOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !override.isEmpty { return override }
+        return subject.synopsis
+    }
+
     private var paragraphs: [String] {
+        let baseText = rawBodyText
         let text: String = {
-            if content == .episode {
-                let override = episodeSynopsisOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                return override.isEmpty ? (episode?.synopsis ?? "") : override
+            if content == .synopsis, let ai, !baseText.isEmpty {
+                return TVAITranslationHelper.displayedText(
+                    ai: ai,
+                    entityType: .subjectSynopsis,
+                    entityID: subject.id,
+                    sourceText: baseText
+                )
             }
-            let override = synopsisOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !override.isEmpty { return override }
-            return subject.synopsis
+            return baseText
         }()
         guard !text.isEmpty else { return ["暂无本集简介"] }
         let characters = Array(text)

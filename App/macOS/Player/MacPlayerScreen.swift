@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 import DokiCore
 import DokiDanmaku
 import DokiUI
+import DokiAI
 import DokiAppCore
 import DokiPlayback
 import DokiVideoEnhance
@@ -57,6 +58,11 @@ struct MacPlayerScreen: View {
     @State private var isFloatingMiniPlayer = false
     @State private var loadedRouteID: UUID?
     @State private var activeDrawer: MacPlayerDrawer?
+    @State private var aiCompanionDraft = MacPlayerAICompanionDraftState()
+    @State private var activeWatchAlongCue: AIWatchAlongCue?
+    @State private var shownWatchAlongCueIDs: Set<String> = []
+    @State private var watchAlongDismissTask: Task<Void, Never>?
+    @State private var watchAlongEpisodeID: String?
     @State private var controlsVisible = true
     @State private var controlsHideTask: Task<Void, Never>?
     @State private var isHoveringTopBar = false
@@ -289,7 +295,7 @@ struct MacPlayerScreen: View {
     }
 
     private var shortcutsEnabled: Bool {
-        !showKeywordPrompt && activeDrawer != .danmaku && activeDrawer != .sources
+        !showKeywordPrompt && activeDrawer != .danmaku && activeDrawer != .sources && activeDrawer != .ai
     }
 
     private var sourceSearchTaskKey: String {
@@ -564,8 +570,62 @@ struct MacPlayerScreen: View {
             // 7. Right-Side Sliding Drawer (Episodes / Sources)
             drawerOverlay
 
+            if let cue = activeWatchAlongCue,
+               model.ai.watchAlongBubblesEnabled,
+               activeDrawer == nil,
+               !showsWaitOverlay {
+                VStack {
+                    Spacer()
+                    HStack {
+                        MacPlayerWatchAlongBubble(
+                            persona: model.ai.activePersona,
+                            text: cue.text,
+                            reduceTransparency: reduceTransparency,
+                            onTap: {
+                                watchAlongDismissTask?.cancel()
+                                activeWatchAlongCue = nil
+                                toggleDrawer(.ai)
+                            },
+                            onDismiss: {
+                                watchAlongDismissTask?.cancel()
+                                activeWatchAlongCue = nil
+                            }
+                        )
+                        Spacer()
+                    }
+                    .padding(.leading, 22)
+                    .padding(.bottom, isChromeVisible ? 98 : 28)
+                }
+                .transition(.move(edge: .leading).combined(with: .opacity))
+            }
+
             // 8. Hidden Keyboard Shortcut Bridge (keeps shortcuts active even when HUD is faded)
             keyboardShortcutBridge
+        }
+        .task(id: "\(model.ai.watchAlongBubblesEnabled)|\(episode?.id ?? "")|\(model.ai.activePersona.id)") {
+            watchAlongDismissTask?.cancel()
+            watchAlongDismissTask = nil
+            activeWatchAlongCue = nil
+            guard model.ai.watchAlongBubblesEnabled,
+                  let subject = currentSubject,
+                  let ep = episode else {
+                return
+            }
+            if watchAlongEpisodeID != ep.id {
+                watchAlongEpisodeID = ep.id
+                shownWatchAlongCueIDs.removeAll()
+            }
+            await model.ai.prepareWatchAlongCues(
+                subjectTitle: subject.title,
+                episodeID: ep.id,
+                episodeLabel: model.episodeShortLabel(for: ep, in: subject),
+                episodeTitle: ep.title,
+                episodeSynopsis: ep.synopsis
+            )
+            while !Task.isCancelled && model.ai.watchAlongBubblesEnabled {
+                evaluateWatchAlongCueIfNeeded()
+                try? await Task.sleep(for: .seconds(2))
+            }
         }
     }
 
@@ -737,7 +797,16 @@ struct MacPlayerScreen: View {
                     onApplySearchKeyword: { keyword in
                         applySearchKeyword(keyword)
                     },
-                    onDanmakuChanged: { danmakuMenuTick &+= 1 }
+                    onDanmakuChanged: { danmakuMenuTick &+= 1 },
+                    aiDraft: aiCompanionDraft,
+                    currentTimeSecondsProvider: { Int(playerModel.currentTime) },
+                    onCaptureAIFrame: {
+                        await captureFrameForAI()
+                    },
+                    onOpenAISettings: {
+                        MacSettingsRouter.shared.select(.ai)
+                        openSettings()
+                    }
                 )
                 .ignoresSafeArea()
                 .transition(.move(edge: .trailing))
@@ -1116,6 +1185,27 @@ struct MacPlayerScreen: View {
                     .buttonStyle(MacCinemaIslandButtonStyle(isActive: activeDrawer == .episodes, height: 26, horizontalPadding: compactTop ? 7 : 9))
                     .help("展开选集抽屉 (E)")
                     .accessibilityIdentifier("mac-player-episodes")
+                }
+
+                if currentSubject != nil && episode != nil {
+                    MacCinemaGroupDivider(height: 12)
+
+                    Button {
+                        toggleDrawer(.ai)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(activeDrawer == .ai ? SharedAITheme.accent : .white)
+                            if !compactTop {
+                                Text("陪看")
+                                    .font(.system(size: 12, weight: .semibold))
+                            }
+                        }
+                    }
+                    .buttonStyle(MacCinemaIslandButtonStyle(isActive: activeDrawer == .ai, height: 26, horizontalPadding: compactTop ? 7 : 9))
+                    .help("打开看板娘陪看抽屉 (A)")
+                    .accessibilityIdentifier("mac-player-ai-button")
                 }
 
                 MacCinemaGroupDivider(height: 12)
@@ -1767,6 +1857,10 @@ struct MacPlayerScreen: View {
                 if episodes.count > 1 { toggleDrawer(.episodes) }
             }
             .modifier(MacConditionalShortcut(key: "e", enabled: shortcutsEnabled && !showsWaitOverlay))
+            Button("") {
+                if currentSubject != nil && episode != nil { toggleDrawer(.ai) }
+            }
+            .modifier(MacConditionalShortcut(key: "a", enabled: shortcutsEnabled && !showsWaitOverlay))
             Button("") { switchRelativeEpisode(offset: -1) }
                 .modifier(MacConditionalShortcut(key: "[", enabled: shortcutsEnabled && episodes.count > 1))
             Button("") { switchRelativeEpisode(offset: 1) }
@@ -3439,6 +3533,48 @@ struct MacPlayerScreen: View {
             }
         )
         onSetHiddenForFloating?(true)
+    }
+
+    private func captureFrameForAI() async -> CGImage? {
+        let enhancedFrame = await enhanceSession.captureEnhancedCGImageAsync()
+        return await PlaybackScreenshotComposer.captureRawCGImage(
+            player: playerModel.player,
+            mediaTime: playerModel.currentTime,
+            liveFrame: enhancedFrame
+        )
+    }
+
+    private func evaluateWatchAlongCueIfNeeded() {
+        guard model.ai.watchAlongBubblesEnabled,
+              playerModel.phase == .playing,
+              activeDrawer == nil,
+              !showsWaitOverlay,
+              playerModel.failure == nil,
+              playerModel.duration > 30,
+              let ep = episode else { return }
+        let cues = model.ai.watchAlongCues(for: ep.id)
+        guard !cues.isEmpty else { return }
+        let progress = playerModel.currentTime / max(1, playerModel.duration)
+        for cue in cues where !shownWatchAlongCueIDs.contains(cue.id) {
+            if abs(progress - cue.progressFraction) <= 0.025 {
+                shownWatchAlongCueIDs.insert(cue.id)
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+                    activeWatchAlongCue = cue
+                }
+                let cueID = cue.id
+                watchAlongDismissTask?.cancel()
+                watchAlongDismissTask = Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(6))
+                    guard !Task.isCancelled else { return }
+                    if activeWatchAlongCue?.id == cueID {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
+                            activeWatchAlongCue = nil
+                        }
+                    }
+                }
+                break
+            }
+        }
     }
 
     private func captureScreenshot() {

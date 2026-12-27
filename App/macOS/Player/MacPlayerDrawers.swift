@@ -32,12 +32,17 @@ struct MacPlayerDrawerHost: View {
     let onCancelSourceSwitch: () -> Void
     let onApplySearchKeyword: (String) -> Void
     let onDanmakuChanged: () -> Void
+    var aiDraft: MacPlayerAICompanionDraftState? = nil
+    var currentTimeSecondsProvider: (() -> Int)? = nil
+    var onCaptureAIFrame: (() async -> CGImage?)? = nil
+    var onOpenAISettings: (() -> Void)? = nil
 
     private var drawerAccessibilityID: String {
         switch drawer {
         case .episodes: "mac-player-episodes-drawer"
         case .sources: "mac-player-sources-drawer"
         case .danmaku: "mac-player-danmaku-drawer"
+        case .ai: "mac-player-ai-drawer"
         }
     }
 
@@ -85,6 +90,34 @@ struct MacPlayerDrawerHost: View {
                     onClose: onClose,
                     onChanged: onDanmakuChanged
                 )
+            case .ai:
+                if let subject, let currentEpisode, let aiDraft {
+                    MacPlayerAICompanionDrawer(
+                        model: model,
+                        draft: aiDraft,
+                        subject: subject,
+                        episode: currentEpisode,
+                        allEpisodes: episodes,
+                        episodeLabel: model.episodeShortLabel(for: currentEpisode, in: subject),
+                        currentTimeSecondsProvider: currentTimeSecondsProvider ?? { 0 },
+                        reduceTransparency: reduceTransparency,
+                        onCaptureFrame: onCaptureAIFrame ?? { nil },
+                        onOpenAISettings: onOpenAISettings ?? {},
+                        onClose: onClose
+                    )
+                } else {
+                    VStack(spacing: 10) {
+                        Image(systemName: "sparkles")
+                            .font(.title2)
+                            .foregroundStyle(.white.opacity(0.6))
+                        Text("本地视频暂不支持番剧上下文陪看")
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.72))
+                        Button("关闭", action: onClose)
+                            .buttonStyle(.bordered)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
         }
         .frame(width: drawerWidth)

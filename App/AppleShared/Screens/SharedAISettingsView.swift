@@ -6,6 +6,7 @@ import DokiUI
 
 struct SharedAISettingsView: View {
     @Bindable var model: AppModel
+    var showsNavigationTitle: Bool = true
     @State private var apiKeyDraft = ""
     @State private var baseURLDraft = ""
     @State private var customModelDraft = ""
@@ -17,6 +18,9 @@ struct SharedAISettingsView: View {
     @State private var showClearKeyConfirm = false
     @State private var showClearHistoryConfirm = false
     @State private var showClearTranslationsConfirm = false
+    #if os(macOS)
+    @State private var showMemoriesSheet = false
+    #endif
 
     private var ai: AICompanionModel { model.ai }
     private var activeProfile: AIProviderProfile { ai.activeProfile }
@@ -36,7 +40,7 @@ struct SharedAISettingsView: View {
             webSearchSection
             privacySection
             companionSection
-            #if os(iOS)
+            #if os(iOS) || os(macOS)
             aiSearchSection
             #endif
             translationSection
@@ -45,8 +49,26 @@ struct SharedAISettingsView: View {
         }
         .formStyle(.grouped)
         .aiSettingsPageChrome()
-        .navigationTitle("看板娘")
+        .modifier(SharedAISettingsTitleModifier(title: "看板娘", enabled: showsNavigationTitle))
         .accessibilityIdentifier("settings-ai-root")
+        #if os(macOS)
+        .sheet(isPresented: $showMemoriesSheet) {
+            VStack(spacing: 0) {
+                HStack {
+                    Text("本地羁绊记忆")
+                        .font(.headline)
+                    Spacer()
+                    Button("完成") { showMemoriesSheet = false }
+                        .keyboardShortcut(.cancelAction)
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 12)
+                Divider()
+                SharedAIMemoriesManagerView(ai: ai, showsNavigationTitle: false)
+            }
+            .frame(minWidth: 460, idealWidth: 500, minHeight: 420, idealHeight: 500)
+        }
+        #endif
         .onAppear {
             syncDraftsFromActiveProfile()
         }
@@ -131,6 +153,31 @@ struct SharedAISettingsView: View {
             .aiSettingsRowCard()
 
             if activeProfile.providerKind.supportsModelDiscovery {
+                #if os(macOS)
+                LabeledContent("可用模型") {
+                    HStack(spacing: 8) {
+                        Text("\(models.count) 个")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        Button {
+                            if isDraftDirty, !commitAPIKey() {
+                                return
+                            }
+                            Task { await ai.refreshModelsForActiveProfile() }
+                        } label: {
+                            HStack(spacing: 5) {
+                                if ai.isRefreshingModels {
+                                    ProgressView().controlSize(.mini)
+                                }
+                                Text(ai.isRefreshingModels ? "刷新中…" : "刷新列表")
+                            }
+                        }
+                        .controlSize(.small)
+                        .disabled(ai.isRefreshingModels)
+                        .accessibilityIdentifier("ai-refresh-models-button")
+                    }
+                }
+                #else
                 Button {
                     if isDraftDirty, !commitAPIKey() {
                         return
@@ -148,6 +195,7 @@ struct SharedAISettingsView: View {
                 .disabled(ai.isRefreshingModels)
                 .accessibilityIdentifier("ai-refresh-models-button")
                 .aiSettingsRowCard()
+                #endif
             }
 
             if activeProfile.providerKind != .appleFoundation {
@@ -199,6 +247,39 @@ struct SharedAISettingsView: View {
     private var credentialsSection: some View {
         Section {
             if activeProfile.providerKind.requiresAPIKey {
+                #if os(macOS)
+                LabeledContent("API Key") {
+                    HStack(spacing: 8) {
+                        SecureField(
+                            "API Key",
+                            text: $apiKeyDraft,
+                            prompt: Text(hasSavedKey ? "已保存，输入可更新" : "输入 \(activeProfile.providerKind.displayName) API Key")
+                        )
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 280)
+                        .autocorrectionDisabled()
+                        .onSubmit {
+                            if isDraftDirty { commitAPIKey() }
+                        }
+                        .accessibilityIdentifier("ai-api-key-field")
+
+                        if isDraftDirty {
+                            Button("保存") {
+                                commitAPIKey()
+                            }
+                            .controlSize(.small)
+                            .buttonStyle(.borderedProminent)
+                            .accessibilityIdentifier("ai-save-key-button")
+                        } else if hasSavedKey {
+                            Image(systemName: "checkmark.seal.fill")
+                                .font(.subheadline)
+                                .foregroundStyle(.green)
+                                .accessibilityLabel("密钥已保存")
+                        }
+                    }
+                }
+                #else
                 HStack(spacing: 10) {
                     Text("API Key")
                         .foregroundStyle(.primary)
@@ -208,9 +289,7 @@ struct SharedAISettingsView: View {
                     )
                     .multilineTextAlignment(.trailing)
                     .textContentType(.password)
-                    #if os(iOS)
                     .textInputAutocapitalization(.never)
-                    #endif
                     .autocorrectionDisabled()
                     .submitLabel(.done)
                     .onSubmit {
@@ -236,6 +315,7 @@ struct SharedAISettingsView: View {
                     .accessibilityIdentifier("ai-save-key-button")
                     .aiSettingsRowCard()
                 }
+                #endif
             } else if activeProfile.providerKind == .appleFoundation {
                 let status = AIProviderClient.appleFoundationAvailabilityDescription()
                 Label(status.message, systemImage: status.available ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
@@ -243,10 +323,28 @@ struct SharedAISettingsView: View {
                     .foregroundStyle(status.available ? .green : .orange)
                     .aiSettingsRowCard()
             } else {
+                #if os(macOS)
+                LabeledContent("可选 API Key") {
+                    HStack(spacing: 8) {
+                        SecureField("可选 API Key", text: $apiKeyDraft, prompt: Text("本地模型通常留空"))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .frame(maxWidth: 280)
+                            .autocorrectionDisabled()
+                            .onSubmit {
+                                if isDraftDirty { commitAPIKey() }
+                            }
+                        if isDraftDirty {
+                            Button("保存") {
+                                commitAPIKey()
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                #else
                 SecureField("可选 API Key（本地模型通常留空）", text: $apiKeyDraft)
-                    #if os(iOS)
                     .textInputAutocapitalization(.never)
-                    #endif
                     .autocorrectionDisabled()
                     .onSubmit {
                         if isDraftDirty { commitAPIKey() }
@@ -259,8 +357,39 @@ struct SharedAISettingsView: View {
                     }
                     .aiSettingsRowCard()
                 }
+                #endif
             }
 
+            #if os(macOS)
+            LabeledContent("连接测试") {
+                HStack(spacing: 10) {
+                    if let result = ai.connectionResult {
+                        HStack(spacing: 4) {
+                            Image(systemName: result.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+                            Text(result.ok ? "可用 · \(result.latencyMs) ms" : "连接失败")
+                        }
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(result.ok ? .green : .red)
+                    }
+                    Button {
+                        if isDraftDirty, !commitAPIKey() {
+                            return
+                        }
+                        Task { await ai.testActiveConnection() }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if ai.isTestingConnection {
+                                ProgressView().controlSize(.mini)
+                            }
+                            Text(ai.isTestingConnection ? "测试中…" : "测试连接")
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(ai.isTestingConnection)
+                    .accessibilityIdentifier("ai-test-connection-button")
+                }
+            }
+            #else
             Button {
                 if isDraftDirty, !commitAPIKey() {
                     return
@@ -285,6 +414,7 @@ struct SharedAISettingsView: View {
             .disabled(ai.isTestingConnection)
             .accessibilityIdentifier("ai-test-connection-button")
             .aiSettingsRowCard()
+            #endif
         } header: {
             Text("API 密钥与连接")
         } footer: {
@@ -330,6 +460,36 @@ struct SharedAISettingsView: View {
             .aiSettingsRowCard()
 
             if ai.webSearchSettings.fallbackProvider == .tavily {
+                #if os(macOS)
+                LabeledContent("Tavily Key") {
+                    HStack(spacing: 8) {
+                        SecureField(
+                            "Tavily Key",
+                            text: $tavilyKeyDraft,
+                            prompt: Text(hasTavilyKey ? "已保存，输入可更新" : "输入 Tavily API Key")
+                        )
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 260)
+                        .autocorrectionDisabled()
+                        .onSubmit {
+                            if tavilyDirty { commitTavilyKey() }
+                        }
+                        if tavilyDirty {
+                            Button("保存") {
+                                commitTavilyKey()
+                            }
+                            .controlSize(.small)
+                            .buttonStyle(.borderedProminent)
+                        } else if hasTavilyKey {
+                            Image(systemName: "checkmark.seal.fill")
+                                .font(.subheadline)
+                                .foregroundStyle(.green)
+                                .accessibilityLabel("Tavily 密钥已保存")
+                        }
+                    }
+                }
+                #else
                 HStack(spacing: 10) {
                     Text("Tavily Key")
                     SecureField(
@@ -338,9 +498,7 @@ struct SharedAISettingsView: View {
                     )
                     .multilineTextAlignment(.trailing)
                     .textContentType(.password)
-                    #if os(iOS)
                     .textInputAutocapitalization(.never)
-                    #endif
                     .autocorrectionDisabled()
                     .onSubmit {
                         if tavilyDirty { commitTavilyKey() }
@@ -361,6 +519,7 @@ struct SharedAISettingsView: View {
                     }
                     .aiSettingsRowCard()
                 }
+                #endif
             } else if ai.webSearchSettings.fallbackProvider == .searxng {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("SearXNG 实例地址")
@@ -421,6 +580,20 @@ struct SharedAISettingsView: View {
 
     private var companionSection: some View {
         Section {
+            #if os(macOS)
+            HStack {
+                Text("本地羁绊记忆")
+                Spacer()
+                Text(ai.memories.isEmpty ? "暂无" : "\(ai.memories.count) 条")
+                    .foregroundStyle(.secondary)
+                Button("管理…") {
+                    showMemoriesSheet = true
+                }
+                .controlSize(.small)
+                .accessibilityIdentifier("ai-memories-link")
+            }
+            .aiSettingsRowCard()
+            #else
             NavigationLink {
                 SharedAIMemoriesManagerView(ai: ai)
             } label: {
@@ -428,6 +601,7 @@ struct SharedAISettingsView: View {
             }
             .accessibilityIdentifier("ai-memories-link")
             .aiSettingsRowCard()
+            #endif
 
             Toggle("截帧前先确认", isOn: Binding(
                 get: { ai.confirmBeforeSendingScreenshot },
@@ -449,9 +623,9 @@ struct SharedAISettingsView: View {
         }
     }
 
-    // MARK: - 5.5. iOS AI Search
+    // MARK: - 5.5. AI Search (iOS & macOS)
 
-    #if os(iOS)
+    #if os(iOS) || os(macOS)
     private var aiSearchSection: some View {
         Section {
             Toggle("启用 AI 搜索", isOn: Binding(
@@ -590,6 +764,45 @@ struct SharedAISettingsView: View {
         let translationCount = ai.translationCacheStats().count
 
         return Section {
+            #if os(macOS)
+            if hasSavedKey {
+                LabeledContent("\(activeProfile.providerKind.displayName) API Key") {
+                    Button("移除密钥", role: .destructive) {
+                        showClearKeyConfirm = true
+                    }
+                    .controlSize(.small)
+                    .accessibilityIdentifier("ai-clear-key-button")
+                }
+            }
+
+            if hasTavilyKey {
+                LabeledContent("Tavily API Key") {
+                    Button("移除密钥", role: .destructive) {
+                        ai.clearTavilyAPIKey()
+                        tavilySaveFeedback = "已移除 Tavily 密钥。"
+                    }
+                    .controlSize(.small)
+                }
+            }
+
+            LabeledContent("对话记录") {
+                Button("清空全部对话", role: .destructive) {
+                    showClearHistoryConfirm = true
+                }
+                .controlSize(.small)
+                .disabled(ai.conversations.isEmpty && ai.messages.isEmpty)
+                .accessibilityIdentifier("ai-clear-history-button")
+            }
+
+            LabeledContent("译文缓存") {
+                Button("清空译文缓存", role: .destructive) {
+                    showClearTranslationsConfirm = true
+                }
+                .controlSize(.small)
+                .disabled(translationCount == 0)
+                .accessibilityIdentifier("ai-translation-clear-button")
+            }
+            #else
             if hasSavedKey {
                 Button("移除 \(activeProfile.providerKind.displayName) API Key", role: .destructive) {
                     showClearKeyConfirm = true
@@ -619,6 +832,7 @@ struct SharedAISettingsView: View {
             .disabled(translationCount == 0)
             .accessibilityIdentifier("ai-translation-clear-button")
             .aiSettingsRowCard()
+            #endif
         } header: {
             Text("数据与重置")
         } footer: {
@@ -679,6 +893,19 @@ struct SharedAISettingsView: View {
 
 // MARK: - Shared iOS Chrome
 
+private struct SharedAISettingsTitleModifier: ViewModifier {
+    let title: String
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.navigationTitle(title)
+        } else {
+            content
+        }
+    }
+}
+
 private struct AISettingsPageChrome: ViewModifier {
     #if os(iOS)
     @Environment(\.colorScheme) private var scheme
@@ -734,6 +961,7 @@ private extension View {
 /// Native Form editor for viewing, adding, editing, and clearing local AI bond memories.
 struct SharedAIMemoriesManagerView: View {
     @Bindable var ai: AICompanionModel
+    var showsNavigationTitle: Bool = true
     @State private var newContent = ""
     @State private var newCategory = "口味偏好"
     @State private var editingMemoryID: String?
@@ -751,8 +979,12 @@ struct SharedAIMemoriesManagerView: View {
                 }
                 .aiSettingsRowCard()
 
+                #if os(macOS)
+                TextField("内容", text: $newContent, prompt: Text("记录口味、雷区或偏好"))
+                #else
                 TextField("记录口味、雷区或偏好", text: $newContent)
                     .aiSettingsRowCard()
+                #endif
 
                 HStack {
                     Button(editingMemoryID == nil ? "保存记忆" : "更新记忆") {
@@ -761,7 +993,12 @@ struct SharedAIMemoriesManagerView: View {
                             editingMemoryID = nil
                         }
                     }
+                    #if os(macOS)
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    #else
                     .buttonStyle(.borderless)
+                    #endif
                     .disabled(newContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                     if editingMemoryID != nil {
@@ -770,7 +1007,11 @@ struct SharedAIMemoriesManagerView: View {
                             editingMemoryID = nil
                             newContent = ""
                         }
+                        #if os(macOS)
+                        .controlSize(.small)
+                        #else
                         .buttonStyle(.borderless)
+                        #endif
                     }
                 }
                 .aiSettingsRowCard()
@@ -846,7 +1087,7 @@ struct SharedAIMemoriesManagerView: View {
         }
         .formStyle(.grouped)
         .aiSettingsPageChrome()
-        .navigationTitle("本地羁绊记忆")
+        .modifier(SharedAISettingsTitleModifier(title: "本地羁绊记忆", enabled: showsNavigationTitle))
         .confirmationDialog("清空全部羁绊记忆？", isPresented: $showClearConfirm, titleVisibility: .visible) {
             Button("清空全部", role: .destructive) {
                 editingMemoryID = nil

@@ -4,6 +4,7 @@ import CoreImage
 import UIKit
 import DokiCore
 import DokiDanmaku
+import DokiAI
 import DokiAppCore
 
 /// Lightweight LAN HTTP server & phone-companion web page (#32, #23) so users
@@ -235,9 +236,45 @@ final class LocalWebRemoteServer {
                 "bangumiSignedIn": model.isBangumiSignedIn,
                 "tmdbConfigured": model.tmdbConfigurationState.isConfigured,
                 "danmakuConfigured": model.danmakuConfigurationState.isConfigured,
+                "aiConfigured": model.ai.isActiveProviderReady,
+                "aiProvider": model.ai.activeProfile.providerKind.displayName,
                 "ruleCount": model.onlineRules.count,
                 "diagnosticCount": model.playbackDiagnostics.count,
                 "port": Int(port),
+            ])
+
+        case ("POST", "/api/ai-config"):
+            let providerRaw = (bodyObj["provider"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !providerRaw.isEmpty,
+               let kind = AIProviderKind(rawValue: providerRaw),
+               kind != .appleFoundation {
+                model.ai.selectProvider(kind)
+            } else if model.ai.activeProfile.providerKind == .appleFoundation {
+                model.ai.selectProvider(.deepseek)
+            }
+            let baseURL = (bodyObj["baseURL"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let modelID = (bodyObj["modelID"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !baseURL.isEmpty || !modelID.isEmpty {
+                model.ai.updateActiveProfile { profile in
+                    if !baseURL.isEmpty { profile.baseURL = baseURL }
+                    if !modelID.isEmpty { profile.modelID = modelID }
+                }
+            }
+            let apiKey = (bodyObj["apiKey"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !apiKey.isEmpty {
+                if let err = model.ai.saveAPIKey(apiKey, for: model.ai.activeProfile) {
+                    return json(["ok": false, "error": err], status: "400 Bad Request")
+                }
+            }
+            if let v = bodyObj["aiSearchEnabled"] as? Bool { model.ai.aiSearchEnabled = v }
+            if let v = bodyObj["autoTranslate"] as? Bool { model.ai.autoTranslateForeignMetadata = v }
+            if let v = bodyObj["watchAlong"] as? Bool { model.ai.watchAlongBubblesEnabled = v }
+            model.showToast("手机助手已更新 AI 配置（\(model.ai.activeProfile.providerKind.displayName)）")
+            return json([
+                "ok": true,
+                "provider": model.ai.activeProfile.providerKind.displayName,
+                "model": model.ai.activeProfile.modelID,
+                "ready": model.ai.isActiveProviderReady,
             ])
 
         case ("POST", "/api/search"):
@@ -344,7 +381,8 @@ final class LocalWebRemoteServer {
         body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;max-width:680px;margin:24px auto;padding:0 16px;background:#121316;color:#f3f4f6}
         h1{font-size:22px;margin-bottom:4px}p.sub{color:#9ca3af;font-size:13px;margin-top:0}
         section{background:#1c1e24;border-radius:14px;padding:16px;margin:14px 0}
-        h2{font-size:16px;margin:0 0 10px}input,textarea{width:100%;box-sizing:border-box;background:#111317;color:#fff;border:1px solid #2e323d;border-radius:10px;padding:10px;margin:6px 0;font-size:14px}
+        h2{font-size:16px;margin:0 0 10px}input,select,textarea{width:100%;box-sizing:border-box;background:#111317;color:#fff;border:1px solid #2e323d;border-radius:10px;padding:10px;margin:6px 0;font-size:14px}
+        label.chk{display:inline-flex;align-items:center;gap:6px;margin:6px 14px 10px 0;font-size:13px;color:#d1d5db}label.chk input{width:auto;margin:0}
         button{background:#d85c68;color:#fff;border:none;border-radius:10px;padding:10px 14px;font-weight:600;cursor:pointer;margin-right:8px}
         button.sec{background:#2d313d}pre{font-size:12px;white-space:pre-wrap;color:#a7f3d0}
         </style>
@@ -366,13 +404,40 @@ final class LocalWebRemoteServer {
           <button onclick="pushCreds()">保存到电视钥匙串</button>
         </section>
         <section>
-          <h2>3. 导入片源 JSON / 弹幕正则 JSON</h2>
+          <h2>3. 配置 AI 助手（免遥控器输 API Key）</h2>
+          <select id="aiProvider">
+            <option value="deepseek">DeepSeek</option>
+            <option value="openai">OpenAI</option>
+            <option value="anthropic">Claude (Anthropic)</option>
+            <option value="gemini">Google Gemini</option>
+            <option value="qwen">通义千问 (Qwen)</option>
+            <option value="zhipu">智谱清言 (GLM)</option>
+            <option value="doubao">豆包 (火山方舟)</option>
+            <option value="kimi">Kimi (Moonshot)</option>
+            <option value="grok">Grok (xAI)</option>
+            <option value="openrouter">OpenRouter</option>
+            <option value="siliconflow">SiliconFlow</option>
+            <option value="ollama">本地 Ollama</option>
+            <option value="customOpenAI">自定义 OpenAI 兼容</option>
+          </select>
+          <input id="aiKey" type="password" placeholder="粘贴 API Key（保存到电视钥匙串）">
+          <input id="aiBaseURL" placeholder="自定义接口地址（可选，留空用默认）">
+          <input id="aiModel" placeholder="指定模型 ID（可选，留空用默认）">
+          <div>
+            <label class="chk"><input type="checkbox" id="aiSearch" checked>AI 聚合搜索</label>
+            <label class="chk"><input type="checkbox" id="aiTranslate" checked>自动翻译日文资料</label>
+            <label class="chk"><input type="checkbox" id="aiWatchAlong">播放器微吐槽</label>
+          </div>
+          <button onclick="pushAI()">推送 AI 配置到电视</button>
+        </section>
+        <section>
+          <h2>4. 导入片源 JSON / 弹幕正则 JSON</h2>
           <textarea id="rulesJson" rows="4" placeholder="粘贴片源规则 JSON 或弹幕正则 JSON"></textarea>
           <button onclick="importRules()">导入片源规则</button>
           <button class="sec" onclick="importRegex()">导入弹幕正则</button>
         </section>
         <section>
-          <h2>4. 完整备份与诊断日志</h2>
+          <h2>5. 完整备份与诊断日志</h2>
           <a href="/api/backup?t=\(token)" download="doki-backup.json"><button type="button">下载完整备份 JSON</button></a>
           <a href="/api/diagnostics?t=\(token)" download="doki-diagnostics.txt"><button type="button" class="sec">下载诊断日志</button></a>
           <textarea id="backupJson" rows="4" placeholder="粘贴备份 JSON 后点恢复"></textarea>
@@ -384,6 +449,7 @@ final class LocalWebRemoteServer {
         async function post(p,b){const r=await fetch(p+'?t='+T,{method:'POST',headers:{'Content-Type':'application/json','X-Doki-Token':T},body:typeof b==='string'?b:JSON.stringify(b)});const j=await r.json();document.getElementById('msg').textContent=JSON.stringify(j);}
         function pushSearch(){post('/api/search',{query:document.getElementById('search').value});}
         function pushCreds(){post('/api/credentials',{bangumiToken:bgm.value,tmdbToken:tmdb.value,danmakuAppId:dandanId.value,danmakuSecret:dandanSec.value});}
+        function pushAI(){post('/api/ai-config',{provider:aiProvider.value,apiKey:aiKey.value,baseURL:aiBaseURL.value,modelID:aiModel.value,aiSearchEnabled:aiSearch.checked,autoTranslate:aiTranslate.checked,watchAlong:aiWatchAlong.checked});}
         function importRules(){post('/api/rules/import',{json:rulesJson.value});}
         function importRegex(){post('/api/regex/import',{json:rulesJson.value});}
         function restoreBackup(){post('/api/backup',backupJson.value);}

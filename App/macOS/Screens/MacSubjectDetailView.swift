@@ -1,6 +1,7 @@
 import SwiftUI
 import DokiCore
 import DokiUI
+import DokiAI
 import DokiAppCore
 
 
@@ -25,6 +26,7 @@ struct MacSubjectDetailView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiPureBlackDark) private var pureBlack
     @Environment(\.dokiReduceMotion) private var reduceMotion
+    @Environment(\.dokiOpenAIContext) private var openAIContext
 
     @State private var extractor = SubjectPosterColorExtractor.shared
     @State private var measuredWidth: CGFloat?
@@ -160,6 +162,25 @@ struct MacSubjectDetailView: View {
             activity.isEligibleForHandoff = true
             activity.isEligibleForSearch = false
             activity.targetContentIdentifier = "subject:\(subject.id)"
+        }
+        .onAppear {
+            if let subject {
+                NotificationCenter.default.post(
+                    name: .dokiMacSetVisibleAIContext,
+                    object: model.aiPageContext(for: subject)
+                )
+            }
+        }
+        .onChange(of: subject?.id) { _, _ in
+            if let subject {
+                NotificationCenter.default.post(
+                    name: .dokiMacSetVisibleAIContext,
+                    object: model.aiPageContext(for: subject)
+                )
+            }
+        }
+        .onDisappear {
+            NotificationCenter.default.post(name: .dokiMacSetVisibleAIContext, object: nil)
         }
     }
 
@@ -427,6 +448,19 @@ struct MacSubjectDetailView: View {
                         .help("离线缓存")
                         .accessibilityIdentifier("detail-offline-menu")
                     }
+
+                    Button {
+                        let ctx = model.aiPageContext(for: subject)
+                        if let openAIContext {
+                            openAIContext(ctx)
+                        } else {
+                            NotificationCenter.default.post(name: .dokiMacOpenAIContext, object: ctx)
+                        }
+                    } label: {
+                        Label("问看板娘", systemImage: "sparkles")
+                    }
+                    .help("结合当前作品向看板娘提问 (⌘J)")
+                    .accessibilityIdentifier("detail-ask-ai")
 
                     moreMenu(subject: subject, primaryEpisode: primaryEpisode)
                 }
@@ -1166,14 +1200,38 @@ struct MacSubjectDetailView: View {
                 .accessibilityIdentifier("detail-tag-row")
             }
 
+            let glossary = AITranslationGlossaryBuilder.forSubject(subject)
+
             if let tagline {
-                DokiDetailTaglineView(
-                    tagline: tagline,
-                    accentColor: DokiTheme.accent,
-                    font: .subheadline.weight(.medium),
-                    lineLimit: 2,
-                    textSelectionEnabled: true
-                )
+                let displayedTagline = model.ai.isShowingTranslatedMetadata(
+                    entityType: .subjectTagline,
+                    entityID: subject.id,
+                    sourceText: tagline
+                ) ? (model.ai.cachedTranslation(
+                    entityType: .subjectTagline,
+                    entityID: subject.id,
+                    sourceText: tagline
+                ) ?? tagline) : tagline
+
+                VStack(alignment: .leading, spacing: 6) {
+                    DokiDetailTaglineView(
+                        tagline: displayedTagline,
+                        accentColor: DokiTheme.accent,
+                        font: .subheadline.weight(.medium),
+                        lineLimit: 2,
+                        textSelectionEnabled: true
+                    )
+
+                    SharedAIMetadataTranslatePill(
+                        ai: model.ai,
+                        entityType: .subjectTagline,
+                        entityID: subject.id,
+                        sourceText: tagline,
+                        glossary: glossary,
+                        shortTitleMode: true,
+                        compactLabel: "译标语"
+                    )
+                }
                 .padding(.top, 2)
             }
 
@@ -1185,8 +1243,19 @@ struct MacSubjectDetailView: View {
     }
 
     private func synopsisBlock(_ subject: Subject, synopsis: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(synopsis)
+        let glossary = AITranslationGlossaryBuilder.forSubject(subject)
+        let displayedSynopsis = model.ai.isShowingTranslatedMetadata(
+            entityType: .subjectSynopsis,
+            entityID: subject.id,
+            sourceText: synopsis
+        ) ? (model.ai.cachedTranslation(
+            entityType: .subjectSynopsis,
+            entityID: subject.id,
+            sourceText: synopsis
+        ) ?? synopsis) : synopsis
+
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(displayedSynopsis)
                 .font(.body)
                 .lineSpacing(5.5)
                 .foregroundStyle(.primary.opacity(0.88))
@@ -1194,25 +1263,49 @@ struct MacSubjectDetailView: View {
                 .textSelection(.enabled)
                 .accessibilityIdentifier("detail-synopsis")
 
-            if synopsis.count > 120 {
-                Button {
-                    if reduceMotion {
-                        synopsisExpanded.toggle()
-                    } else {
-                        withAnimation(.easeInOut(duration: 0.2)) {
+            HStack(spacing: 12) {
+                if displayedSynopsis.count > 120 {
+                    Button {
+                        if reduceMotion {
                             synopsisExpanded.toggle()
+                        } else {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                synopsisExpanded.toggle()
+                            }
                         }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(synopsisExpanded ? "收起简介" : "展开全部")
+                            Image(systemName: synopsisExpanded ? "chevron.up" : "chevron.down")
+                                .font(.caption2.weight(.bold))
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(DokiTheme.accent)
                     }
-                } label: {
-                    HStack(spacing: 3) {
-                        Text(synopsisExpanded ? "收起简介" : "展开全部")
-                        Image(systemName: synopsisExpanded ? "chevron.up" : "chevron.down")
-                            .font(.caption2.weight(.bold))
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(DokiTheme.accent)
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
+
+                SharedAIMetadataTranslatePill(
+                    ai: model.ai,
+                    entityType: .subjectSynopsis,
+                    entityID: subject.id,
+                    sourceText: synopsis,
+                    glossary: glossary,
+                    compactLabel: "译简介",
+                    inlineError: false
+                )
+            }
+
+            if !model.ai.isTranslatingMetadata(entityType: .subjectSynopsis, entityID: subject.id, sourceText: synopsis),
+               let err = model.ai.translationError(entityType: .subjectSynopsis, entityID: subject.id, sourceText: synopsis) {
+                SharedAIMetadataTranslationErrorRow(
+                    ai: model.ai,
+                    entityType: .subjectSynopsis,
+                    entityID: subject.id,
+                    sourceText: synopsis,
+                    glossary: glossary,
+                    errorText: err
+                )
             }
         }
     }
@@ -1454,6 +1547,21 @@ struct MacSubjectDetailView: View {
                 }
 
                 Spacer(minLength: 10)
+
+                if !allEpisodes.isEmpty {
+                    SharedAISeasonEpisodesTranslatePill(
+                        ai: model.ai,
+                        subject: subject,
+                        episodes: allEpisodes,
+                        glossary: AITranslationGlossaryBuilder.forSubject(subject),
+                        episodeNumberLabel: { ep in model.episodeShortLabel(for: ep, in: subject) },
+                        localizedTitle: { ep in model.displayEpisodeTitle(for: ep, subjectID: subject.id) },
+                        localizedSynopsis: { ep in
+                            let syn = model.displayEpisodeSynopsis(for: ep, subjectID: subject.id)
+                            return syn.isEmpty ? nil : syn
+                        }
+                    )
+                }
 
                 if focusEpisodeID != nil {
                     Button {

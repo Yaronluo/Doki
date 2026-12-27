@@ -1,6 +1,7 @@
 import SwiftUI
 import DokiCore
 import DokiUI
+import DokiAI
 import DokiAppCore
 
 enum MacCalendarLogic {
@@ -153,6 +154,7 @@ struct MacCalendarView: View {
     @Environment(\.dokiPureBlackDark) private var pureBlack
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @Environment(\.dokiReduceMotion) private var reduceMotion
+    @Environment(\.dokiOpenAIContext) private var openAIContext
 
     @State private var filter: MacBroadcastFilter = .all
     @State private var measuredWidth: CGFloat?
@@ -403,10 +405,27 @@ struct MacCalendarView: View {
                 viewModePicker
 
                 Button {
+                    showInspector = false
+                    let ctx = broadcastAIContext()
+                    if let openAIContext {
+                        openAIContext(ctx)
+                    } else {
+                        NotificationCenter.default.post(name: .dokiMacOpenAIContext, object: ctx)
+                    }
+                } label: {
+                    Label("问看板娘", systemImage: "sparkles")
+                }
+                .help("结合当前放送日程向看板娘提问 (⌘J)")
+                .accessibilityIdentifier("calendar-ask-ai")
+
+                Button {
                     withAnimation(reduceMotion ? nil : MacMotion.snappy) {
-                        if !showInspector && inspectedSubjectID == nil {
-                            inspectedSubjectID = activeMonitorSubject?.id
-                            inspectedDay = selectedDay
+                        if !showInspector {
+                            NotificationCenter.default.post(name: .dokiMacCloseAIContextDrawer, object: nil)
+                            if inspectedSubjectID == nil {
+                                inspectedSubjectID = activeMonitorSubject?.id
+                                inspectedDay = selectedDay
+                            }
                         }
                         showInspector.toggle()
                     }
@@ -450,14 +469,47 @@ struct MacCalendarView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("calendar-root")
+        .onReceive(NotificationCenter.default.publisher(for: .dokiMacCloseCalendarInspector)) { _ in
+            if showInspector {
+                showInspector = false
+            }
+        }
+        .onAppear {
+            postVisibleBroadcastAIContext()
+        }
         .onChange(of: selectedDay) { _, _ in
             activeMonitorSubjectID = nil
+            postVisibleBroadcastAIContext()
+        }
+        .onChange(of: allDaySubjects.count) { _, _ in
+            postVisibleBroadcastAIContext()
+        }
+        .onDisappear {
+            NotificationCenter.default.post(name: .dokiMacSetVisibleAIContext, object: nil)
         }
         .task {
             model.normalizeCalendarSelection()
             await model.refreshResource(.calendar, force: false)
             await model.loadCalendarTimes(force: false)
         }
+    }
+
+    private func broadcastAIContext() -> AIPageContext {
+        let appleWeekday = Calendar.current.component(.weekday, from: selectedDay)
+        let isoWeekday = appleWeekday == 1 ? 7 : appleWeekday - 1
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "M月d日 EEEE"
+        let dateLabel = isSelectedToday ? "今天 · \(formatter.string(from: selectedDay))" : formatter.string(from: selectedDay)
+        return .broadcast(
+            weekday: isoWeekday,
+            dateLabel: dateLabel,
+            watchingCount: followedSubjects.count
+        )
+    }
+
+    private func postVisibleBroadcastAIContext() {
+        NotificationCenter.default.post(name: .dokiMacSetVisibleAIContext, object: broadcastAIContext())
     }
 
     // MARK: - Header & Filter Chips

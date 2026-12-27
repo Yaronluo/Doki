@@ -1,6 +1,7 @@
 import SwiftUI
 import DokiCore
 import DokiUI
+import DokiAI
 import DokiAppCore
 
 enum MacSearchResultSort: String, CaseIterable, Identifiable, Sendable {
@@ -228,8 +229,11 @@ struct MacSearchView: View {
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @Environment(\.dokiReduceMotion) private var reduceMotion
 
+    @Environment(\.openSettings) private var openSettings
     @State private var submission = 0
     @State private var handledSubmission = 0
+    @State private var handledAISubmission = 0
+    @State private var lastRequestedAIScope: SearchScope = .all
     @State private var attemptedSearchQuery: String?
     @State private var attemptedEntityKey: String?
     @State private var lastRequestedScope: SearchScope = .all
@@ -373,6 +377,24 @@ struct MacSearchView: View {
         let submission: Int
     }
 
+    private struct AISearchRequest: Equatable {
+        let query: String
+        let scope: SearchScope
+        let enabled: Bool
+        let submission: Int
+    }
+
+    private var currentAISearchKey: String {
+        AppModel.aiSearchKey(scope: model.searchScope, query: trimmedQuery)
+    }
+
+    private var isAwaitingAIResults: Bool {
+        guard model.ai.aiSearchEnabled, !trimmedQuery.isEmpty else { return false }
+        if model.isSearchingAI { return true }
+        if model.aiSearchError != nil { return false }
+        return model.completedAISearchKey != currentAISearchKey
+    }
+
     private func isFollowed(_ subject: Subject) -> Bool {
         if model.followOverrides[subject.id] != nil {
             return model.resolvedFollowState(for: subject.id) == .watching
@@ -424,10 +446,15 @@ struct MacSearchView: View {
             MacCatalogAmbientBackdrop(subject: spotlightSubject)
         }
         .macImmersiveScrollChrome(title: "搜索")
-        .searchable(text: $model.searchQuery, placement: .toolbar, prompt: SearchScope.searchPrompt)
+        .searchable(
+            text: $model.searchQuery,
+            placement: .toolbar,
+            prompt: model.ai.aiSearchEnabled ? "AI 联想：地名、歌曲、梗、声优或番名…" : SearchScope.searchPrompt
+        )
         .toolbar {
             ToolbarSpacer(.flexible)
             ToolbarItemGroup(placement: .primaryAction) {
+                aiSearchToggleButton
                 viewModePicker
             }
         }
@@ -456,6 +483,7 @@ struct MacSearchView: View {
                 resultSort = .relevance
                 followFilter = .all
                 entitySort = .relevance
+                model.resetAISearchState()
             }
         }
         .onChange(of: model.searchScope) { _, _ in
@@ -478,6 +506,27 @@ struct MacSearchView: View {
                 debounce: !submitted && !scopeChanged
             )
         }
+        .task(id: AISearchRequest(
+            query: trimmedQuery,
+            scope: model.searchScope,
+            enabled: model.ai.aiSearchEnabled,
+            submission: submission
+        )) {
+            [query = trimmedQuery, scope = model.searchScope, enabled = model.ai.aiSearchEnabled, currentSubmission = submission] in
+            let submitted = currentSubmission != handledAISubmission
+            handledAISubmission = currentSubmission
+            let scopeChanged = scope != lastRequestedAIScope
+            lastRequestedAIScope = scope
+            guard enabled, !query.isEmpty else {
+                model.resetAISearchState()
+                return
+            }
+            await model.searchWithAI(
+                scope: scope,
+                revalidate: submitted,
+                debounce: !submitted && !scopeChanged
+            )
+        }
     }
 
     // MARK: - Header & Toolbar
@@ -490,8 +539,11 @@ struct MacSearchView: View {
                 .foregroundStyle(.primary)
 
             if !trimmedQuery.isEmpty {
+                let aiCount = model.ai.aiSearchEnabled ? model.displayedAISearchResults.count : 0
                 let totalText = if isAwaitingCurrentScope {
                     "正在检索…"
+                } else if model.combinedSearchDisplayTotal == 0 && aiCount > 0 {
+                    "AI 联想 \(aiCount) 项"
                 } else {
                     "共 \(model.combinedSearchDisplayTotal) \(model.searchScope.unitLabel)"
                 }
@@ -540,6 +592,50 @@ struct MacSearchView: View {
         .labelsHidden()
         .frame(maxWidth: 460)
         .accessibilityIdentifier("search-scope-picker")
+    }
+
+    private var aiSearchToggleButton: some View {
+        let enabled = model.ai.aiSearchEnabled
+        return Button {
+            let next = !model.ai.aiSearchEnabled
+            model.ai.aiSearchEnabled = next
+            if !next {
+                model.resetAISearchState()
+            }
+        } label: {
+            HStack(spacing: 5) {
+                if enabled && isAwaitingAIResults {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(enabled ? AnyShapeStyle(SharedAITheme.sparkleGradient) : AnyShapeStyle(.secondary))
+                }
+                Text("AI 搜索")
+                    .font(.caption.weight(enabled ? .semibold : .medium))
+                    .foregroundStyle(enabled ? .primary : .secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(
+                enabled
+                    ? SharedAITheme.accent.opacity(scheme == .dark ? 0.22 : 0.14)
+                    : Color.clear,
+                in: Capsule()
+            )
+            .overlay {
+                Capsule().strokeBorder(
+                    enabled ? SharedAITheme.accent.opacity(0.45) : Color.primary.opacity(0.12),
+                    lineWidth: 0.75
+                )
+            }
+        }
+        .buttonStyle(.plain)
+        .help(enabled ? "关闭 AI 聚合搜索" : "开启 AI 聚合搜索（按圣地、歌曲、梗、声优中文名或厂牌简称联想）")
+        .accessibilityLabel(enabled ? "关闭 AI 搜索" : "开启 AI 搜索")
+        .accessibilityValue(enabled ? "已开启" : "已关闭")
+        .accessibilityIdentifier("search-ai-toggle")
     }
 
     private var viewModePicker: some View {
@@ -813,6 +909,10 @@ struct MacSearchView: View {
 
     @ViewBuilder
     private func resultsContent(metrics: (columns: Int, width: CGFloat, height: CGFloat)) -> some View {
+        if model.ai.aiSearchEnabled {
+            aiSearchResultsSection
+        }
+
         if model.searchScope.includesSubjects,
            let shortcut = SearchBrowseShortcut.resolve(for: trimmedQuery) {
             searchBrowseShortcutBanner(shortcut)
@@ -985,6 +1085,19 @@ struct MacSearchView: View {
             if isWaitingForResults {
                 skeletonResultsView(metrics: metrics)
                     .padding(.horizontal, MacDiscoverPalette.horizontalInset)
+            } else if model.ai.aiSearchEnabled && !model.displayedAISearchResults.isEmpty && effectiveError == nil {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "info.circle")
+                            .foregroundStyle(.secondary)
+                        Text("精确词条暂无直接匹配，上方为 AI 核验后的站内联想结果。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                    }
+                    directSourceResultsSection
+                }
+                .padding(.horizontal, MacDiscoverPalette.horizontalInset)
             } else {
                 VStack(spacing: 16) {
                     SharedBrowseStateView(
@@ -1001,6 +1114,17 @@ struct MacSearchView: View {
 
                     if effectiveError == nil {
                         HStack(spacing: 10) {
+                            if !model.ai.aiSearchEnabled {
+                                Button {
+                                    model.ai.aiSearchEnabled = true
+                                } label: {
+                                    Label("开启 AI 聚合搜索", systemImage: "sparkles")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(SharedAITheme.accent)
+                                .controlSize(.small)
+                                .accessibilityIdentifier("search-empty-enable-ai")
+                            }
                             ForEach(Array(MacSearchLogic.quickExploreItems().prefix(4))) { item in
                                 Button {
                                     model.openQuickExplore(item)
@@ -1013,7 +1137,7 @@ struct MacSearchView: View {
                             Button("去番剧库筛选") {
                                 model.selectedTab = .catalog
                             }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.bordered)
                             .controlSize(.small)
                             .accessibilityIdentifier("search-empty-to-catalog")
                             directSourceTriggerButton
@@ -1061,6 +1185,16 @@ struct MacSearchView: View {
             if awaitingEntityResults || model.isSearchingEntities {
                 entitySkeletonView
                     .padding(.horizontal, MacDiscoverPalette.horizontalInset)
+            } else if model.ai.aiSearchEnabled && !model.displayedAISearchResults.isEmpty && model.entitySearchError == nil {
+                HStack(spacing: 8) {
+                    Image(systemName: "info.circle")
+                        .foregroundStyle(.secondary)
+                    Text("该分类精确词条暂无直接匹配，上方为 AI 核验后的站内联想结果。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, MacDiscoverPalette.horizontalInset)
             } else {
                 VStack(spacing: 16) {
                     SharedBrowseStateView(
@@ -1076,12 +1210,25 @@ struct MacSearchView: View {
                     )
 
                     if model.entitySearchError == nil {
-                        Button("在「全部」中搜索") {
-                            model.searchScope = .all
+                        HStack(spacing: 10) {
+                            if !model.ai.aiSearchEnabled {
+                                Button {
+                                    model.ai.aiSearchEnabled = true
+                                } label: {
+                                    Label("开启 AI 聚合搜索", systemImage: "sparkles")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(SharedAITheme.accent)
+                                .controlSize(.small)
+                                .accessibilityIdentifier("search-entity-empty-enable-ai")
+                            }
+                            Button("在「全部」中搜索") {
+                                model.searchScope = .all
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .accessibilityIdentifier("search-entity-empty-all")
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .accessibilityIdentifier("search-entity-empty-all")
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 300)
@@ -1751,6 +1898,270 @@ struct MacSearchView: View {
     }
 
     // MARK: - Actions
+
+    private var aiSearchResultsSection: some View {
+        let items = model.displayedAISearchResults
+        let loading = isAwaitingAIResults
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(SharedAITheme.sparkleGradient)
+                Text("AI 搜索结果")
+                    .font(.headline.weight(.bold))
+                if loading {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("正在联想并核验站内条目…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if !items.isEmpty {
+                    Text("\(items.count)")
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(pillInactiveFill, in: Capsule())
+                }
+
+                Spacer(minLength: 8)
+
+                if !loading {
+                    if model.aiSearchError != nil {
+                        Button("重试") {
+                            Task {
+                                await model.searchWithAI(scope: model.searchScope, revalidate: true, debounce: false)
+                            }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    } else {
+                        Button {
+                            Task {
+                                await model.searchWithAI(
+                                    scope: model.searchScope,
+                                    revalidate: true,
+                                    debounce: false,
+                                    preferThinking: items.isEmpty
+                                )
+                            }
+                        } label: {
+                            Label("重新联想", systemImage: "arrow.trianglehead.2.clockwise")
+                                .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("search-ai-reexpand")
+                    }
+                }
+            }
+            .padding(.horizontal, MacDiscoverPalette.horizontalInset)
+
+            if let summary = model.aiSearchSummary, !summary.isEmpty, !items.isEmpty {
+                Text(summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .padding(.horizontal, MacDiscoverPalette.horizontalInset)
+            }
+
+            if loading && items.isEmpty {
+                MacHorizontalRail {
+                    HStack(spacing: 12) {
+                        ForEach(0..<4, id: \.self) { _ in
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(cardSurface)
+                                .frame(width: 248, height: 92)
+                        }
+                    }
+                }
+                .macSkeletonPulse()
+            } else if let error = model.aiSearchError, items.isEmpty {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    if !model.ai.isActiveProviderReady {
+                        Button("前往配置模型") {
+                            MacSettingsRouter.shared.select(.ai)
+                            openSettings()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(SharedAITheme.accent)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(cardSurface, in: shape)
+                .overlay { shape.strokeBorder(pillBorderColor(active: false), lineWidth: 0.75) }
+                .padding(.horizontal, MacDiscoverPalette.horizontalInset)
+            } else if items.isEmpty {
+                HStack(spacing: 8) {
+                    Text("AI 暂未找到可核验的站内匹配条目，可尝试深度思考重新联想或换个描述。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    Button("深度重新联想") {
+                        Task {
+                            await model.searchWithAI(
+                                scope: model.searchScope,
+                                revalidate: true,
+                                debounce: false,
+                                preferThinking: true
+                            )
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(cardSurface, in: shape)
+                .overlay { shape.strokeBorder(pillBorderColor(active: false), lineWidth: 0.75) }
+                .padding(.horizontal, MacDiscoverPalette.horizontalInset)
+            } else {
+                MacHorizontalRail {
+                    HStack(spacing: 12) {
+                        ForEach(items) { item in
+                            aiSearchResultCard(item)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+        .accessibilityIdentifier("search-ai-results-section")
+    }
+
+    @ViewBuilder
+    private func aiSearchResultCard(_ item: AISearchResultItem) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        switch item.payload {
+        case .subject(let subject):
+            NavigationLink(value: AppRoute.subject(subject.id)) {
+                HStack(spacing: 11) {
+                    DokiArtworkView(
+                        assetName: subject.posterAsset,
+                        title: subject.title,
+                        accentHex: subject.accentHex,
+                        contentMode: .fill,
+                        remoteURL: subject.preferredCardPosterURL,
+                        pixelLimit: 240,
+                        placeholderStyle: .poster
+                    )
+                    .frame(width: 52, height: 74)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(subject.title)
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+
+                        HStack(spacing: 6) {
+                            if let rating = subject.rating, rating > 0 {
+                                HStack(spacing: 2) {
+                                    Image(systemName: "star.fill")
+                                        .font(.system(size: 9))
+                                        .foregroundStyle(SharedAITheme.ratingGold)
+                                    Text(String(format: "%.1f", rating))
+                                        .font(.caption.monospacedDigit().weight(.semibold))
+                                }
+                            }
+                            if subject.year > 0 {
+                                Text(String(subject.year))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        if let reason = item.reason, !reason.isEmpty {
+                            Text(reason)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(10)
+                .frame(width: 264, height: 96, alignment: .leading)
+                .background(cardSurface, in: shape)
+                .overlay {
+                    shape.strokeBorder(SharedAITheme.accent.opacity(scheme == .dark ? 0.28 : 0.22), lineWidth: 0.75)
+                }
+            }
+            .buttonStyle(.plain)
+        case .entity(let entity):
+            NavigationLink(value: model.route(for: entity)) {
+                HStack(spacing: 11) {
+                    if entity.isStudio {
+                        let logoURLs = model.studioLogoCandidateURLs(for: entity)
+                        if !logoURLs.isEmpty {
+                            DokiStudioLogoView(
+                                remoteURLs: logoURLs,
+                                pixelLimit: 240,
+                                maxLogoSize: CGSize(width: 52, height: 52),
+                                adaptForDarkSurface: scheme == .dark
+                            )
+                            .frame(width: 52, height: 74)
+                            .padding(.horizontal, 4)
+                            .background(Color.primary.opacity(scheme == .dark ? 0.08 : 0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        } else {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(Color.primary.opacity(scheme == .dark ? 0.08 : 0.05))
+                                .frame(width: 52, height: 74)
+                                .overlay {
+                                    Image(systemName: "building.2.fill")
+                                        .foregroundStyle(.secondary)
+                                }
+                        }
+                    } else {
+                        DokiPersonAvatarView(
+                            title: entity.displayName,
+                            remoteURL: model.usesFixtures ? nil : entity.imageURL,
+                            minimumShortEdge: 180,
+                            pixelLimit: 240
+                        )
+                        .frame(width: 52, height: 74)
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(entity.kind.badgeTitle)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(SharedAITheme.accent)
+                        Text(entity.displayName)
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        let reasonText = (item.reason?.isEmpty == false ? item.reason : nil) ?? (entity.subtitle.isEmpty ? nil : entity.subtitle)
+                        if let reasonText {
+                            Text(reasonText)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(10)
+                .frame(width: 264, height: 96, alignment: .leading)
+                .background(cardSurface, in: shape)
+                .overlay {
+                    shape.strokeBorder(SharedAITheme.accent.opacity(scheme == .dark ? 0.28 : 0.22), lineWidth: 0.75)
+                }
+            }
+            .buttonStyle(.plain)
+        }
+    }
 
     private func triggerSearch(_ query: String) {
         model.searchQuery = query

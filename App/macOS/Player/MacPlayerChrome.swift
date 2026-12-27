@@ -171,6 +171,7 @@ enum MacPlayerDrawer: Equatable {
     case episodes
     case sources
     case danmaku
+    case ai
 }
 
 /// Unified dark cinema glass surface respecting `dokiReduceTransparency`.

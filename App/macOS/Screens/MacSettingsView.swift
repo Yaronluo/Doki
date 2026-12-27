@@ -8,6 +8,7 @@ import DokiAppCore
 enum MacSettingsTab: String, CaseIterable, Identifiable, Sendable {
     case general
     case account
+    case ai
     case services
     case playback
     case danmaku
@@ -20,6 +21,7 @@ enum MacSettingsTab: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .general: "通用"
         case .account: "账号"
+        case .ai: "看板娘"
         case .services: "服务"
         case .playback: "播放"
         case .danmaku: "弹幕"
@@ -32,6 +34,7 @@ enum MacSettingsTab: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .general: "gearshape"
         case .account: "person.crop.circle"
+        case .ai: "sparkles"
         case .services: "network"
         case .playback: "play.rectangle"
         case .danmaku: "text.bubble"
@@ -60,6 +63,8 @@ final class MacSettingsRouter {
         switch route {
         case .bangumiAuth, .bangumiEmailLogin, .bangumiTokenLogin:
             return .account
+        case .aiSettings:
+            return .ai
         case .integrationSettings, .tmdbTokenEditor, .danmakuCredentialEditor:
             return .services
         case .sourceSettings, .sourceSubscription, .sourceDetail:
@@ -120,6 +125,12 @@ struct MacSettingsView: View {
                     Label(MacSettingsTab.account.title, systemImage: MacSettingsTab.account.systemImage)
                 }
                 .tag(MacSettingsTab.account)
+
+            SharedAISettingsView(model: model, showsNavigationTitle: false)
+                .tabItem {
+                    Label(MacSettingsTab.ai.title, systemImage: MacSettingsTab.ai.systemImage)
+                }
+                .tag(MacSettingsTab.ai)
 
             SharedIntegrationSettingsView(model: model, showsNavigationTitle: false)
                 .tabItem {
