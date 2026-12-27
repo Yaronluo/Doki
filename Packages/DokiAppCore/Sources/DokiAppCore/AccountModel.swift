@@ -127,6 +127,7 @@ public extension AppModel {
         defaults.set(next ?? "local", forKey: "doki.account.localScope")
         loadScopedState(next)
         syncAICompanionScopeIfLoaded()
+        seedExistingAIDataForPreferenceSyncIfNeeded()
         if id != nil {
             scheduleProgressSync(reason: .accountActivated)
             schedulePreferenceSync(reason: .accountActivated)

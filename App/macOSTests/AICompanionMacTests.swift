@@ -259,4 +259,93 @@ final class AICompanionMacTests: XCTestCase {
             name: "mac-player-ai-drawer-dark"
         )
     }
+
+    @MainActor
+    func testAISyncSettingsAndImportBannerSnapshots() async throws {
+        let suite = "com.doki.mac.ai-sync-snapshots.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let creds = InMemoryCredentialStore()
+        try creds.save(Data("bgm-token-snapshot".utf8), name: "bangumi")
+        let model = AppModel(defaults: defaults, environment: .testing(credentials: creds))
+        model.usesFixtures = false
+        model.accountStatus = HubAccountStatus(
+            paired: true,
+            bangumi: .init(id: 4201, username: "demo", nickname: "Demo", avatar: nil),
+            binding: "direct:4201"
+        )
+        model.directAccountID = 4201
+        try model.saveProgressSyncConfiguration(
+            enabled: true,
+            serverURL: "https://sync.example.com",
+            fallbackServerURL: "",
+            tokenInput: "doki_demo_token"
+        )
+        model.setRemoteAIAPIKeysAvailable(true)
+
+        let artifactDir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["DOKI_AI_SYNC_SNAPSHOT_DIR"]
+            ?? NSTemporaryDirectory())
+        try? FileManager.default.createDirectory(at: artifactDir, withIntermediateDirectories: true)
+
+        func snapshot<V: View>(_ view: V, size: NSSize, scheme: ColorScheme, name: String) async throws {
+            let window = NSWindow(
+                contentRect: NSRect(origin: .zero, size: size),
+                styleMask: [.titled, .closable],
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+            let hosting = NSHostingView(
+                rootView: view
+                    .frame(width: size.width, height: size.height)
+                    .environment(\.colorScheme, scheme)
+            )
+            window.contentView = hosting
+            window.orderBack(nil)
+            defer { window.close() }
+            try await Task.sleep(for: .milliseconds(350))
+            hosting.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            let bitmap = try XCTUnwrap(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+            hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
+            let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            XCTAssertGreaterThan(png.count, 5_000, "Snapshot \(name) should render pixels")
+            try? png.write(to: artifactDir.appendingPathComponent("\(name).png"))
+            let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        // 1. AI Settings with 1-tap remote API key import banner (Light & Dark)
+        try await snapshot(
+            SharedAISettingsView(model: model, showsNavigationTitle: false),
+            size: NSSize(width: 680, height: 680),
+            scheme: .light,
+            name: "mac-ai-settings-import-banner-light"
+        )
+        try await snapshot(
+            SharedAISettingsView(model: model, showsNavigationTitle: false),
+            size: NSSize(width: 680, height: 680),
+            scheme: .dark,
+            name: "mac-ai-settings-import-banner-dark"
+        )
+
+        // 2. Sync Center with AI sync toggles, API key sync enabled + risk note + remote clear button
+        model.syncCategories.syncAIAPIKeys = true
+        try await snapshot(
+            SharedProgressSyncSettingsView(model: model, showsNavigationTitle: false),
+            size: NSSize(width: 680, height: 1060),
+            scheme: .light,
+            name: "mac-sync-settings-ai-light"
+        )
+        try await snapshot(
+            SharedProgressSyncSettingsView(model: model, showsNavigationTitle: false),
+            size: NSSize(width: 680, height: 1060),
+            scheme: .dark,
+            name: "mac-sync-settings-ai-dark"
+        )
+    }
 }

@@ -348,6 +348,12 @@ public extension AppModel {
             progressSyncState.lastServerSeqByUser.removeAll()
             preferenceSyncState.serverID = nil
             preferenceSyncState.lastServerSeqByUser.removeAll()
+            clearRemoteAIAPIKeyAccounts()
+            // Security guardrail: never silently upload local API keys to a newly configured server URL.
+            if syncCategories.syncAIAPIKeys {
+                syncCategories.syncAIAPIKeys = false
+                showToast("已更换同步服务器，AI API Key 同步已自动关闭，确认新服务器可信后可重新开启")
+            }
         }
         persistProgressSyncConfig()
         progressSyncState.lastError = nil

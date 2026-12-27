@@ -1,11 +1,13 @@
 import Foundation
 import DokiCore
+import DokiAI
 import DokiDanmaku
 import DokiPlayback
 
-/// Full local device configuration + journal backup archive v2 (#33).
+/// Full local device configuration + journal backup archive v3.
+/// Never exports API keys or authentication tokens to plaintext backup files.
 public struct DokiBackupArchive: Codable, Sendable {
-    public var version: Int = 2
+    public var version: Int = 3
     public var exportedAt: Date = .now
     public var appearanceMode: String
     public var pureBlackDark: Bool
@@ -38,6 +40,10 @@ public struct DokiBackupArchive: Codable, Sendable {
     /// Optional so backups written before unified sync policy existed still decode.
     public var bangumiSyncPolicy: BangumiSyncPolicy? = nil
     public var syncCategories: SyncCategoriesConfig? = nil
+    /// Optional non-secret AI settings, personas & bond memories (v3; never includes API keys).
+    public var aiSettings: AISyncSettingsPayload? = nil
+    public var aiPersonas: [AIPersona]? = nil
+    public var aiMemories: [AIMemoryRecord]? = nil
 }
 
 @MainActor
@@ -69,7 +75,10 @@ public extension AppModel {
             progress: progress,
             reminderOverrides: reminderOverrides,
             bangumiSyncPolicy: bangumiSyncPolicy,
-            syncCategories: syncCategories
+            syncCategories: syncCategories,
+            aiSettings: ai.exportSyncSettingsPayload(),
+            aiPersonas: ai.syncablePersonas().map(AISyncSanitizer.sanitizePersona),
+            aiMemories: ai.memories
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -178,6 +187,22 @@ public extension AppModel {
         }
         for sub in sourceSubscriptions {
             markPreferenceDirty(kind: .sourceSubscription, recordKey: sub.id)
+        }
+        if let aiSettings = archive.aiSettings {
+            ai.applyRemoteSettings(aiSettings)
+            markPreferenceDirty(kind: .aiSettings, recordKey: "global")
+        }
+        if let aiPersonas = archive.aiPersonas {
+            for persona in aiPersonas {
+                ai.applyRemotePersona(persona)
+                markPreferenceDirty(kind: .aiPersona, recordKey: persona.id)
+            }
+        }
+        if let aiMemories = archive.aiMemories {
+            for memory in aiMemories {
+                ai.applyRemoteMemory(memory)
+                markPreferenceDirty(kind: .aiMemory, recordKey: memory.id)
+            }
         }
         markPreferenceDirty(kind: .sourcePolicy, recordKey: "global")
         markPreferenceDirty(kind: .playbackBehavior, recordKey: "global")

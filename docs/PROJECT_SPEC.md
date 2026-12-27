@@ -172,8 +172,8 @@ tvOS / iOS / macOS 原生页面与播放器宿主
 - **图片分档与缓存**：列表封面按设备倍率请求 `/r/400/` 或 `/r/600/`，详情大横幅按季从 TMDB `original` 无字池轮换，分集剧照与剧照货架统一 `w780`，厂牌 Logo 优先 TMDB 公司透明 wordmark（30 天缓存），按「TMDB 覆盖 → curated 静态 → Bangumi」候选链依次尝试；图片缺失/加载失败/低清时不显示任何文字 monogram 方块，厂牌页与 Bio Sheet 回退纯文字大标题（详情卡保持卡片名称文本）；图片下载分高优 Hero / 前景 / 后台预取三队列，缓存可清理且不影响进度/账号/映射表。
 - **Local-First 四层同步（ADR-223）**：所有端「立即同步」统一调用 `syncAll()`：
   1. **Layer 1 · Bangumi 追番台账**：自动入库/推进在看/完结转看过、增量拉取分集状态与 400 自愈。
-  2. **Layer 2 & 3 · SyncServer v4（`GET/POST /v2/sync`）**：本地 `DokiUserDB` SQLite WAL 按 Bangumi 账号分区且与服务器 URL 解耦（换服/开关同步不删本地历史，留存上限 2,000 条）；单次同步播放进度/墓碑、片源订阅链接（`source_subscription`）、片源绑定与自定义规则、弹幕匹配/单源偏移/按条 OR-Set 屏蔽词、播放习惯与搜索历史；起播前并发 800ms 上限 `prePlayMicroSync`，冲突自动 rebase 重试。
-  3. **Layer 4 · 纯设备本地**：外观、弹幕视觉参数、网络线路、离线包、缓存与凭据永不跨端覆盖。
+  2. **Layer 2 & 3 · SyncServer v4（`GET/POST /v2/sync`）**：本地 `DokiUserDB` SQLite WAL 按 Bangumi 账号分区且与服务器 URL 解耦（换服/开关同步不删本地历史，留存上限 2,000 条）；单次同步播放进度/墓碑、片源订阅链接（`source_subscription`）、片源绑定与自定义规则、弹幕匹配/单源偏移/按条 OR-Set 屏蔽词、播放习惯、搜索历史，以及 **AI 分层同步（ADR-306）**：非敏感 AI 偏好/人设（头像 ≤ 128 KB）/羁绊记忆/日文资料译文缓存（`ai_settings` / `ai_persona` / `ai_memory` / `ai_translation`）、主对话时间线与清空水位线（`ai_message` / `ai_timeline_meta`，剥离原图 base64、最近 300 条窗口、tvOS 默认关闭），以及**默认关闭的可选自建服务器 API Key 同步**（`ai_api_key`，分级风险告知、首次保存密钥询问一次、远端存在密钥时单行导入引导、客户端仅写 Keychain 不落盘明文、服务端删除同步覆写 `payload_json = '{}'`）；起播前并发 800ms 上限 `prePlayMicroSync`，冲突自动 rebase 重试。
+  3. **Layer 4 · 纯设备本地**：外观、弹幕视觉参数、网络线路、离线包、缓存（含 AI 搜索热缓存与模型发现缓存）与默认状态下的凭据不跨端覆盖（仅在用户显式开启自建 SyncServer `syncAIAPIKeys` 时同步 AI API Key；本地 JSON 导出备份 `DokiBackupArchive` v3 永不导出 API Key）。
 
 <a id="acceptance"></a>
 

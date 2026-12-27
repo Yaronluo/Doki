@@ -573,6 +573,22 @@ public final class DokiUserDB: @unchecked Sendable {
         }
     }
 
+    public func deleteAIMessages(scope: String, createdAtOrBefore cutoff: Date) {
+        let ts = cutoff.timeIntervalSince1970
+        enqueueWrite { [self] in
+            writeLock.withLock {
+                guard let db = writeDB else { return }
+                var stmt: OpaquePointer?
+                let sql = "DELETE FROM ai_messages WHERE scope = ? AND created_at <= ?;"
+                guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
+                defer { sqlite3_finalize(stmt) }
+                sqlite3_bind_text(stmt, 1, scope, -1, Self.sqliteTransient)
+                sqlite3_bind_double(stmt, 2, ts)
+                sqlite3_step(stmt)
+            }
+        }
+    }
+
     public func deleteAllAIData(scope: String) {
         enqueueWrite { [self] in
             writeLock.withLock {
@@ -670,6 +686,83 @@ public final class DokiUserDB: @unchecked Sendable {
     }
 
     // MARK: - AI Metadata Translations (Device-wide Permanent Cache)
+
+    public struct AITranslationRecord: Codable, Sendable, Equatable, Hashable {
+        public let entityType: String
+        public let entityID: String
+        public let sourceHash: String
+        public let translatedText: String
+        public let updatedAt: Date
+
+        public init(
+            entityType: String,
+            entityID: String,
+            sourceHash: String,
+            translatedText: String,
+            updatedAt: Date
+        ) {
+            self.entityType = entityType
+            self.entityID = entityID
+            self.sourceHash = sourceHash
+            self.translatedText = translatedText
+            self.updatedAt = updatedAt
+        }
+
+        public var syncRecordKey: String {
+            "\(entityType)|\(entityID)|\(sourceHash)"
+        }
+    }
+
+    public func loadRecentAITranslations(limit: Int = 500) -> [AITranslationRecord] {
+        readLock.withLock {
+            guard let db = readDB else { return [] }
+            var stmt: OpaquePointer?
+            let sql = """
+                SELECT entity_type, entity_id, source_hash, translated_text, updated_at
+                FROM ai_translations
+                ORDER BY updated_at DESC
+                LIMIT ?;
+            """
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
+            defer { sqlite3_finalize(stmt) }
+            sqlite3_bind_int(stmt, 1, Int32(max(1, limit)))
+            var result: [AITranslationRecord] = []
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                guard let etPtr = sqlite3_column_text(stmt, 0),
+                      let idPtr = sqlite3_column_text(stmt, 1),
+                      let hashPtr = sqlite3_column_text(stmt, 2),
+                      let textPtr = sqlite3_column_text(stmt, 3) else { continue }
+                let updatedAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 4))
+                result.append(AITranslationRecord(
+                    entityType: String(cString: etPtr),
+                    entityID: String(cString: idPtr),
+                    sourceHash: String(cString: hashPtr),
+                    translatedText: String(cString: textPtr),
+                    updatedAt: updatedAt
+                ))
+            }
+            return result
+        }
+    }
+
+    public func deleteAITranslation(entityType: String, entityID: String, sourceHash: String) {
+        enqueueWrite { [self] in
+            writeLock.withLock {
+                guard let db = writeDB else { return }
+                var stmt: OpaquePointer?
+                let sql = """
+                    DELETE FROM ai_translations
+                    WHERE entity_type = ? AND entity_id = ? AND source_hash = ?;
+                """
+                guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
+                defer { sqlite3_finalize(stmt) }
+                sqlite3_bind_text(stmt, 1, entityType, -1, Self.sqliteTransient)
+                sqlite3_bind_text(stmt, 2, entityID, -1, Self.sqliteTransient)
+                sqlite3_bind_text(stmt, 3, sourceHash, -1, Self.sqliteTransient)
+                sqlite3_step(stmt)
+            }
+        }
+    }
 
     public func loadAITranslation(entityType: String, entityID: String, sourceHash: String) -> String? {
         readLock.withLock {

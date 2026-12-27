@@ -540,6 +540,115 @@ class SyncServerTests(unittest.TestCase):
         kinds = {entry["kind"] for entry in res["preferences"]["entries"]}
         self.assertEqual(kinds, {"collection_state", "watched_episode"})
 
+    def test_v2_sync_accepts_ai_kinds_and_wipes_deleted_api_key_payload(self):
+        status, res = self._request(
+            "/v2/sync",
+            method="POST",
+            body={
+                "userKey": "bgm:42",
+                "preferences": {
+                    "sinceSeq": 0,
+                    "entries": [
+                        {
+                            "kind": "ai_settings",
+                            "recordKey": "global",
+                            "payload": {"activeProfileID": "profile-deepseek", "aiSearchEnabled": True},
+                            "updatedAtMs": 3000,
+                        },
+                        {
+                            "kind": "ai_persona",
+                            "recordKey": "persona-char-1",
+                            "payload": {"id": "persona-char-1", "name": "芙莉莲"},
+                            "updatedAtMs": 3001,
+                        },
+                        {
+                            "kind": "ai_memory",
+                            "recordKey": "mem-1",
+                            "payload": {"id": "mem-1", "content": "喜欢京阿尼作品", "category": "口味偏好"},
+                            "updatedAtMs": 3002,
+                        },
+                        {
+                            "kind": "ai_translation",
+                            "recordKey": "subjectSummary|bgm-1|abc123",
+                            "payload": {
+                                "entityType": "subjectSummary",
+                                "entityID": "bgm-1",
+                                "sourceHash": "abc123",
+                                "translatedText": "译文内容",
+                            },
+                            "updatedAtMs": 3003,
+                        },
+                        {
+                            "kind": "ai_message",
+                            "recordKey": "msg-1",
+                            "payload": {"id": "msg-1", "role": "user", "content": "你好"},
+                            "updatedAtMs": 3004,
+                        },
+                        {
+                            "kind": "ai_timeline_meta",
+                            "recordKey": "global",
+                            "payload": {"clearedBeforeMs": 1000},
+                            "updatedAtMs": 3005,
+                        },
+                        {
+                            "kind": "ai_api_key",
+                            "recordKey": "ai.key.profile-deepseek",
+                            "payload": {"account": "ai.key.profile-deepseek", "secret": "sk-test-secret-123"},
+                            "updatedAtMs": 3006,
+                        },
+                    ],
+                },
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(res["preferences"]["accepted"], 7)
+        self.assertEqual(res["preferences"]["rejectedKeys"], [])
+        kinds = {entry["kind"] for entry in res["preferences"]["entries"]}
+        self.assertEqual(
+            kinds,
+            {
+                "ai_settings",
+                "ai_persona",
+                "ai_memory",
+                "ai_translation",
+                "ai_message",
+                "ai_timeline_meta",
+                "ai_api_key",
+            },
+        )
+
+        # Delete the API key and verify the underlying SQLite row wipes payload_json completely.
+        seq = res["preferences"]["serverSeq"]
+        status, del_res = self._request(
+            "/v2/sync",
+            method="POST",
+            body={
+                "userKey": "bgm:42",
+                "preferences": {
+                    "sinceSeq": seq,
+                    "entries": [],
+                    "deletions": [
+                        {
+                            "kind": "ai_api_key",
+                            "recordKey": "ai.key.profile-deepseek",
+                            "deletedAtMs": 3100,
+                        }
+                    ],
+                },
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(del_res["preferences"]["accepted"], 1)
+        self.assertEqual(len(del_res["preferences"]["deletions"]), 1)
+
+        row = self.store._conn.execute(
+            "SELECT payload_json, deleted_at_ms FROM preference_records WHERE user_key = ? AND kind = ? AND record_key = ?",
+            ("bgm:42", "ai_api_key", "ai.key.profile-deepseek"),
+        ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(row["payload_json"], "{}")
+        self.assertEqual(row["deleted_at_ms"], 3100)
+
 
 if __name__ == "__main__":
     unittest.main()

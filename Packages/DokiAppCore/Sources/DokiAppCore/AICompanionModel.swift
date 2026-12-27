@@ -67,6 +67,9 @@ public final class AICompanionModel {
         static let aiSearchCache = "doki.ai.searchCache.v2"
         static let confirmBeforeSendingScreenshot = "doki.ai.confirmBeforeSendingScreenshot.v1"
         static let watchAlongBubblesEnabled = "doki.ai.watchAlongBubblesEnabled.v1"
+        static let timelineClearedBeforePrefix = "doki.ai.timelineClearedBefore.v1."
+        static let settingsUpdatedAt = "doki.ai.settingsUpdatedAt.v1"
+        static let apiKeyUpdatedAt = "doki.ai.apiKeyUpdatedAt.v1"
     }
 
     public static let maxToolRounds = 6
@@ -85,12 +88,14 @@ public final class AICompanionModel {
     public var allowLibraryContext: Bool = true {
         didSet {
             defaults.set(allowLibraryContext, forKey: StorageKeys.allowLibraryContext)
+            emitSyncMutation(.settingsChanged)
         }
     }
 
     public var allowProgressContext: Bool = true {
         didSet {
             defaults.set(allowProgressContext, forKey: StorageKeys.allowProgressContext)
+            emitSyncMutation(.settingsChanged)
         }
     }
 
@@ -99,6 +104,7 @@ public final class AICompanionModel {
             if let data = try? JSONEncoder().encode(webSearchSettings) {
                 defaults.set(data, forKey: StorageKeys.webSearchSettings)
             }
+            emitSyncMutation(.settingsChanged)
         }
     }
 
@@ -107,12 +113,14 @@ public final class AICompanionModel {
     public var autoTranslateForeignMetadata: Bool = false {
         didSet {
             defaults.set(autoTranslateForeignMetadata, forKey: StorageKeys.autoTranslateForeignMetadata)
+            emitSyncMutation(.settingsChanged)
         }
     }
 
     public var aiSearchEnabled: Bool = false {
         didSet {
             defaults.set(aiSearchEnabled, forKey: StorageKeys.aiSearchEnabled)
+            emitSyncMutation(.settingsChanged)
         }
     }
 
@@ -133,12 +141,14 @@ public final class AICompanionModel {
     public var confirmBeforeSendingScreenshot: Bool = true {
         didSet {
             defaults.set(confirmBeforeSendingScreenshot, forKey: StorageKeys.confirmBeforeSendingScreenshot)
+            emitSyncMutation(.settingsChanged)
         }
     }
 
     public var watchAlongBubblesEnabled: Bool = false {
         didSet {
             defaults.set(watchAlongBubblesEnabled, forKey: StorageKeys.watchAlongBubblesEnabled)
+            emitSyncMutation(.settingsChanged)
         }
     }
 
@@ -214,6 +224,49 @@ public final class AICompanionModel {
     /// In-memory cache of Keychain lookups keyed by account name so SwiftUI body
     /// evaluations (`isActiveProviderReady`) never trigger synchronous `SecItemCopyMatching` IPCs.
     @ObservationIgnored private var credentialCache: [String: String?] = [:]
+    @ObservationIgnored public var onSyncMutation: ((AISyncMutation) -> Void)?
+    @ObservationIgnored private var suppressSyncNotifications = false
+    @ObservationIgnored private var pendingRemoteActivePersonaID: String?
+    public private(set) var timelineClearedBefore: Date?
+    public private(set) var settingsUpdatedAt: Date?
+    @ObservationIgnored private var apiKeyUpdatedAtByAccount: [String: TimeInterval] = [:]
+
+    private func emitSyncMutation(_ mutation: AISyncMutation) {
+        guard !suppressSyncNotifications else { return }
+        if case .settingsChanged = mutation {
+            let now = Date.now
+            settingsUpdatedAt = now
+            defaults.set(now.timeIntervalSince1970, forKey: StorageKeys.settingsUpdatedAt)
+        }
+        onSyncMutation?(mutation)
+    }
+
+    public func apiKeyUpdatedAt(forAccount account: String) -> Date? {
+        apiKeyUpdatedAtByAccount[account].map { Date(timeIntervalSince1970: $0) }
+    }
+
+    private func recordAPIKeyTimestamp(_ date: Date?, forAccount account: String) {
+        if let date {
+            apiKeyUpdatedAtByAccount[account] = date.timeIntervalSince1970
+        } else {
+            apiKeyUpdatedAtByAccount.removeValue(forKey: account)
+        }
+        defaults.set(apiKeyUpdatedAtByAccount, forKey: StorageKeys.apiKeyUpdatedAt)
+    }
+
+    /// Updates the stored modification timestamp for an API key slot (non-secret metadata only).
+    public func recordAPIKeyTimestampForSync(_ date: Date, forAccount account: String) {
+        recordAPIKeyTimestamp(date, forAccount: account)
+    }
+
+    /// Test & migration helper to stamp an explicit historical modification date for an API key slot.
+    public func setAPIKeyUpdatedAtForTesting(_ date: Date, forAccount account: String) {
+        recordAPIKeyTimestamp(date, forAccount: account)
+    }
+
+    private func timelineClearedBeforeStorageKey(for scope: String) -> String {
+        StorageKeys.timelineClearedBeforePrefix + scope
+    }
 
     public init(
         defaults: UserDefaults,
@@ -234,9 +287,11 @@ public final class AICompanionModel {
         self.sourceDiscoveryService = AISourceDiscoveryService()
         self.toolExecutor = toolExecutor
         self.unifiedTimelineEnabled = unifiedTimelineEnabled
+        suppressSyncNotifications = true
         hydrateProfiles()
         hydratePrivacyPreferences()
         reloadForCurrentScopeIfNeeded(force: true)
+        suppressSyncNotifications = false
     }
 
     // MARK: - Derived Properties
@@ -307,6 +362,7 @@ public final class AICompanionModel {
             teaPartySecondPersonaID = nil
         }
         defaults.set(id, forKey: activePersonaStorageKey(for: currentScope()))
+        emitSyncMutation(.settingsChanged)
     }
 
     public func upsertPersona(_ persona: AIPersona, activate: Bool = true) {
@@ -322,6 +378,7 @@ public final class AICompanionModel {
             personas.insert(copy, at: min(1, personas.count))
         }
         persistPersona(copy, scope: currentScope())
+        emitSyncMutation(.personaUpserted(copy.id))
         if activate {
             selectPersona(copy.id)
         }
@@ -332,6 +389,7 @@ public final class AICompanionModel {
         guard id != AIPersona.defaultBuiltInID else { return }
         personas.removeAll { $0.id == id }
         userDBProvider().deleteAIPersona(id: id, scope: currentScope())
+        emitSyncMutation(.personaDeleted(id))
         if teaPartySecondPersonaID == id {
             teaPartySecondPersonaID = nil
         }
@@ -459,11 +517,13 @@ public final class AICompanionModel {
             isRefreshingModels = false
             connectionResult = nil
             modelDiscoveryError = nil
+            emitSyncMutation(.apiKeyChanged(accountName: profile.keychainAccountName, hasValue: false))
             return nil
         }
         do {
             try credentialStore.save(Data(trimmed.utf8), name: profile.keychainAccountName)
             credentialCache[profile.keychainAccountName] = .some(trimmed)
+            recordAPIKeyTimestamp(.now, forAccount: profile.keychainAccountName)
             credentialRevision &+= 1
             connectionTestGeneration &+= 1
             modelDiscoveryGeneration &+= 1
@@ -471,6 +531,7 @@ public final class AICompanionModel {
             isRefreshingModels = false
             connectionResult = nil
             modelDiscoveryError = nil
+            emitSyncMutation(.apiKeyChanged(accountName: profile.keychainAccountName, hasValue: true))
             return nil
         } catch {
             return error.localizedDescription
@@ -480,6 +541,7 @@ public final class AICompanionModel {
     public func clearAPIKey(for profile: AIProviderProfile) {
         credentialStore.clear(profile.keychainAccountName)
         credentialCache[profile.keychainAccountName] = .some(nil)
+        recordAPIKeyTimestamp(nil, forAccount: profile.keychainAccountName)
         credentialRevision &+= 1
         connectionTestGeneration &+= 1
         modelDiscoveryGeneration &+= 1
@@ -487,6 +549,7 @@ public final class AICompanionModel {
         isRefreshingModels = false
         connectionResult = nil
         modelDiscoveryError = nil
+        emitSyncMutation(.apiKeyChanged(accountName: profile.keychainAccountName, hasValue: false))
     }
 
     // MARK: - Optional Web Search Fallback Credentials (Tavily)
@@ -502,13 +565,17 @@ public final class AICompanionModel {
         if trimmed.isEmpty {
             credentialStore.clear(AIWebSearchSettings.tavilyKeychainAccount)
             credentialCache[AIWebSearchSettings.tavilyKeychainAccount] = .some(nil)
+            recordAPIKeyTimestamp(nil, forAccount: AIWebSearchSettings.tavilyKeychainAccount)
             credentialRevision &+= 1
+            emitSyncMutation(.apiKeyChanged(accountName: AIWebSearchSettings.tavilyKeychainAccount, hasValue: false))
             return nil
         }
         do {
             try credentialStore.save(Data(trimmed.utf8), name: AIWebSearchSettings.tavilyKeychainAccount)
             credentialCache[AIWebSearchSettings.tavilyKeychainAccount] = .some(trimmed)
+            recordAPIKeyTimestamp(.now, forAccount: AIWebSearchSettings.tavilyKeychainAccount)
             credentialRevision &+= 1
+            emitSyncMutation(.apiKeyChanged(accountName: AIWebSearchSettings.tavilyKeychainAccount, hasValue: true))
             return nil
         } catch {
             return error.localizedDescription
@@ -518,7 +585,9 @@ public final class AICompanionModel {
     public func clearTavilyAPIKey() {
         credentialStore.clear(AIWebSearchSettings.tavilyKeychainAccount)
         credentialCache[AIWebSearchSettings.tavilyKeychainAccount] = .some(nil)
+        recordAPIKeyTimestamp(nil, forAccount: AIWebSearchSettings.tavilyKeychainAccount)
         credentialRevision &+= 1
+        emitSyncMutation(.apiKeyChanged(accountName: AIWebSearchSettings.tavilyKeychainAccount, hasValue: false))
     }
 
     private func cachedSecret(forAccount account: String) -> String? {
@@ -745,6 +814,7 @@ public final class AICompanionModel {
                 sourceHash: hash,
                 translatedText: translated
             )
+            emitSyncMutation(.translationUpserted(key))
             translationCacheRevision &+= 1
         } catch is CancellationError {
             // Cancelled cleanly; keep original text intact.
@@ -926,6 +996,7 @@ public final class AICompanionModel {
                     sourceHash: hash,
                     translatedText: serialized
                 )
+                self.emitSyncMutation(.translationUpserted(key))
                 wroteAny = true
             }
             if wroteAny {
@@ -1021,10 +1092,12 @@ public final class AICompanionModel {
                 memories.removeAll { dupSet.contains($0.id) }
                 for dupID in duplicateIDs {
                     userDBProvider().deleteAIMemory(id: dupID, scope: scope)
+                    emitSyncMutation(.memoryDeleted(dupID))
                 }
             }
             memories.insert(updated, at: 0)
             persistMemory(updated, scope: scope)
+            emitSyncMutation(.memoryUpserted(updated.id))
             return updated
         }
 
@@ -1038,6 +1111,7 @@ public final class AICompanionModel {
             memories.remove(at: existingIdx)
             memories.insert(updated, at: 0)
             persistMemory(updated, scope: scope)
+            emitSyncMutation(.memoryUpserted(updated.id))
             return updated
         }
 
@@ -1050,8 +1124,10 @@ public final class AICompanionModel {
         if memories.count > 40 {
             let dropped = memories.removeLast()
             userDBProvider().deleteAIMemory(id: dropped.id, scope: scope)
+            emitSyncMutation(.memoryDeleted(dropped.id))
         }
         persistMemory(created, scope: scope)
+        emitSyncMutation(.memoryUpserted(created.id))
         return created
     }
 
@@ -1059,12 +1135,17 @@ public final class AICompanionModel {
         reloadForCurrentScopeIfNeeded()
         memories.removeAll { $0.id == id }
         userDBProvider().deleteAIMemory(id: id, scope: currentScope())
+        emitSyncMutation(.memoryDeleted(id))
     }
 
     public func clearAllMemories() {
         reloadForCurrentScopeIfNeeded()
+        let removedIDs = memories.map(\.id)
         memories.removeAll()
         userDBProvider().deleteAllAIMemories(scope: currentScope())
+        for id in removedIDs {
+            emitSyncMutation(.memoryDeleted(id))
+        }
     }
 
     private func persistMemory(_ memory: AIMemoryRecord, scope: String) {
@@ -1309,7 +1390,7 @@ public final class AICompanionModel {
                 modelDiscoveryError = "未返回可用模型列表，可手动输入模型名称。"
             } else if let idx = profiles.firstIndex(where: { $0.id == targetProfileID }) {
                 profiles[idx].discoveredModels = discovered
-                persistProfiles()
+                persistProfiles(notifySync: false)
             }
         } catch {
             guard gen == modelDiscoveryGeneration, activeProfileID == targetProfileID else { return }
@@ -1372,6 +1453,10 @@ public final class AICompanionModel {
         memories = db.loadAIMemoryPayloads(scope: scope)
             .compactMap { try? decoder.decode(AIMemoryRecord.self, from: $0) }
             .sorted { $0.updatedAt > $1.updatedAt }
+
+        // Hydrate timeline clear watermark
+        let clearTs = defaults.double(forKey: timelineClearedBeforeStorageKey(for: scope))
+        timelineClearedBefore = clearTs > 0 ? Date(timeIntervalSince1970: clearTs) : nil
 
         // Hydrate conversations
         let loaded = db.loadAIConversationPayloads(scope: scope)
@@ -1566,6 +1651,7 @@ public final class AICompanionModel {
         let scope = currentScope()
         messages.removeLast()
         userDBProvider().deleteAIMessage(id: last.id, scope: scope)
+        emitSyncMutation(.messageDeleted(last.id))
     }
 
     /// Deletes a single message from the timeline and cleans up any adjacent redundant dividers.
@@ -1578,6 +1664,7 @@ public final class AICompanionModel {
         let scope = currentScope()
         let removed = messages.remove(at: idx)
         userDBProvider().deleteAIMessage(id: removed.id, scope: scope)
+        emitSyncMutation(.messageDeleted(removed.id))
         pruneRedundantTopicDividers(scope: scope)
     }
 
@@ -1664,6 +1751,7 @@ public final class AICompanionModel {
             if isLeadingOrphan || isConsecutiveDuplicate || isTrailingAfterDelete {
                 let removed = messages.remove(at: i)
                 userDBProvider().deleteAIMessage(id: removed.id, scope: scope)
+                emitSyncMutation(.messageDeleted(removed.id))
             } else {
                 i += 1
             }
@@ -2037,11 +2125,16 @@ public final class AICompanionModel {
         messageLoadTask = nil
         lastChatError = nil
         conversationPageContexts.removeAll()
-        userDBProvider().deleteAllAIData(scope: currentScope())
+        let scope = currentScope()
+        let now = Date.now
+        userDBProvider().deleteAllAIData(scope: scope)
+        timelineClearedBefore = now
+        defaults.set(now.timeIntervalSince1970, forKey: timelineClearedBeforeStorageKey(for: scope))
         conversations = []
         activeConversationID = nil
         activePageContext = nil
         messages = []
+        emitSyncMutation(.timelineCleared(now))
     }
 
     // MARK: - Streaming Chat Execution with Multi-turn Tool Calling & Dual-Persona Tea Party
@@ -3761,6 +3854,19 @@ public final class AICompanionModel {
             confirmBeforeSendingScreenshot = true
         }
         watchAlongBubblesEnabled = defaults.bool(forKey: StorageKeys.watchAlongBubblesEnabled)
+        let savedSettingsTs = defaults.double(forKey: StorageKeys.settingsUpdatedAt)
+        settingsUpdatedAt = savedSettingsTs > 0 ? Date(timeIntervalSince1970: savedSettingsTs) : nil
+        if let rawDict = defaults.dictionary(forKey: StorageKeys.apiKeyUpdatedAt) {
+            var parsed: [String: TimeInterval] = [:]
+            for (k, v) in rawDict {
+                if let ts = v as? TimeInterval {
+                    parsed[k] = ts
+                } else if let num = v as? NSNumber {
+                    parsed[k] = num.doubleValue
+                }
+            }
+            apiKeyUpdatedAtByAccount = parsed
+        }
     }
 
     private func hydrateAISearchCache() {
@@ -3837,11 +3943,14 @@ public final class AICompanionModel {
         return expansion
     }
 
-    private func persistProfiles() {
+    private func persistProfiles(notifySync: Bool = true) {
         if let data = try? JSONEncoder().encode(profiles) {
             defaults.set(data, forKey: StorageKeys.profiles)
         }
         defaults.set(activeProfileID, forKey: StorageKeys.activeProfileID)
+        if notifySync {
+            emitSyncMutation(.settingsChanged)
+        }
     }
 
     private func persistPersona(_ persona: AIPersona, scope: String) {
@@ -3882,7 +3991,365 @@ public final class AICompanionModel {
                 scope: scope,
                 createdAt: record.createdAt
             )
+            if record.state.isTerminal {
+                emitSyncMutation(.messageUpserted(record.id))
+            }
         }
+    }
+
+    // MARK: - Cross-Device Sync Export & Remote Apply
+
+    public func exportSyncSettingsPayload() -> AISyncSettingsPayload {
+        reloadForCurrentScopeIfNeeded()
+        return AISyncSettingsPayload(
+            activeProfileID: activeProfileID,
+            profiles: profiles.map(AISyncProfileMetadata.init(from:)),
+            activePersonaID: activePersonaID,
+            allowLibraryContext: allowLibraryContext,
+            allowProgressContext: allowProgressContext,
+            webSearchSettings: webSearchSettings,
+            autoTranslateForeignMetadata: autoTranslateForeignMetadata,
+            aiSearchEnabled: aiSearchEnabled,
+            confirmBeforeSendingScreenshot: confirmBeforeSendingScreenshot,
+            watchAlongBubblesEnabled: watchAlongBubblesEnabled
+        )
+    }
+
+    public func syncablePersonas() -> [AIPersona] {
+        reloadForCurrentScopeIfNeeded()
+        return personas.filter { persona in
+            persona.id != AIPersona.defaultBuiltInID || hasCustomBuiltInPersona
+        }
+    }
+
+    public func syncableTimelineMessages(limit: Int = AISyncSanitizer.maxSyncedMessages) -> [AIMessageRecord] {
+        reloadForCurrentScopeIfNeeded()
+        let scope = currentScope()
+        let db = userDBProvider()
+        db.flush()
+        let convID = unifiedTimelineEnabled ? Self.unifiedConversationID : (activeConversationID ?? Self.unifiedConversationID)
+        let loaded = loadMessagesFromDB(conversationID: convID, scope: scope)
+        let cutoff = timelineClearedBefore
+        let eligible = loaded.filter { msg in
+            guard msg.state.isTerminal else { return false }
+            if let cutoff, msg.createdAt <= cutoff { return false }
+            return true
+        }
+        if eligible.count <= limit {
+            return eligible
+        }
+        return Array(eligible.suffix(limit))
+    }
+
+    public func allSavedAPIKeyAccounts() -> [String] {
+        allSavedAPIKeys().map(\.account)
+    }
+
+    public func allSavedAPIKeys() -> [(account: String, secret: String)] {
+        var accounts: [String] = []
+        var seen = Set<String>()
+        for kind in AIProviderKind.allCases where kind.requiresAPIKey {
+            let acc = AIProviderProfile(providerKind: kind).keychainAccountName
+            if seen.insert(acc).inserted { accounts.append(acc) }
+        }
+        for profile in profiles where profile.providerKind.requiresAPIKey {
+            if seen.insert(profile.keychainAccountName).inserted {
+                accounts.append(profile.keychainAccountName)
+            }
+        }
+        if seen.insert(AIWebSearchSettings.tavilyKeychainAccount).inserted {
+            accounts.append(AIWebSearchSettings.tavilyKeychainAccount)
+        }
+        return accounts.compactMap { acc in
+            guard let secret = cachedSecret(forAccount: acc), !secret.isEmpty else { return nil }
+            return (account: acc, secret: secret)
+        }
+    }
+
+    public func applyRemoteSettings(_ remote: AISyncSettingsPayload, updatedAt: Date? = nil) {
+        reloadForCurrentScopeIfNeeded()
+        if let updatedAt, let localUpdatedAt = settingsUpdatedAt, localUpdatedAt > updatedAt {
+            return
+        }
+        suppressSyncNotifications = true
+        defer { suppressSyncNotifications = false }
+
+        let existingByID = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
+        var merged: [AIProviderProfile] = []
+        var seenIDs = Set<String>()
+        for meta in remote.profiles {
+            let preservedModels = existingByID[meta.id]?.discoveredModels ?? []
+            merged.append(meta.toProfile(preservingDiscoveredModels: preservedModels))
+            seenIDs.insert(meta.id)
+        }
+        for local in profiles where !seenIDs.contains(local.id) {
+            merged.append(local)
+        }
+        if !merged.isEmpty {
+            profiles = merged
+        }
+        var targetProfileID = remote.activeProfileID
+        #if os(tvOS)
+        if let chosen = profiles.first(where: { $0.id == targetProfileID }),
+           chosen.providerKind == .appleFoundation {
+            targetProfileID = profiles.first(where: { $0.providerKind != .appleFoundation })?.id ?? activeProfileID
+        }
+        #endif
+        if profiles.contains(where: { $0.id == targetProfileID }) {
+            activeProfileID = targetProfileID
+        }
+        persistProfiles(notifySync: false)
+
+        if personas.contains(where: { $0.id == remote.activePersonaID }) {
+            pendingRemoteActivePersonaID = nil
+            activePersonaID = remote.activePersonaID
+            defaults.set(remote.activePersonaID, forKey: activePersonaStorageKey(for: currentScope()))
+        } else {
+            pendingRemoteActivePersonaID = remote.activePersonaID
+        }
+        allowLibraryContext = remote.allowLibraryContext
+        allowProgressContext = remote.allowProgressContext
+        webSearchSettings = remote.webSearchSettings
+        autoTranslateForeignMetadata = remote.autoTranslateForeignMetadata
+        aiSearchEnabled = remote.aiSearchEnabled
+        confirmBeforeSendingScreenshot = remote.confirmBeforeSendingScreenshot
+        watchAlongBubblesEnabled = remote.watchAlongBubblesEnabled
+        if let updatedAt {
+            settingsUpdatedAt = updatedAt
+            defaults.set(updatedAt.timeIntervalSince1970, forKey: StorageKeys.settingsUpdatedAt)
+        }
+    }
+
+    public func applyRemotePersona(_ remote: AIPersona) {
+        reloadForCurrentScopeIfNeeded()
+        suppressSyncNotifications = true
+        defer { suppressSyncNotifications = false }
+
+        if let idx = personas.firstIndex(where: { $0.id == remote.id }) {
+            if personas[idx].updatedAt > remote.updatedAt { return }
+            var merged = remote
+            // Preserve local avatar if remote omitted it due to size guard while remote didn't explicitly change it.
+            if merged.customAvatarData == nil, let localAvatar = personas[idx].customAvatarData, merged.avatarURL == personas[idx].avatarURL {
+                merged.customAvatarData = localAvatar
+            }
+            personas[idx] = merged
+            if merged.id == AIPersona.defaultBuiltInID {
+                hasCustomBuiltInPersona = true
+            }
+            persistPersona(merged, scope: currentScope())
+        } else {
+            if remote.id == AIPersona.defaultBuiltInID {
+                hasCustomBuiltInPersona = true
+                if let idx = personas.firstIndex(where: { $0.id == AIPersona.defaultBuiltInID }) {
+                    personas[idx] = remote
+                } else {
+                    personas.insert(remote, at: 0)
+                }
+            } else {
+                personas.insert(remote, at: min(1, personas.count))
+            }
+            persistPersona(remote, scope: currentScope())
+        }
+        if pendingRemoteActivePersonaID == remote.id {
+            pendingRemoteActivePersonaID = nil
+            activePersonaID = remote.id
+            defaults.set(remote.id, forKey: activePersonaStorageKey(for: currentScope()))
+        }
+    }
+
+    public func applyRemoteDeletePersona(id: String) {
+        reloadForCurrentScopeIfNeeded()
+        guard id != AIPersona.defaultBuiltInID else { return }
+        suppressSyncNotifications = true
+        defer { suppressSyncNotifications = false }
+
+        personas.removeAll { $0.id == id }
+        userDBProvider().deleteAIPersona(id: id, scope: currentScope())
+        if teaPartySecondPersonaID == id {
+            teaPartySecondPersonaID = nil
+        }
+        if activePersonaID == id {
+            activePersonaID = AIPersona.defaultBuiltInID
+            defaults.set(activePersonaID, forKey: activePersonaStorageKey(for: currentScope()))
+        }
+    }
+
+    public func applyRemoteMemory(_ remote: AIMemoryRecord) {
+        reloadForCurrentScopeIfNeeded()
+        suppressSyncNotifications = true
+        defer { suppressSyncNotifications = false }
+
+        let scope = currentScope()
+        if let idx = memories.firstIndex(where: { $0.id == remote.id }) {
+            if memories[idx].updatedAt > remote.updatedAt { return }
+            memories[idx] = remote
+        } else {
+            memories.append(remote)
+        }
+        memories.sort { $0.updatedAt > $1.updatedAt }
+        if memories.count > 40 {
+            let dropped = memories.removeLast()
+            userDBProvider().deleteAIMemory(id: dropped.id, scope: scope)
+        }
+        persistMemory(remote, scope: scope)
+    }
+
+    public func applyRemoteDeleteMemory(id: String) {
+        reloadForCurrentScopeIfNeeded()
+        suppressSyncNotifications = true
+        defer { suppressSyncNotifications = false }
+
+        memories.removeAll { $0.id == id }
+        userDBProvider().deleteAIMemory(id: id, scope: currentScope())
+    }
+
+    public func applyRemoteTranslation(
+        entityType: String,
+        entityID: String,
+        sourceHash: String,
+        translatedText: String,
+        updatedAt: Date
+    ) {
+        let key = "\(entityType)|\(entityID)|\(sourceHash)"
+        translationCache[key] = translatedText
+        translationMissCache.remove(key)
+        userDBProvider().upsertAITranslation(
+            entityType: entityType,
+            entityID: entityID,
+            sourceHash: sourceHash,
+            translatedText: translatedText,
+            updatedAt: updatedAt
+        )
+        translationCacheRevision &+= 1
+    }
+
+    public func applyRemoteDeleteTranslation(entityType: String, entityID: String, sourceHash: String) {
+        let key = "\(entityType)|\(entityID)|\(sourceHash)"
+        translationCache.removeValue(forKey: key)
+        userDBProvider().deleteAITranslation(entityType: entityType, entityID: entityID, sourceHash: sourceHash)
+        translationCacheRevision &+= 1
+    }
+
+    public func applyRemoteTimelineClearedBefore(_ cutoff: Date) {
+        reloadForCurrentScopeIfNeeded()
+        if let local = timelineClearedBefore, local >= cutoff { return }
+        suppressSyncNotifications = true
+        defer { suppressSyncNotifications = false }
+
+        let scope = currentScope()
+        timelineClearedBefore = cutoff
+        defaults.set(cutoff.timeIntervalSince1970, forKey: timelineClearedBeforeStorageKey(for: scope))
+        userDBProvider().deleteAIMessages(scope: scope, createdAtOrBefore: cutoff)
+        let activeID = activeStream.messageID
+        messages.removeAll { msg in
+            msg.id != activeID && msg.createdAt <= cutoff
+        }
+    }
+
+    public func applyRemoteMessage(_ remote: AIMessageRecord) {
+        reloadForCurrentScopeIfNeeded()
+        guard remote.state.isTerminal else { return }
+        if let cutoff = timelineClearedBefore, remote.createdAt <= cutoff { return }
+        if isStreaming, activeStream.messageID == remote.id { return }
+
+        suppressSyncNotifications = true
+        defer { suppressSyncNotifications = false }
+
+        let scope = currentScope()
+        let convID = unifiedTimelineEnabled ? Self.unifiedConversationID : remote.conversationID
+        if activeConversationID == convID {
+            hydratePendingMessageLoadIfNeeded(conversationID: convID, scope: scope)
+        }
+        var incoming = remote
+        incoming.conversationID = convID
+        if incoming.state == .streaming {
+            incoming.state = .cancelled
+        }
+
+        // Ensure unified timeline conversation row exists in DB and memory.
+        if unifiedTimelineEnabled {
+            if !conversations.contains(where: { $0.id == convID }) {
+                let record = AIConversationRecord(
+                    id: convID,
+                    title: "主对话",
+                    personaID: incoming.personaID ?? activePersona.id,
+                    createdAt: incoming.createdAt,
+                    updatedAt: incoming.createdAt
+                )
+                conversations.insert(record, at: 0)
+                persistConversation(record, scope: scope)
+            }
+            if activeConversationID == nil {
+                activeConversationID = convID
+            }
+        }
+
+        if let idx = messages.firstIndex(where: { $0.id == incoming.id }) {
+            // Preserve local original imageAttachment bytes when remote copy had base64 stripped.
+            if let localAtt = messages[idx].imageAttachment,
+               !localAtt.base64Data.isEmpty,
+               (incoming.imageAttachment?.base64Data.isEmpty ?? true) {
+                incoming.imageAttachment = localAtt
+            }
+            messages[idx] = incoming
+        } else if activeConversationID == convID {
+            messages.append(incoming)
+            messages.sort { lhs, rhs in
+                if lhs.createdAt != rhs.createdAt {
+                    return lhs.createdAt < rhs.createdAt
+                }
+                return lhs.id < rhs.id
+            }
+        }
+        persistMessage(incoming, scope: scope)
+    }
+
+    public func applyRemoteDeleteMessage(id: String) {
+        reloadForCurrentScopeIfNeeded()
+        if isStreaming, activeStream.messageID == id { return }
+        suppressSyncNotifications = true
+        defer { suppressSyncNotifications = false }
+
+        let scope = currentScope()
+        messages.removeAll { $0.id == id }
+        userDBProvider().deleteAIMessage(id: id, scope: scope)
+    }
+
+    public func applyRemoteAPIKey(
+        account: String,
+        secret: String,
+        updatedAt: Date? = nil,
+        forceOverwrite: Bool = false
+    ) {
+        let trimmed = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard account.hasPrefix("ai.key.") || account == AIWebSearchSettings.tavilyKeychainAccount else { return }
+        if !forceOverwrite, let updatedAt, let localUpdated = apiKeyUpdatedAt(forAccount: account), localUpdated > updatedAt {
+            return
+        }
+        if cachedSecret(forAccount: account) == trimmed {
+            if let updatedAt {
+                recordAPIKeyTimestamp(max(updatedAt, apiKeyUpdatedAt(forAccount: account) ?? updatedAt), forAccount: account)
+            }
+            return
+        }
+        if (try? credentialStore.save(Data(trimmed.utf8), name: account)) != nil {
+            credentialCache[account] = .some(trimmed)
+            if let updatedAt {
+                recordAPIKeyTimestamp(updatedAt, forAccount: account)
+            }
+            credentialRevision &+= 1
+            connectionResult = nil
+        }
+    }
+
+    public func applyRemoteDeleteAPIKey(account: String) {
+        guard account.hasPrefix("ai.key.") || account == AIWebSearchSettings.tavilyKeychainAccount else { return }
+        credentialStore.clear(account)
+        credentialCache[account] = .some(nil)
+        recordAPIKeyTimestamp(nil, forAccount: account)
+        credentialRevision &+= 1
+        connectionResult = nil
     }
 
     private func touchConversation(id: String, scope: String, titleIfDefault: String?, personaID: String?) {

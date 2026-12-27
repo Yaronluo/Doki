@@ -712,6 +712,13 @@ class SyncStore:
             "search_history",
             "collection_state",
             "watched_episode",
+            "ai_settings",
+            "ai_persona",
+            "ai_memory",
+            "ai_translation",
+            "ai_message",
+            "ai_timeline_meta",
+            "ai_api_key",
         }
     )
 
@@ -894,7 +901,7 @@ class SyncStore:
                     self._conn.execute(
                         """
                         UPDATE preference_records
-                        SET updated_at_ms = ?, deleted_at_ms = ?, server_seq = ?
+                        SET payload_json = '{}', updated_at_ms = ?, deleted_at_ms = ?, server_seq = ?
                         WHERE user_key = ? AND kind = ? AND record_key = ?
                         """,
                         (

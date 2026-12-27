@@ -30,6 +30,20 @@ public enum PreferenceSyncKind: String, Codable, Sendable, Hashable, CaseIterabl
     case collectionState = "collection_state"
     /// Independent cross-device episode watched state (Bangumi-free).
     case watchedEpisode = "watched_episode"
+    /// Non-secret AI settings (provider metadata, active profile/persona, privacy & feature toggles).
+    case aiSettings = "ai_settings"
+    /// Custom or contracted AI persona record (per persona ID).
+    case aiPersona = "ai_persona"
+    /// Long-term user bond memory record (per memory ID).
+    case aiMemory = "ai_memory"
+    /// Permanent metadata/episode translation cache entry (per entityType|entityID|sourceHash).
+    case aiTranslation = "ai_translation"
+    /// Unified AI timeline message or topic divider (stripped of raw base64 image blobs).
+    case aiMessage = "ai_message"
+    /// Timeline clear-all watermark so clearing history stays cleared across devices.
+    case aiTimelineMeta = "ai_timeline_meta"
+    /// Opt-in self-hosted SyncServer API key slot (default disabled, stored in Keychain only on device).
+    case aiAPIKey = "ai_api_key"
 }
 
 /// Cross-device follow/collection state synced via SyncServer independently of Bangumi availability.

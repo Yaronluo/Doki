@@ -18,6 +18,7 @@ struct SharedAISettingsView: View {
     @State private var showClearKeyConfirm = false
     @State private var showClearHistoryConfirm = false
     @State private var showClearTranslationsConfirm = false
+    @State private var showImportRemoteKeysConfirm = false
     #if os(macOS)
     @State private var showMemoriesSheet = false
     #endif
@@ -110,6 +111,30 @@ struct SharedAISettingsView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("清除后再次翻译同一部番剧、角色或厂牌的日文资料时将重新请求模型。")
+        }
+        .alert(
+            "将 API Key 同步到你的服务器？",
+            isPresented: $model.pendingAIAPIKeySyncPrompt
+        ) {
+            Button("开启服务器同步") {
+                model.enableAIAPIKeySyncFromPrompt()
+            }
+            Button("仅存本机", role: .cancel) {
+                model.dismissAIAPIKeySyncPrompt()
+            }
+        } message: {
+            Text("检测到你已配置同步服务器。开启后将在你的多台设备间同步 AI API Key。\n\n\(model.aiAPIKeySyncRiskAssessment.summary)")
+        }
+        .alert(
+            "开启密钥同步并导入 API Key？",
+            isPresented: $showImportRemoteKeysConfirm
+        ) {
+            Button("开启并导入") {
+                model.enableAIAPIKeySyncAndImport()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将从你的同步服务器导入已保存的 AI API Key 到本机系统钥匙串。\n\n\(model.aiAPIKeySyncRiskAssessment.summary)")
         }
     }
 
@@ -246,6 +271,48 @@ struct SharedAISettingsView: View {
 
     private var credentialsSection: some View {
         Section {
+            if model.hasRemoteAIAPIKeysAvailable
+                && !model.syncCategories.syncAIAPIKeys
+                && model.progressSyncConfig.isEnabled
+                && model.progressSyncConfig.isConfigured {
+                #if os(macOS)
+                LabeledContent {
+                    Button("开启并导入") {
+                        showImportRemoteKeysConfirm = true
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("ai-import-remote-keys-button")
+                } label: {
+                    Label("同步服务器已有保存的 API Key", systemImage: "icloud.and.arrow.down")
+                        .font(.subheadline)
+                }
+                #else
+                Button {
+                    showImportRemoteKeysConfirm = true
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "icloud.and.arrow.down")
+                            .foregroundStyle(.tint)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("同步服务器已有保存的 API Key")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                            Text("点此开启密钥同步并一键导入到本机钥匙串")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .accessibilityIdentifier("ai-import-remote-keys-button")
+                .aiSettingsRowCard()
+                #endif
+            }
+
             if activeProfile.providerKind.requiresAPIKey {
                 #if os(macOS)
                 LabeledContent("API Key") {
@@ -426,7 +493,11 @@ struct SharedAISettingsView: View {
                 } else if let keySaveFeedback {
                     Text(keySaveFeedback)
                 }
-                Text("密钥仅保存在本机钥匙串，不会上传或同步至云端。")
+                Text(
+                    model.syncCategories.syncAIAPIKeys
+                        ? "密钥保存在本机系统钥匙串，并已开启自建同步服务器同步；可随时在「同步中心」关闭或清除云端密钥。"
+                        : "密钥默认仅保存在本机系统钥匙串，可在「同步中心」按需开启自建服务器同步。"
+                )
             }
         }
     }

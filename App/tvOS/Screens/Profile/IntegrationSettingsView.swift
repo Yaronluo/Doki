@@ -519,6 +519,8 @@ struct ProgressSyncSettingsView: View {
     @State private var confirmHistoryImport = false
     @State private var confirmBangumiResync = false
     @State private var confirmDiscardFailed = false
+    @State private var confirmEnableAIAPIKeySync = false
+    @State private var confirmClearRemoteAIAPIKeys = false
 
     private var isSyncBusy: Bool {
         model.isSyncingAll || model.progressSyncInFlight || model.preferenceSyncInFlight || model.syncBusy
@@ -641,7 +643,7 @@ struct ProgressSyncSettingsView: View {
 
                 SettingsGroup(
                     title: "跨端同步内容（SyncServer）",
-                    footer: "外观主题、弹幕字号/透明度/区域/密度与网络线路始终保留在本机。"
+                    footer: "外观主题、弹幕字号/透明度/区域/密度与网络线路始终保留在本机；API Key 默认不同步，开启后仅存放在你的自建同步服务器。"
                 ) {
                     SettingsToggleRow(
                         title: "播放进度、历史与继续观看",
@@ -668,6 +670,53 @@ struct ProgressSyncSettingsView: View {
                         isOn: $model.syncCategories.syncSearchHistory,
                         identifier: "sync-cat-search"
                     )
+                    SettingsToggleRow(
+                        title: "看板娘人设、记忆、AI 偏好与译文缓存",
+                        isOn: $model.syncCategories.syncAIConfig,
+                        identifier: "sync-cat-ai-config"
+                    )
+                    SettingsToggleRow(
+                        title: "看板娘对话记录（不含原图）",
+                        isOn: $model.syncCategories.syncAIChatHistory,
+                        identifier: "sync-cat-ai-chat"
+                    )
+                    SettingsToggleRow(
+                        title: "同步 AI API Key（默认关闭）",
+                        isOn: Binding(
+                            get: { model.syncCategories.syncAIAPIKeys },
+                            set: { newValue in
+                                if newValue {
+                                    confirmEnableAIAPIKeySync = true
+                                } else {
+                                    model.syncCategories.syncAIAPIKeys = false
+                                }
+                            }
+                        ),
+                        identifier: "sync-cat-ai-api-keys"
+                    )
+                    if model.syncCategories.syncAIAPIKeys {
+                        let risk = model.aiAPIKeySyncRiskAssessment
+                        SettingsNote(
+                            risk.summary,
+                            isWarning: risk.isElevated,
+                            identifier: "sync-ai-api-keys-risk-note"
+                        )
+                    }
+                    if model.progressSyncConfig.isEnabled
+                        && model.progressSyncConfig.isConfigured
+                        && model.progressSyncUserKey != nil
+                        && (model.syncCategories.syncAIAPIKeys || model.hasRemoteAIAPIKeysAvailable) {
+                        SettingsActionRow(
+                            title: "清除同步服务器上的 AI API Key",
+                            detail: "仅擦除云端记录，保留本机钥匙串",
+                            symbol: "key.slash",
+                            destructive: true,
+                            identifier: "sync-clear-remote-ai-keys",
+                            enabled: !isSyncBusy
+                        ) {
+                            confirmClearRemoteAIAPIKeys = true
+                        }
+                    }
                 }
 
                 SettingsGroup(
@@ -776,6 +825,22 @@ struct ProgressSyncSettingsView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("仅移除已被 Bangumi 返回 4xx 拒绝的挂起项。")
+        }
+        .alert("开启 AI API Key 服务器同步？", isPresented: $confirmEnableAIAPIKeySync) {
+            Button("确认开启") {
+                model.syncCategories.syncAIAPIKeys = true
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(model.aiAPIKeySyncRiskAssessment.summary)
+        }
+        .confirmationDialog("清除同步服务器上的 AI API Key？", isPresented: $confirmClearRemoteAIAPIKeys, titleVisibility: .visible) {
+            Button("清除云端密钥", role: .destructive) {
+                Task { await model.clearRemoteAIAPIKeys() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("会关闭本机密钥同步并擦除同步服务器数据库中已保存的 AI API Key 记录，不会删除本机系统钥匙串中的密钥。")
         }
         .onAppear {
             enabled = model.progressSyncConfig.isEnabled

@@ -185,8 +185,8 @@ public extension AppModel {
         return saved != nil
     }
 
-    func markPreferenceDirty(kind: PreferenceSyncKind, recordKey: String) {
-        preferenceSyncState.markRecorded(kind: kind, recordKey: recordKey)
+    func markPreferenceDirty(kind: PreferenceSyncKind, recordKey: String, at date: Date = .now) {
+        preferenceSyncState.markRecorded(kind: kind, recordKey: recordKey, at: date)
         persistPreferenceSyncState()
         if !usesFixtures { persistHomePreferenceValues(scope: homeSyncStorageScope) }
     }
@@ -376,6 +376,7 @@ public extension AppModel {
             let config = progressSyncConfig
             let token = savedProgressSyncToken()
             if preferenceSyncState.serverID == nil { preferenceSyncState.serverID = progressSyncState.serverID }
+            seedExistingAIDataForPreferenceSyncIfNeeded()
             let snapshot = PreferenceSyncMerger.makePushSnapshot(
                 userKey: userKey,
                 state: preferenceSyncState,
@@ -454,6 +455,9 @@ public extension AppModel {
         }
         persistPreferenceSyncState()
         persistHomePreferenceValues(scope: homeSyncStorageScope)
+        if preferRemoteAIAPIKeysOnNextPull {
+            preferRemoteAIAPIKeysOnNextPull = false
+        }
     }
 
     func collectLocalPreferenceEntries() -> [PreferenceSyncMerger.LocalEntry] {
@@ -651,6 +655,8 @@ public extension AppModel {
             }
         }
 
+        entries.append(contentsOf: collectLocalAIPreferenceEntries(editDateProvider: preferenceEditDate))
+
         return entries
     }
 
@@ -666,6 +672,12 @@ public extension AppModel {
         payload: AnyCodableJSON,
         updatedAt: Date
     ) {
+        if kind == .aiAPIKey && !syncCategories.syncAIAPIKeys {
+            // Do NOT read or persist the secret when opt-in API key sync is disabled;
+            // track only the non-secret slot name so AI Settings can show/hide the import banner accurately.
+            recordRemoteAIAPIKeyAccount(recordKey)
+            return
+        }
         guard syncCategories.allows(kind) else { return }
         switch kind {
         case .manualMemory:
@@ -909,10 +921,18 @@ public extension AppModel {
             remote.updatedAt = effectiveDate
             syncedWatchedRecords[recordKey] = remote
             manualWatchOverrides[recordKey] = remote.watched
+
+        case .aiSettings, .aiPersona, .aiMemory, .aiTranslation, .aiMessage, .aiTimelineMeta, .aiAPIKey:
+            applyRemoteAIPreference(kind: kind, recordKey: recordKey, payload: payload, updatedAt: updatedAt)
         }
     }
 
     func applyRemotePreferenceDeletion(kind: PreferenceSyncKind, recordKey: String) {
+        if kind == .aiAPIKey && !syncCategories.syncAIAPIKeys {
+            // Server deleted a remote API key slot: keep local Keychain untouched and clear stale banner state.
+            removeRemoteAIAPIKeyAccount(recordKey)
+            return
+        }
         guard syncCategories.allows(kind) else { return }
         switch kind {
         case .manualMemory:
@@ -986,6 +1006,9 @@ public extension AppModel {
         case .watchedEpisode:
             syncedWatchedRecords.removeValue(forKey: recordKey)
             manualWatchOverrides.removeValue(forKey: recordKey)
+
+        case .aiSettings, .aiPersona, .aiMemory, .aiTranslation, .aiMessage, .aiTimelineMeta, .aiAPIKey:
+            applyRemoteAIPreferenceDeletion(kind: kind, recordKey: recordKey)
         }
     }
 }

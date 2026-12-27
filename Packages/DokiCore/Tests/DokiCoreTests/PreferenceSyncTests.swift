@@ -168,6 +168,57 @@ struct PreferenceSyncTests {
         let restored = try decodedWrapped.decode(Sample.self)
         #expect(restored == original)
     }
+
+    @Test
+    func syncCategoriesLegacyJSONDecodesAIDefaultsSafely() throws {
+        // Legacy v1 JSON had only 5 keys; new AI config & chat default cleanly while API keys default false.
+        let legacyJSON = #"{"syncProgress":true,"syncSources":false,"syncDanmaku":true,"syncBehavior":true,"syncSearchHistory":false}"#
+        let decoded = try JSONDecoder().decode(SyncCategoriesConfig.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.syncProgress == true)
+        #expect(decoded.syncSources == false)
+        #expect(decoded.syncAIConfig == true)
+        #expect(decoded.syncAIAPIKeys == false)
+        #expect(decoded.allows(.aiSettings) == true)
+        #expect(decoded.allows(.aiPersona) == true)
+        #expect(decoded.allows(.aiMemory) == true)
+        #expect(decoded.allows(.aiTranslation) == true)
+        #expect(decoded.allows(.aiAPIKey) == false)
+
+        var optedIn = decoded
+        optedIn.syncAIAPIKeys = true
+        #expect(optedIn.allows(.aiAPIKey) == true)
+    }
+
+    @Test
+    func userDBListsRecentTranslationsAndPrunesMessagesByCutoff() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("doki-userdb-ai-sync-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = DokiUserDB(fileURL: dir.appendingPathComponent("user.sqlite"))
+        let t1 = Date(timeIntervalSince1970: 1_000)
+        let t2 = Date(timeIntervalSince1970: 2_000)
+        db.upsertAITranslation(entityType: "subjectSummary", entityID: "bgm-1", sourceHash: "h1", translatedText: "旧译文", updatedAt: t1)
+        db.upsertAITranslation(entityType: "episodeMeta", entityID: "ep-2", sourceHash: "h2", translatedText: "新译文", updatedAt: t2)
+        db.upsertAIMessagePayload(Data("old".utf8), id: "m1", conversationID: "doki-main-timeline", scope: "s1", createdAt: t1)
+        db.upsertAIMessagePayload(Data("new".utf8), id: "m2", conversationID: "doki-main-timeline", scope: "s1", createdAt: t2)
+        db.flush()
+
+        let recent = db.loadRecentAITranslations(limit: 10)
+        #expect(recent.count == 2)
+        #expect(recent.first?.syncRecordKey == "episodeMeta|ep-2|h2")
+
+        db.deleteAIMessages(scope: "s1", createdAtOrBefore: Date(timeIntervalSince1970: 1_500))
+        db.flush()
+        let remaining = db.loadAIMessagePayloads(conversationID: "doki-main-timeline", scope: "s1")
+        #expect(remaining.count == 1)
+        #expect(String(decoding: remaining[0], as: UTF8.self) == "new")
+
+        db.deleteAITranslation(entityType: "subjectSummary", entityID: "bgm-1", sourceHash: "h1")
+        db.flush()
+        #expect(db.loadRecentAITranslations(limit: 10).count == 1)
+    }
 }
 
 private struct OffsetFixture: Codable {

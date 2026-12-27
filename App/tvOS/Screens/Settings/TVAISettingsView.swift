@@ -15,6 +15,7 @@ struct TVAISettingsView: View {
     @State private var keyFeedback: String?
     @State private var showClearKeyConfirm = false
     @State private var showClearTranslationsConfirm = false
+    @State private var showImportRemoteKeysConfirm = false
 
     private var ai: AICompanionModel { model.ai }
     private var activeProfile: AIProviderProfile { ai.activeProfile }
@@ -37,8 +38,22 @@ struct TVAISettingsView: View {
             SettingsPanel {
                 SettingsGroup(
                     title: "模型与连接",
-                    footer: "tvOS 不支持 Apple 端侧模型，请使用云端 API 或局域网 Ollama。密钥仅保存在本机钥匙串。"
+                    footer: "tvOS 不支持 Apple 端侧模型，请使用云端 API 或局域网 Ollama。密钥默认仅保存在本机钥匙串，可在同步中心按需开启自建服务器同步。"
                 ) {
+                    if model.hasRemoteAIAPIKeysAvailable
+                        && !model.syncCategories.syncAIAPIKeys
+                        && model.progressSyncConfig.isEnabled
+                        && model.progressSyncConfig.isConfigured {
+                        SettingsActionRow(
+                            title: "从同步服务器导入 API Key",
+                            detail: "检测到云端已有密钥，点击开启密钥同步并导入到电视钥匙串",
+                            symbol: "icloud.and.arrow.down",
+                            identifier: "tv-ai-import-remote-keys"
+                        ) {
+                            showImportRemoteKeysConfirm = true
+                        }
+                    }
+
                     SettingsChoiceLink(
                         title: "模型供应商",
                         valueText: activeProfile.providerKind.displayName,
@@ -289,6 +304,24 @@ struct TVAISettingsView: View {
                 ai.clearAllTranslationsCache()
             }
             Button("取消", role: .cancel) {}
+        }
+        .alert("将 API Key 同步到你的服务器？", isPresented: $model.pendingAIAPIKeySyncPrompt) {
+            Button("开启服务器同步") {
+                model.enableAIAPIKeySyncFromPrompt()
+            }
+            Button("仅存本机", role: .cancel) {
+                model.dismissAIAPIKeySyncPrompt()
+            }
+        } message: {
+            Text("检测到你已配置同步服务器。开启后将在你的多台设备间同步 AI API Key。\n\n\(model.aiAPIKeySyncRiskAssessment.summary)")
+        }
+        .alert("开启密钥同步并导入 API Key？", isPresented: $showImportRemoteKeysConfirm) {
+            Button("开启并导入") {
+                model.enableAIAPIKeySyncAndImport()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将从你的同步服务器导入已保存的 AI API Key 到本机钥匙串。\n\n\(model.aiAPIKeySyncRiskAssessment.summary)")
         }
         .accessibilityIdentifier("tv-settings-ai-root")
     }

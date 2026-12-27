@@ -2664,6 +2664,59 @@ final class AICompanionIOSTests: XCTestCase {
             size: portraitSize
         )
     }
+
+    @MainActor
+    func testAISyncSettingsAndImportBannerSnapshots() async throws {
+        let suiteName = "com.doki.ios.ai-sync-snapshots.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let creds = InMemoryCredentialStore()
+        try creds.save(Data("bgm-token-snapshot".utf8), name: "bangumi")
+        let model = AppModel(
+            defaults: defaults,
+            environment: .testing(credentials: creds)
+        )
+        model.usesFixtures = false
+        model.accountStatus = HubAccountStatus(
+            paired: true,
+            bangumi: .init(id: 4202, username: "demo", nickname: "Demo", avatar: nil),
+            binding: "direct:4202"
+        )
+        model.directAccountID = 4202
+        try model.saveProgressSyncConfiguration(
+            enabled: true,
+            serverURL: "https://sync.example.com",
+            fallbackServerURL: "",
+            tokenInput: "doki_demo_token"
+        )
+        model.setRemoteAIAPIKeysAvailable(true)
+
+        try await attachSnapshot(
+            of: NavigationStack { SharedAISettingsView(model: model) },
+            name: "ios-ai-settings-import-banner-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: NavigationStack { SharedAISettingsView(model: model) },
+            name: "ios-ai-settings-import-banner-dark",
+            scheme: .dark
+        )
+
+        model.syncCategories.syncAIAPIKeys = true
+        try await attachSnapshot(
+            of: NavigationStack { SharedProgressSyncSettingsView(model: model) },
+            name: "ios-sync-settings-ai-light",
+            scheme: .light,
+            size: CGSize(width: 393, height: 1460)
+        )
+        try await attachSnapshot(
+            of: NavigationStack { SharedProgressSyncSettingsView(model: model) },
+            name: "ios-sync-settings-ai-dark",
+            scheme: .dark,
+            size: CGSize(width: 393, height: 1460)
+        )
+    }
 }
 
 private struct PlayerVideoSnapshotBackdrop: View {

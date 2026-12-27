@@ -163,4 +163,82 @@ final class AICompanionTVTests: XCTestCase {
             name: "tv-player-ai-guide-and-bubble"
         )
     }
+
+    @MainActor
+    func testAISyncSettingsAndImportBannerSnapshots() throws {
+        let suite = "com.doki.tv.ai-sync-snapshots.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let creds = InMemoryCredentialStore()
+        try creds.save(Data("bgm-token-snapshot".utf8), name: "bangumi")
+        let model = AppModel(defaults: defaults, environment: .testing(credentials: creds))
+        XCTAssertEqual(model.syncCategories.syncAIConfig, true)
+        XCTAssertEqual(model.syncCategories.syncAIChatHistory, false)
+        XCTAssertEqual(model.syncCategories.syncAIAPIKeys, false)
+
+        model.usesFixtures = false
+        model.accountStatus = HubAccountStatus(
+            paired: true,
+            bangumi: .init(id: 4203, username: "demo", nickname: "Demo", avatar: nil),
+            binding: "direct:4203"
+        )
+        model.directAccountID = 4203
+        try model.saveProgressSyncConfiguration(
+            enabled: true,
+            serverURL: "https://sync.example.com",
+            fallbackServerURL: "",
+            tokenInput: "doki_demo_token"
+        )
+        model.setRemoteAIAPIKeysAvailable(true)
+
+        func renderPNG<V: View>(_ view: V, size: CGSize, style: UIUserInterfaceStyle, name: String) throws {
+            let host = UIHostingController(rootView: view.frame(width: size.width, height: size.height))
+            host.overrideUserInterfaceStyle = style
+            let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+            window.overrideUserInterfaceStyle = style
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            host.view.frame = CGRect(origin: .zero, size: size)
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            let renderer = UIGraphicsImageRenderer(size: size)
+            let img = renderer.image { _ in
+                host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+            }
+            let data = try XCTUnwrap(img.pngData())
+            XCTAssertGreaterThan(data.count, 4_000, "Snapshot \(name) should render pixels")
+            let att = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
+            att.name = name
+            att.lifetime = .keepAlways
+            add(att)
+        }
+
+        try renderPNG(
+            NavigationStack { TVAISettingsView(model: model) },
+            size: CGSize(width: 1920, height: 1080),
+            style: .dark,
+            name: "tv-ai-settings-import-banner-dark"
+        )
+        try renderPNG(
+            NavigationStack { TVAISettingsView(model: model) },
+            size: CGSize(width: 1920, height: 1080),
+            style: .light,
+            name: "tv-ai-settings-import-banner-light"
+        )
+
+        model.syncCategories.syncAIAPIKeys = true
+        try renderPNG(
+            NavigationStack { ProgressSyncSettingsView(model: model) },
+            size: CGSize(width: 1920, height: 1080),
+            style: .dark,
+            name: "tv-sync-settings-ai-dark"
+        )
+        try renderPNG(
+            NavigationStack { ProgressSyncSettingsView(model: model) },
+            size: CGSize(width: 1920, height: 1080),
+            style: .light,
+            name: "tv-sync-settings-ai-light"
+        )
+    }
 }

@@ -1040,8 +1040,21 @@ public final class AppModel {
             if let data = try? JSONEncoder().encode(syncCategories) {
                 defaults.set(data, forKey: "doki.sync.categories.v1")
             }
+            handleSyncCategoriesChanged(from: oldValue, to: syncCategories)
         }
     }
+    /// Triggers the one-time opt-in confirmation prompt when the user saves an AI API key
+    /// while a SyncServer is already enabled and configured.
+    public var pendingAIAPIKeySyncPrompt = false
+    /// Set to `true` when SyncServer delivers remote `ai_api_key` records while this device
+    /// still has `syncAIAPIKeys == false`, powering a 1-tap import banner in AI settings.
+    public var hasRemoteAIAPIKeysAvailable = false
+    /// Tracks non-secret remote AI API key slot names (e.g. `ai.key.profile-deepseek`) so the
+    /// import banner automatically disappears if another device clears remote keys.
+    @ObservationIgnored public var remoteAIAPIKeyAccounts: Set<String> = []
+    /// One-shot pull-first flag used by `enableAIAPIKeySyncAndImport()` so stale local keys
+    /// never overwrite fresher remote keys during an explicit import.
+    @ObservationIgnored public var preferRemoteAIAPIKeysOnNextPull = false
     public var playbackDiagnostics: [PlaybackDiagnosticEvent] = []
     public var pureBlackDark: Bool = false {
         didSet { defaults.set(pureBlackDark, forKey: UpgradeKeys.pureBlackDark) }
@@ -1136,6 +1149,9 @@ public final class AppModel {
             toolExecutor: AppModelAIToolExecutor(model: self),
             unifiedTimelineEnabled: true
         )
+        created.onSyncMutation = { [weak self] mutation in
+            self?.handleAISyncMutation(mutation)
+        }
         storedAICompanion = created
         return created
     }
@@ -1146,6 +1162,7 @@ public final class AppModel {
 
     func syncAICompanionScopeIfLoaded() {
         storedAICompanion?.reloadForCurrentScopeIfNeeded()
+        restoreRemoteAIAPIKeysAvailableFlag()
     }
 
     public init(defaults: UserDefaults? = nil, environment: PlatformEnvironment? = nil) {
@@ -1459,6 +1476,7 @@ public final class AppModel {
            let stored = try? decoder.decode(SyncCategoriesConfig.self, from: data) {
             syncCategories = stored
         }
+        restoreRemoteAIAPIKeysAvailableFlag()
         if !fixtureLaunch,
            let layoutData = defaults.data(forKey: Keys.discoveryLayout),
            let storedLayout = try? decoder.decode(DiscoverySectionLayout.self, from: layoutData) {

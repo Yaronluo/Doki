@@ -75,23 +75,41 @@ public struct SyncCategoriesConfig: Codable, Sendable, Equatable {
     public var syncDanmaku: Bool
     public var syncBehavior: Bool
     public var syncSearchHistory: Bool
+    /// Syncs AI personas, long-term bond memories, non-secret AI settings & translation cache.
+    public var syncAIConfig: Bool
+    /// Syncs unified AI timeline chat messages and topic dividers (without raw image blobs).
+    public var syncAIChatHistory: Bool
+    /// Opt-in sync of AI provider & web-search API keys to the user's self-hosted SyncServer.
+    /// Defaults to `false` so credentials never leave the device unless explicitly opted in.
+    public var syncAIAPIKeys: Bool
 
     public init(
         syncProgress: Bool = true,
         syncSources: Bool = true,
         syncDanmaku: Bool = true,
         syncBehavior: Bool = true,
-        syncSearchHistory: Bool = true
+        syncSearchHistory: Bool = true,
+        syncAIConfig: Bool = true,
+        syncAIChatHistory: Bool? = nil,
+        syncAIAPIKeys: Bool = false
     ) {
         self.syncProgress = syncProgress
         self.syncSources = syncSources
         self.syncDanmaku = syncDanmaku
         self.syncBehavior = syncBehavior
         self.syncSearchHistory = syncSearchHistory
+        self.syncAIConfig = syncAIConfig
+        #if os(tvOS)
+        self.syncAIChatHistory = syncAIChatHistory ?? false
+        #else
+        self.syncAIChatHistory = syncAIChatHistory ?? true
+        #endif
+        self.syncAIAPIKeys = syncAIAPIKeys
     }
 
     private enum CodingKeys: String, CodingKey {
         case syncProgress, syncSources, syncDanmaku, syncBehavior, syncSearchHistory
+        case syncAIConfig, syncAIChatHistory, syncAIAPIKeys
     }
 
     public init(from decoder: any Decoder) throws {
@@ -101,6 +119,14 @@ public struct SyncCategoriesConfig: Codable, Sendable, Equatable {
         syncDanmaku = try c.decodeIfPresent(Bool.self, forKey: .syncDanmaku) ?? true
         syncBehavior = try c.decodeIfPresent(Bool.self, forKey: .syncBehavior) ?? true
         syncSearchHistory = try c.decodeIfPresent(Bool.self, forKey: .syncSearchHistory) ?? true
+        syncAIConfig = try c.decodeIfPresent(Bool.self, forKey: .syncAIConfig) ?? true
+        #if os(tvOS)
+        let defaultChatSync = false
+        #else
+        let defaultChatSync = true
+        #endif
+        syncAIChatHistory = try c.decodeIfPresent(Bool.self, forKey: .syncAIChatHistory) ?? defaultChatSync
+        syncAIAPIKeys = try c.decodeIfPresent(Bool.self, forKey: .syncAIAPIKeys) ?? false
     }
 
     public func allows(_ kind: PreferenceSyncKind) -> Bool {
@@ -115,6 +141,12 @@ public struct SyncCategoriesConfig: Codable, Sendable, Equatable {
             syncProgress
         case .searchHistory:
             syncSearchHistory
+        case .aiSettings, .aiPersona, .aiMemory, .aiTranslation:
+            syncAIConfig
+        case .aiMessage, .aiTimelineMeta:
+            syncAIChatHistory
+        case .aiAPIKey:
+            syncAIAPIKeys
         }
     }
 }

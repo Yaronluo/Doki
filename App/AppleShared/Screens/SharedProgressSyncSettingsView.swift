@@ -15,6 +15,8 @@ struct SharedProgressSyncSettingsView: View {
     @State private var confirmHistoryImport = false
     @State private var confirmBangumiResync = false
     @State private var confirmDiscardFailed = false
+    @State private var confirmEnableAIAPIKeySync = false
+    @State private var confirmClearRemoteAIAPIKeys = false
     @State private var pendingQueueExpanded = false
     @State private var statusMessage: String?
     @State private var statusIsError = false
@@ -184,10 +186,45 @@ struct SharedProgressSyncSettingsView: View {
                 Toggle("弹幕匹配、偏移与屏蔽规则", isOn: $model.syncCategories.syncDanmaku)
                 Toggle("播放习惯、音轨字幕与追番策略", isOn: $model.syncCategories.syncBehavior)
                 Toggle("搜索历史", isOn: $model.syncCategories.syncSearchHistory)
+                Toggle("看板娘人设、记忆、AI 偏好与译文缓存", isOn: $model.syncCategories.syncAIConfig)
+                    .accessibilityIdentifier("sync-cat-ai-config")
+                Toggle("看板娘对话记录（不含原图）", isOn: $model.syncCategories.syncAIChatHistory)
+                    .accessibilityIdentifier("sync-cat-ai-chat")
+                Toggle("同步 AI API Key（默认关闭）", isOn: Binding(
+                    get: { model.syncCategories.syncAIAPIKeys },
+                    set: { newValue in
+                        if newValue {
+                            confirmEnableAIAPIKeySync = true
+                        } else {
+                            model.syncCategories.syncAIAPIKeys = false
+                        }
+                    }
+                ))
+                .accessibilityIdentifier("sync-cat-ai-api-keys")
+
+                if model.syncCategories.syncAIAPIKeys {
+                    let risk = model.aiAPIKeySyncRiskAssessment
+                    Label(
+                        risk.summary,
+                        systemImage: risk.isElevated ? "exclamationmark.triangle.fill" : "key.fill"
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(risk.isElevated ? .orange : .secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("sync-ai-api-keys-risk-note")
+                }
+
+                if model.progressSyncConfig.isEnabled && model.progressSyncConfig.isConfigured && model.progressSyncUserKey != nil && (model.syncCategories.syncAIAPIKeys || model.hasRemoteAIAPIKeysAvailable) {
+                    Button("清除同步服务器上的 AI API Key", role: .destructive) {
+                        confirmClearRemoteAIAPIKeys = true
+                    }
+                    .disabled(isSyncBusy)
+                    .accessibilityIdentifier("sync-clear-remote-ai-keys")
+                }
             } header: {
                 Text("跨端同步内容")
             } footer: {
-                Text("外观主题、弹幕视觉排版（字号/透明度/区域/密度）、网络线路、离线包、缓存与密钥凭据始终保留在本机，不跨端覆盖。")
+                Text("外观主题、弹幕视觉排版（字号/透明度/区域/密度）、网络线路、离线包与缓存始终保留在本机；API Key 默认仅存本机钥匙串，仅在手动开启后同步至你的自建服务器。")
             }
 
             // MARK: - SyncServer Configuration
@@ -409,6 +446,29 @@ struct SharedProgressSyncSettingsView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("仅移除已被 Bangumi 返回 4xx 拒绝的挂起项，不影响其他已同步数据。")
+        }
+        .alert(
+            "开启 AI API Key 服务器同步？",
+            isPresented: $confirmEnableAIAPIKeySync
+        ) {
+            Button("确认开启") {
+                model.syncCategories.syncAIAPIKeys = true
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(model.aiAPIKeySyncRiskAssessment.summary)
+        }
+        .confirmationDialog(
+            "清除同步服务器上的 AI API Key？",
+            isPresented: $confirmClearRemoteAIAPIKeys,
+            titleVisibility: .visible
+        ) {
+            Button("清除云端密钥", role: .destructive) {
+                Task { await model.clearRemoteAIAPIKeys() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("会关闭本机密钥同步并擦除同步服务器数据库中已保存的 AI API Key 记录，不会删除本机系统钥匙串中的密钥。")
         }
         .onAppear {
             reloadDraft()

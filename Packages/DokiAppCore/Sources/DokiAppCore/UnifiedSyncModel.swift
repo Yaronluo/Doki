@@ -229,6 +229,7 @@ public extension AppModel {
                 didPrepareManualFullPull = false
             }
 
+            seedExistingAIDataForPreferenceSyncIfNeeded()
             let progSnap: ProgressSyncMerger.PushSnapshot? = syncCategories.syncProgress
                 ? ProgressSyncMerger.makePushSnapshot(userKey: userKey, book: progress, state: progressSyncState)
                 : nil
