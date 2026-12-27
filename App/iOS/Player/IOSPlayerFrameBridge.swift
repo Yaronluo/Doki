@@ -122,22 +122,41 @@ enum IOSPlayerFrameBridge {
         guard let item = player.currentItem else { return nil }
         let currentTime = item.currentTime()
 
-        // Try live video output (supports HLS .m3u8 even when AVAssetImageGenerator fails).
-        let output = VideoEnhancementOutputRegistry.ensureVideoOutput(on: item)
+        // Try live video output on demand (supports HLS .m3u8 even when AVAssetImageGenerator fails),
+        // then detach if temporary so idle native playback never keeps an attached Metal output.
+        let acquired = VideoEnhancementOutputRegistry.acquireVideoOutput(on: item)
+        let output = acquired.output
+        defer {
+            VideoEnhancementOutputRegistry.releaseTemporaryVideoOutput(
+                output,
+                from: item,
+                created: acquired.created,
+                keepAttached: VideoEnhancementStore.shared.hasAnyRequestedEnhancement
+            )
+        }
         let candidateOffsets: [Double] = [0, -0.05, 0.05]
         let ciContext = CIContext(options: [.cacheIntermediates: false])
-        for delta in candidateOffsets {
-            let t = CMTimeAdd(currentTime, CMTime(seconds: delta, preferredTimescale: 600))
-            if let buffer = output.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: nil) {
-                var ci = CIImage(cvPixelBuffer: buffer)
-                if let track = try? await item.asset.loadTracks(withMediaType: .video).first,
-                   let transform = try? await track.load(.preferredTransform),
-                   !transform.isIdentity {
-                    ci = ci.transformed(by: transform)
+        let maxAttempts = acquired.created ? 4 : 1
+        for attempt in 0..<maxAttempts {
+            let sampleTime = item.currentTime()
+            if sampleTime.isValid, !sampleTime.isIndefinite {
+                for delta in candidateOffsets {
+                    let t = CMTimeAdd(sampleTime, CMTime(seconds: delta, preferredTimescale: 600))
+                    if let buffer = output.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: nil) {
+                        var ci = CIImage(cvPixelBuffer: buffer)
+                        if let track = try? await item.asset.loadTracks(withMediaType: .video).first,
+                           let transform = try? await track.load(.preferredTransform),
+                           !transform.isIdentity {
+                            ci = ci.transformed(by: transform)
+                        }
+                        if let cg = ciContext.createCGImage(ci, from: ci.extent) {
+                            return cg
+                        }
+                    }
                 }
-                if let cg = ciContext.createCGImage(ci, from: ci.extent) {
-                    return cg
-                }
+            }
+            if attempt + 1 < maxAttempts {
+                try? await Task.sleep(for: .milliseconds(30))
             }
         }
 

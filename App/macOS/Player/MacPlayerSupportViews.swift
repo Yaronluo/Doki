@@ -101,7 +101,6 @@ struct MacAVPlayerView: NSViewRepresentable {
                 let currentItem = playerView.player?.currentItem
                 if ready, let currentItem, coordinator.lastReadyItem !== currentItem {
                     coordinator.lastReadyItem = currentItem
-                    _ = VideoEnhancementOutputRegistry.ensureVideoOutput(on: currentItem)
                     coordinator.onItemReady?(currentItem)
                     coordinator.onVideoPresentation(true)
                 } else if !ready {

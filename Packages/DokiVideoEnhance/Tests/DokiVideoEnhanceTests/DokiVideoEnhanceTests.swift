@@ -508,6 +508,69 @@ final class DokiVideoEnhanceTests: XCTestCase {
         XCTAssertEqual(cg.height, 90)
     }
 
+    func testVideoFrameFreshnessWatchdogProbesThenFallsBackToNativeAndRecoversOnNewFrame() {
+        var watchdog = VideoFrameFreshnessWatchdog(
+            probeThresholdSeconds: 1.2,
+            fallbackThresholdSeconds: 2.0
+        )
+        watchdog.recordFrameDelivered(mediaTime: 10.0)
+        XCTAssertFalse(watchdog.isFallbackBypassed)
+
+        // Below probe threshold: healthy
+        let r1 = watchdog.evaluateMissingFrame(mediaTime: 10.8, isPlaying: true)
+        XCTAssertEqual(r1.action, .healthy)
+        XCTAssertFalse(r1.shouldNotifyStall)
+
+        // Past 1.2s without a new frame: probe once
+        let r2 = watchdog.evaluateMissingFrame(mediaTime: 11.3, isPlaying: true)
+        XCTAssertEqual(r2.action, .probeCurrentItemTime)
+        XCTAssertFalse(r2.shouldNotifyStall)
+
+        // Still below 2.0s: does not re-probe every display-link tick
+        let r3 = watchdog.evaluateMissingFrame(mediaTime: 11.6, isPlaying: true)
+        XCTAssertEqual(r3.action, .healthy)
+
+        // Past 2.0s: immediately fall back to native AVPlayerLayer and notify once
+        let r4 = watchdog.evaluateMissingFrame(mediaTime: 12.1, isPlaying: true)
+        XCTAssertEqual(r4.action, .fallbackToNativeLayer)
+        XCTAssertTrue(r4.shouldNotifyStall)
+        XCTAssertTrue(watchdog.isFallbackBypassed)
+
+        // Repeated ticks while stalled stay bypassed without duplicate stall notifications
+        let r5 = watchdog.evaluateMissingFrame(mediaTime: 13.0, isPlaying: true)
+        XCTAssertEqual(r5.action, .fallbackToNativeLayer)
+        XCTAssertFalse(r5.shouldNotifyStall)
+
+        // Once a fresh decoded frame arrives, fallback clears cleanly
+        watchdog.recordFrameDelivered(mediaTime: 13.2)
+        XCTAssertFalse(watchdog.isFallbackBypassed)
+    }
+
+    @MainActor
+    func testTemporaryVideoOutputAcquireAndReleaseLeavesPlainPlayerItemClean() {
+        let item = AVPlayerItem(url: URL(string: "https://example.com/demo.m3u8")!)
+        XCTAssertTrue(item.outputs.isEmpty)
+
+        let acquired = VideoEnhancementOutputRegistry.acquireVideoOutput(on: item)
+        XCTAssertTrue(acquired.created)
+        XCTAssertEqual(item.outputs.count, 1)
+
+        // Second borrow reuses the existing output without adding duplicates.
+        let borrowed = VideoEnhancementOutputRegistry.acquireVideoOutput(on: item)
+        XCTAssertFalse(borrowed.created)
+        XCTAssertTrue(borrowed.output === acquired.output)
+        XCTAssertEqual(item.outputs.count, 1)
+
+        // Releasing temporary output when enhancement is off removes it cleanly.
+        VideoEnhancementOutputRegistry.releaseTemporaryVideoOutput(
+            acquired.output,
+            from: item,
+            created: acquired.created,
+            keepAttached: false
+        )
+        XCTAssertTrue(item.outputs.isEmpty)
+    }
+
     // MARK: - Synthetic Test Helpers
 
     private func makeLocalHighlightAndMidtoneBGRAPixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {

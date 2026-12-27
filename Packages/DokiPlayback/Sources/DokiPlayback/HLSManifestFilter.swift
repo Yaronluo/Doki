@@ -203,7 +203,9 @@ public enum HLSManifestFilter {
         )
     }
 
-    /// Parses the first video/audio PES PTS (90 kHz clock -> seconds) from an MPEG-TS prefix.
+    /// Parses the first MPEG-TS PES PTS (90 kHz clock -> seconds), preferring video
+    /// elementary stream PES packets (`0xE0...0xEF`) over audio (`0xC0...0xDF`) so
+    /// audio lead-in offsets never skew discontinuity boundary comparison.
     public static func extractFirstMPEGTSPTS(from raw: Data) -> Double? {
         let data = MPEGTSPrefixStripper.stripOffset(in: raw).map { Data(raw.dropFirst($0)) } ?? raw
         let packetSize = 188
@@ -219,6 +221,7 @@ public enum HLSManifestFilter {
             if startOffset > packetSize { return nil }
         }
         var offset = startOffset
+        var fallbackPTS: Double?
         while offset + packetSize <= data.count {
             if data[offset] != 0x47 {
                 offset += 1
@@ -235,6 +238,7 @@ public enum HLSManifestFilter {
             if pusi, adaptationControl == 1 || adaptationControl == 3,
                payloadStart + 14 <= offset + packetSize,
                data[payloadStart] == 0x00, data[payloadStart + 1] == 0x00, data[payloadStart + 2] == 0x01 {
+                let streamID = data[payloadStart + 3]
                 let flags2 = data[payloadStart + 7]
                 let ptsDtsFlags = (flags2 >> 6) & 0x03
                 if ptsDtsFlags >= 2 {
@@ -246,12 +250,19 @@ public enum HLSManifestFilter {
                     let pts14_7 = UInt64(data[p + 3]) << 7
                     let pts6_0 = UInt64((data[p + 4] >> 1) & 0x7F)
                     let pts = pts32_30 | pts29_22 | pts21_15 | pts14_7 | pts6_0
-                    return Double(pts) / 90_000.0
+                    let seconds = Double(pts) / 90_000.0
+                    let isVideoStream = (0xE0...0xEF).contains(streamID)
+                    if isVideoStream {
+                        return seconds
+                    }
+                    if fallbackPTS == nil {
+                        fallbackPTS = seconds
+                    }
                 }
             }
             offset += packetSize
         }
-        return nil
+        return fallbackPTS
     }
 
     // MARK: - Private parsing

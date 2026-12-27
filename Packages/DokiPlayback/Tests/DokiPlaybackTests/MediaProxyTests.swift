@@ -753,6 +753,39 @@ extension MediaProxyIntegrationTests {
         #expect(abs((extracted ?? 0) - 1.0) < 0.001)
     }
 
+    @Test func extractFirstMPEGTSPTSPrefersVideoPESOverLeadingAudioPES() {
+        func makePESPacket(streamID: UInt8, ptsSeconds: Double) -> Data {
+            var pkt = [UInt8](repeating: 0xFF, count: 188)
+            pkt[0] = 0x47
+            pkt[1] = 0x40
+            pkt[2] = 0x00
+            pkt[3] = 0x10
+            pkt[4] = 0x00; pkt[5] = 0x00; pkt[6] = 0x01; pkt[7] = streamID
+            pkt[8] = 0x00; pkt[9] = 0x00
+            pkt[10] = 0x80
+            pkt[11] = 0x80
+            pkt[12] = 0x05
+            let pts = UInt64((ptsSeconds * 90_000.0).rounded())
+            pkt[13] = UInt8(0x21 | (((pts >> 30) & 0x07) << 1))
+            pkt[14] = UInt8((pts >> 22) & 0xFF)
+            pkt[15] = UInt8((((pts >> 15) & 0x7F) << 1) | 0x01)
+            pkt[16] = UInt8((pts >> 7) & 0xFF)
+            pkt[17] = UInt8(((pts & 0x7F) << 1) | 0x01)
+            return Data(pkt)
+        }
+
+        let audioFirst = makePESPacket(streamID: 0xC0, ptsSeconds: 5.0)
+        let videoSecond = makePESPacket(streamID: 0xE0, ptsSeconds: 12.0)
+        let preferred = HLSManifestFilter.extractFirstMPEGTSPTS(from: audioFirst + videoSecond)
+        #expect(preferred != nil)
+        #expect(abs((preferred ?? 0) - 12.0) < 0.001)
+
+        // Audio-only packet still falls back cleanly to audio PTS.
+        let audioOnly = HLSManifestFilter.extractFirstMPEGTSPTS(from: audioFirst + audioFirst)
+        #expect(audioOnly != nil)
+        #expect(abs((audioOnly ?? 0) - 5.0) < 0.001)
+    }
+
     @Test func hlsLookaheadPrefetchesUpcomingSegmentsAndCachesBackwardSeeks() async throws {
         let hitCounts = HitCounter()
         let segBodies: [String: Data] = Dictionary(uniqueKeysWithValues: (0..<6).map { idx in

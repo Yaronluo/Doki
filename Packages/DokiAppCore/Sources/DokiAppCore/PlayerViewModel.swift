@@ -57,6 +57,9 @@ public final class PlayerViewModel {
     @ObservationIgnored private var lastAccessLogSampleAt: Date = .distantPast
     @ObservationIgnored private var cachedAccessLogBytes: Int64 = 0
     @ObservationIgnored private var cachedAccessLogBitrate: Double?
+    @ObservationIgnored private var cachedAccessLogDroppedFrames: Int = 0
+    @ObservationIgnored private var errorLogEntryCount: Int = 0
+    @ObservationIgnored private var lastEvaluatedErrorLogEntryCount: Int = 0
     public private(set) var isPlaying = false
     public private(set) var failure: PlaybackFailure?
     public private(set) var isLoadingMedia = false
@@ -180,7 +183,16 @@ public final class PlayerViewModel {
                 bufferedAhead: bufferedSecondsAhead,
                 bytesTransferred: currentBytesTransferred()
             )
+            videoFreezeTracker.noteSeek(graceSeconds: 3.0)
+        } else {
+            videoFreezeTracker.noteSeek(graceSeconds: 2.0)
         }
+    }
+
+    public func setPictureInPicture(_ active: Bool) {
+        guard isPictureInPictureActive != active else { return }
+        isPictureInPictureActive = active
+        videoFreezeTracker.noteSeek(graceSeconds: 3.0)
     }
 
     public func setUserScrubbing(_ scrubbing: Bool) {
@@ -214,7 +226,10 @@ public final class PlayerViewModel {
     @ObservationIgnored private var lastTickMediaTime: Double = 0
     @ObservationIgnored private var stallEvaluator = PlaybackStallEvaluator()
     @ObservationIgnored private var isSceneActive = true
+    @ObservationIgnored private var isPictureInPictureActive = false
     @ObservationIgnored private var isUserScrubbing = false
+    @ObservationIgnored private weak var cachedVideoItemTrack: AVPlayerItemTrack?
+    @ObservationIgnored private weak var cachedVideoItemOwner: AVPlayerItem?
     @ObservationIgnored private var pendingSeekTarget: Double?
     @ObservationIgnored private var seekCoalesceTask: Task<Void, Never>?
     @ObservationIgnored private var lastQualityReportAt: Double = -1
@@ -238,14 +253,21 @@ public final class PlayerViewModel {
     public var externalSubtitleTrack: ExternalSubtitleTrack?
     public var externalSubtitleOffsetSeconds: Double = 0
     public var silentStallNeedsBackupSwitch: Bool = false
+    public private(set) var droppedVideoFrames: Int = 0
+    public private(set) var videoFreezeRecoveryCount: Int = 0
     @ObservationIgnored public let audioProcessor = AudioDSPProcessor()
     @ObservationIgnored private var cachedAudioTracks: [AVAssetTrack] = []
     @ObservationIgnored private var audioEnhancementConfig = AudioEnhancementConfiguration()
     @ObservationIgnored private var silentStallTracker = SilentStallRescueTracker()
+    @ObservationIgnored private var videoFreezeTracker = VideoFreezeRescueTracker()
+    @ObservationIgnored private var pendingExternalVideoFrameStall = false
     @ObservationIgnored private var isApplyingABLoopSeek = false
+    @ObservationIgnored private var isApplyingVideoFreezeRecovery = false
     @ObservationIgnored private var trackPreference: SubjectTrackPreference?
     @ObservationIgnored private var onTrackPreferenceChanged: ((SubjectTrackPreference) -> Void)?
     @ObservationIgnored private var onAbnormalShortEnd: ((Double, Double) -> Void)?
+    @ObservationIgnored private var onRequestAdFilterBypassReload: (() -> Void)?
+    @ObservationIgnored private var onVideoFreezeRecovered: ((Int) -> Void)?
 
     public func load(
         url: URL,
@@ -264,6 +286,8 @@ public final class PlayerViewModel {
         trackPreference: SubjectTrackPreference? = nil,
         onTrackPreferenceChanged: ((SubjectTrackPreference) -> Void)? = nil,
         onAbnormalShortEnd: ((Double, Double) -> Void)? = nil,
+        onRequestAdFilterBypassReload: (() -> Void)? = nil,
+        onVideoFreezeRecovered: ((Int) -> Void)? = nil,
         onQuality: ((SourcePlaybackReport) -> Void)? = nil,
         onCheckpoint: @escaping (Double, Double, PlaybackCheckpointReason) -> Void
     ) {
@@ -449,6 +473,8 @@ public final class PlayerViewModel {
             self.trackPreference = trackPreference
             self.onTrackPreferenceChanged = onTrackPreferenceChanged
             self.onAbnormalShortEnd = onAbnormalShortEnd
+            self.onRequestAdFilterBypassReload = onRequestAdFilterBypassReload
+            self.onVideoFreezeRecovered = onVideoFreezeRecovered
             self.videoCodec = nil
             self.videoFPS = nil
             self.audioCodec = nil
@@ -458,8 +484,18 @@ public final class PlayerViewModel {
             self.usingProxy = false
             self.audioTapActive = false
             self.cachedAudioTracks = []
+            self.cachedVideoItemTrack = nil
+            self.cachedVideoItemOwner = nil
             self.abLoop.clear()
             self.silentStallTracker.reset()
+            self.videoFreezeTracker.reset()
+            self.pendingExternalVideoFrameStall = false
+            self.isApplyingVideoFreezeRecovery = false
+            self.droppedVideoFrames = 0
+            self.videoFreezeRecoveryCount = 0
+            self.cachedAccessLogDroppedFrames = 0
+            self.errorLogEntryCount = 0
+            self.lastEvaluatedErrorLogEntryCount = 0
             self.silentStallNeedsBackupSwitch = false
             self.isApplyingABLoopSeek = false
             self.quality = SourcePlaybackReport(sessionID: generation)
@@ -676,11 +712,67 @@ public final class PlayerViewModel {
     }
 
     private func syncAudioTimePitchAlgorithm(for item: AVPlayerItem) {
-        // Use `.spectral` consistently instead of `.timeDomain` to avoid audio-unit
-        // dropouts during 1× <-> 2× rate jumps and buffer recoveries on tvOS.
-        if item.audioTimePitchAlgorithm != .spectral {
-            item.audioTimePitchAlgorithm = .spectral
+        // Keep Apple's default low-overhead audio path at 1.0× so standard playback
+        // avoids unnecessary FFT pitch-shift buffering; engage `.spectral` only when
+        // speed differs from 1.0× to prevent `.timeDomain` glitches on rate jumps.
+        let desired: AVAudioTimePitchAlgorithm = abs(preferredPlaybackRate - 1.0) >= 0.01
+            ? .spectral
+            : .timeDomain
+        if item.audioTimePitchAlgorithm != desired {
+            item.audioTimePitchAlgorithm = desired
         }
+    }
+
+    /// Reports a confirmed video-only stall from an external frame clock (such as
+    /// `VideoEnhancementSession` detecting advancing audio while `AVPlayerItemVideoOutput`
+    /// produces no new frame PTS). Handled on the next tick through the same
+    /// rate-limited recovery ladder.
+    public func reportExternalVideoFrameStall() {
+        guard installingReplacement == nil,
+              player.currentItem != nil,
+              readyForPlayback,
+              phase == .playing,
+              !isUserScrubbing else { return }
+        pendingExternalVideoFrameStall = true
+    }
+
+    /// Rebuilds the VideoToolbox decode pipeline at the current timestamp using a tiny
+    /// forward-tolerant seek (simulating a gentle manual scrubber nudge without jumping
+    /// back into the same bad frame or wedging on exact discontinuity boundaries).
+    @discardableResult
+    public func refreshVideoPipeline() async -> Bool {
+        guard installingReplacement == nil, player.currentItem != nil, phase != .failed else {
+            return false
+        }
+        let targetRate = preferredPlaybackRate > 0 ? preferredPlaybackRate : (player.defaultRate > 0 ? player.defaultRate : 1.0)
+        let shouldResume = playWhenReady || phase == .playing || player.timeControlStatus == .playing
+        let position = playbackPosition
+        guard readyForPlayback, position.isFinite else {
+            if shouldResume {
+                player.play()
+                if abs(targetRate - 1.0) >= 0.01 { player.rate = targetRate }
+            }
+            return true
+        }
+        // Nudge slightly forward (+50ms) when away from EOF so AVFoundation flushes the
+        // stalled frame queue and locks onto the next clean IDR keyframe.
+        let nudgeTarget: Double
+        if duration.isFinite, duration > 2.0, position + 1.0 < duration {
+            nudgeTarget = min(duration - 0.5, position + 0.05)
+        } else {
+            nudgeTarget = max(0, position)
+        }
+        let ok = await seek(
+            to: nudgeTarget,
+            exact: false,
+            checkpointOnCommit: false,
+            toleranceOverride: (before: .zero, after: CMTime(seconds: 0.5, preferredTimescale: 600))
+        )
+        if shouldResume, phase != .failed, phase != .ended {
+            player.play()
+            if abs(targetRate - 1.0) >= 0.01 { player.rate = targetRate }
+        }
+        return ok
     }
 
     /// Re-asserts audio output state (unmuted, audio tracks enabled) and nudges the
@@ -892,6 +984,7 @@ public final class PlayerViewModel {
         lastTickMediaTime = target
         lastAdvanceAt = nil
         silentStallTracker.reset()
+        videoFreezeTracker.noteSeek()
         silentStallNeedsBackupSwitch = false
         stallEvaluator.noteSeek(
             at: .now,
@@ -953,7 +1046,8 @@ public final class PlayerViewModel {
     public func seek(
         to seconds: Double,
         exact: Bool = true,
-        checkpointOnCommit: Bool = true
+        checkpointOnCommit: Bool = true,
+        toleranceOverride: (before: CMTime, after: CMTime)? = nil
     ) async -> Bool {
         guard installingReplacement == nil, let item = player.currentItem else { return false }
         pendingSeekTarget = nil
@@ -975,6 +1069,8 @@ public final class PlayerViewModel {
         }
         lastAdvanceAt = nil
         silentStallTracker.reset()
+        videoFreezeTracker.noteSeek()
+        pendingExternalVideoFrameStall = false
         silentStallNeedsBackupSwitch = false
         stallEvaluator.noteSeek(
             at: .now,
@@ -992,8 +1088,8 @@ public final class PlayerViewModel {
         // Relax BOTH before and after tolerances on non-exact seeks (OP/ED skip,
         // scrub, +/-5s). Keeping `toleranceAfter: .zero` forces exact-frame decode
         // across HLS discontinuity boundaries and can wedge AVPlayer on macOS.
-        let toleranceBefore: CMTime = exact ? .zero : CMTime(seconds: 1.5, preferredTimescale: 600)
-        let toleranceAfter: CMTime = exact ? .zero : CMTime(seconds: 1.5, preferredTimescale: 600)
+        let toleranceBefore: CMTime = toleranceOverride?.before ?? (exact ? .zero : CMTime(seconds: 1.5, preferredTimescale: 600))
+        let toleranceAfter: CMTime = toleranceOverride?.after ?? (exact ? .zero : CMTime(seconds: 1.5, preferredTimescale: 600))
         let gate = SeekContinuationGate()
         let timeoutSeconds = max(0.5, seekTimeoutSeconds)
         let watchdog = Task { [gate] in
@@ -1141,6 +1237,8 @@ public final class PlayerViewModel {
         onQuality = nil
         onTrackPreferenceChanged = nil
         onAbnormalShortEnd = nil
+        onRequestAdFilterBypassReload = nil
+        onVideoFreezeRecovered = nil
         checkpointNow(force: true, reason: reason)
         committedSeekTarget = nil
         activeSeekID = nil
@@ -1182,8 +1280,18 @@ public final class PlayerViewModel {
         seekCoalesceTask = nil
         stallEvaluator = PlaybackStallEvaluator()
         silentStallTracker.reset()
+        videoFreezeTracker.reset()
+        pendingExternalVideoFrameStall = false
+        isApplyingVideoFreezeRecovery = false
+        droppedVideoFrames = 0
+        videoFreezeRecoveryCount = 0
+        cachedAccessLogDroppedFrames = 0
+        errorLogEntryCount = 0
+        lastEvaluatedErrorLogEntryCount = 0
         silentStallNeedsBackupSwitch = false
         cachedAudioTracks = []
+        cachedVideoItemTrack = nil
+        cachedVideoItemOwner = nil
         audioTapActive = false
         abLoop.clear()
         sleepTimer.restoreVolumeIfNeeded(on: player)
@@ -1507,6 +1615,54 @@ public final class PlayerViewModel {
             silentStallNeedsBackupSwitch = true
         }
 
+        // Video-only freeze detection (audio/media clock keeps advancing while video render
+        // rate drops to 0 fps, video frames drop heavily, or an attached frame clock stalls).
+        let hasErrorDelta = errorLogEntryCount > lastEvaluatedErrorLogEntryCount
+        lastEvaluatedErrorLogEntryCount = errorLogEntryCount
+        let externalVideoStall = pendingExternalVideoFrameStall
+        pendingExternalVideoFrameStall = false
+        let liveVideoFPS = liveRenderedVideoFrameRate(for: item)
+        let freezeAction = videoFreezeTracker.recordProgress(
+            mediaTime: currentTime,
+            deltaWallSeconds: interval,
+            isPlaying: phase == .playing && !isExternalJump && !isApplyingVideoFreezeRecovery
+                && isSceneActive && !isExternalPlaybackActive && !isPictureInPictureActive,
+            isUserScrubbing: isUserScrubbing,
+            hasPresentedVideo: firstFrameSeen,
+            droppedVideoFrames: cachedAccessLogDroppedFrames,
+            liveVideoFrameRate: liveVideoFPS,
+            nominalFPS: videoFPS ?? 24.0,
+            hasErrorLogDelta: hasErrorDelta,
+            externalVideoFrameStalled: externalVideoStall,
+            usedAdFilterRemoval: proxyAdsRemoved > 0
+        )
+        switch freezeAction {
+        case .none:
+            break
+        case .attemptVideoNudge:
+            isApplyingVideoFreezeRecovery = true
+            let generation = loadGeneration
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { self.isApplyingVideoFreezeRecovery = false }
+                guard self.loadGeneration == generation else { return }
+                let recovered = await self.refreshVideoPipeline()
+                guard self.loadGeneration == generation else { return }
+                if recovered {
+                    self.videoFreezeRecoveryCount += 1
+                    self.onVideoFreezeRecovered?(self.videoFreezeRecoveryCount)
+                }
+            }
+        case .reloadWithoutAdFilter:
+            if let onRequestAdFilterBypassReload {
+                onRequestAdFilterBypassReload()
+            } else {
+                silentStallNeedsBackupSwitch = true
+            }
+        case .offerBackupSourceSwitch:
+            silentStallNeedsBackupSwitch = true
+        }
+
         // Completion comes only from AVPlayerItemDidPlayToEndTime. A user
         // pause/seek near the tail must not invent an end or a watched event.
 
@@ -1519,6 +1675,17 @@ public final class PlayerViewModel {
         }
     }
 
+    private func liveRenderedVideoFrameRate(for item: AVPlayerItem) -> Double? {
+        if cachedVideoItemOwner !== item || cachedVideoItemTrack == nil {
+            cachedVideoItemOwner = item
+            cachedVideoItemTrack = item.tracks.first(where: {
+                $0.assetTrack?.mediaType == .video && $0.isEnabled
+            })
+        }
+        guard let track = cachedVideoItemTrack, track.isEnabled else { return nil }
+        return Double(track.currentVideoFrameRate)
+    }
+
     private func sampledBytesTransferred(at now: Date, item: AVPlayerItem) -> Int64 {
         // AVPlayerItem.accessLog() snapshots and bridges the growing Obj-C event
         // array; sampling every 1.5s avoids 8 Hz main-thread allocation churn.
@@ -1527,6 +1694,11 @@ public final class PlayerViewModel {
             let events = item.accessLog()?.events ?? []
             cachedAccessLogBytes = events.reduce(Int64(0)) { $0 + max(0, $1.numberOfBytesTransferred) }
             cachedAccessLogBitrate = events.last?.observedBitrate
+            let dropped = events.reduce(0) { $0 + max(0, $1.numberOfDroppedVideoFrames) }
+            cachedAccessLogDroppedFrames = dropped
+            if droppedVideoFrames != dropped {
+                droppedVideoFrames = dropped
+            }
         }
         return cachedAccessLogBytes
     }
@@ -1677,6 +1849,7 @@ public final class PlayerViewModel {
                       let event = current.errorLog()?.events.last else { return }
                 let comment = event.errorComment?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let domain = event.errorDomain
+                self.errorLogEntryCount += 1
                 self.lastMediaErrorLogSummary = [
                     "HTTP/码 \(event.errorStatusCode)",
                     domain.isEmpty ? nil : domain,

@@ -6,6 +6,7 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 import DokiDanmaku
+import DokiVideoEnhance
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -60,7 +61,7 @@ enum PlaybackScreenshotComposer {
         let baseImage: CGImage?
         if let liveFrame {
             baseImage = liveFrame
-        } else if let outputFrame = copyFrameFromAttachedVideoOutput(item: item) {
+        } else if let outputFrame = await captureFrameFromVideoOutput(item: item) {
             baseImage = outputFrame
         } else {
             let generator = AVAssetImageGenerator(asset: item.asset)
@@ -122,7 +123,7 @@ enum PlaybackScreenshotComposer {
             return liveFrame
         }
         guard let item = player.currentItem else { return nil }
-        if let outputFrame = copyFrameFromAttachedVideoOutput(item: item) {
+        if let outputFrame = await captureFrameFromVideoOutput(item: item) {
             return outputFrame
         }
         let generator = AVAssetImageGenerator(asset: item.asset)
@@ -134,17 +135,43 @@ enum PlaybackScreenshotComposer {
     }
 
     @MainActor
-    private static func copyFrameFromAttachedVideoOutput(item: AVPlayerItem) -> CGImage? {
-        guard let output = item.outputs.compactMap({ $0 as? AVPlayerItemVideoOutput }).first else {
-            return nil
+    private static func captureFrameFromVideoOutput(item: AVPlayerItem) async -> CGImage? {
+        let acquired = VideoEnhancementOutputRegistry.acquireVideoOutput(on: item)
+        let output = acquired.output
+        defer {
+            VideoEnhancementOutputRegistry.releaseTemporaryVideoOutput(
+                output,
+                from: item,
+                created: acquired.created,
+                keepAttached: VideoEnhancementStore.shared.hasAnyRequestedEnhancement
+            )
         }
-        let itemTime = item.currentTime()
-        guard itemTime.isValid, !itemTime.isIndefinite else { return nil }
-        guard let buffer = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) else {
-            return nil
+        let maxAttempts = acquired.created ? 4 : 1
+        for attempt in 0..<maxAttempts {
+            let itemTime = item.currentTime()
+            if itemTime.isValid, !itemTime.isIndefinite {
+                let offsets: [Double] = [0, -0.04, 0.04]
+                for delta in offsets {
+                    let t = CMTimeAdd(itemTime, CMTime(seconds: delta, preferredTimescale: 600))
+                    if let buffer = output.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: nil) {
+                        var ciImage = CIImage(cvPixelBuffer: buffer)
+                        if let track = item.tracks.first(where: { $0.assetTrack?.mediaType == .video })?.assetTrack {
+                            let transform = track.preferredTransform
+                            if !transform.isIdentity {
+                                ciImage = ciImage.transformed(by: transform)
+                            }
+                        }
+                        if let cg = ciContext.createCGImage(ciImage, from: ciImage.extent) {
+                            return cg
+                        }
+                    }
+                }
+            }
+            if attempt + 1 < maxAttempts {
+                try? await Task.sleep(for: .milliseconds(30))
+            }
         }
-        let ciImage = CIImage(cvPixelBuffer: buffer)
-        return ciContext.createCGImage(ciImage, from: ciImage.extent)
+        return nil
     }
 
     private static func visibleDanmakuItems(

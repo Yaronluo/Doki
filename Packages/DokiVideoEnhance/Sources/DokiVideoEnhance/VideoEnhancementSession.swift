@@ -27,6 +27,111 @@ public enum VideoEnhancementOutputRegistry {
         item.add(output)
         return output
     }
+
+    /// Borrows an existing `AVPlayerItemVideoOutput` if already attached (e.g. by active
+    /// video enhancement) or attaches a temporary one for one-shot frame capture.
+    @MainActor
+    public static func acquireVideoOutput(on item: AVPlayerItem) -> (output: AVPlayerItemVideoOutput, created: Bool) {
+        if let existing = item.outputs.compactMap({ $0 as? AVPlayerItemVideoOutput }).first {
+            return (existing, false)
+        }
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: preferredPixelBufferAttributes)
+        output.suppressesPlayerRendering = false
+        item.add(output)
+        return (output, true)
+    }
+
+    /// Removes a temporary `AVPlayerItemVideoOutput` after one-shot capture so idle native
+    /// `AVPlayerLayer` playback stays on Apple's zero-copy hardware overlay path.
+    @MainActor
+    public static func releaseTemporaryVideoOutput(
+        _ output: AVPlayerItemVideoOutput,
+        from item: AVPlayerItem,
+        created: Bool,
+        keepAttached: Bool = false
+    ) {
+        guard created, !keepAttached else { return }
+        output.suppressesPlayerRendering = false
+        if item.outputs.contains(where: { $0 === output }) {
+            item.remove(output)
+        }
+    }
+}
+
+/// Pure, testable watchdog that detects `AVPlayerItemVideoOutput` frame starvation
+/// while the audio/media clock keeps advancing, triggering a direct `currentTime`
+/// probe before releasing `suppressesPlayerRendering` back to native `AVPlayerLayer`.
+public enum VideoFrameFreshnessAction: Equatable, Sendable {
+    case healthy
+    case probeCurrentItemTime
+    case fallbackToNativeLayer
+}
+
+public struct VideoFrameFreshnessWatchdog: Sendable {
+    public let probeThresholdSeconds: Double
+    public let fallbackThresholdSeconds: Double
+
+    private var anchorMediaTime: Double?
+    private var didRequestProbe = false
+    public private(set) var isFallbackBypassed = false
+    private var didReportStall = false
+
+    public init(
+        probeThresholdSeconds: Double = 1.2,
+        fallbackThresholdSeconds: Double = 2.0
+    ) {
+        self.probeThresholdSeconds = max(0.3, probeThresholdSeconds)
+        self.fallbackThresholdSeconds = max(self.probeThresholdSeconds + 0.3, fallbackThresholdSeconds)
+    }
+
+    public mutating func reset() {
+        anchorMediaTime = nil
+        didRequestProbe = false
+        isFallbackBypassed = false
+        didReportStall = false
+    }
+
+    public mutating func recordFrameDelivered(mediaTime: Double) {
+        anchorMediaTime = mediaTime.isFinite ? mediaTime : nil
+        didRequestProbe = false
+        isFallbackBypassed = false
+        didReportStall = false
+    }
+
+    /// Evaluates whether the media clock has advanced past the thresholds without
+    /// a new decoded frame arriving.
+    public mutating func evaluateMissingFrame(
+        mediaTime: Double,
+        isPlaying: Bool
+    ) -> (action: VideoFrameFreshnessAction, shouldNotifyStall: Bool) {
+        guard isPlaying, mediaTime.isFinite else {
+            anchorMediaTime = mediaTime.isFinite ? mediaTime : nil
+            didRequestProbe = false
+            return (.healthy, false)
+        }
+        guard let anchor = anchorMediaTime else {
+            anchorMediaTime = mediaTime
+            return (.healthy, false)
+        }
+        let elapsed = mediaTime - anchor
+        if elapsed < 0 {
+            // Backward seek or timeline discontinuity reset.
+            anchorMediaTime = mediaTime
+            didRequestProbe = false
+            return (.healthy, false)
+        }
+        if elapsed >= fallbackThresholdSeconds {
+            isFallbackBypassed = true
+            let notify = !didReportStall
+            didReportStall = true
+            return (.fallbackToNativeLayer, notify)
+        }
+        if elapsed >= probeThresholdSeconds, !didRequestProbe {
+            didRequestProbe = true
+            return (.probeCurrentItemTime, false)
+        }
+        return (.healthy, false)
+    }
 }
 
 /// Manages an on-demand low-power sidecar video enhancement session on top of an existing `AVPlayer`:
@@ -65,6 +170,7 @@ public final class VideoEnhancementSession {
     private var itemMetadataTask: Task<Void, Never>?
     private var lastNoticeKey: String?
     private var watchdog: VideoEnhancementFrameWatchdog
+    private var frameFreshnessWatchdog = VideoFrameFreshnessWatchdog()
     private var smoothedGPUMs: Double?
     private var publishedGPUMs: Double?
     private var lastGPUMsPublishTime: TimeInterval = 0
@@ -125,7 +231,17 @@ public final class VideoEnhancementSession {
     /// Optional callback invoked on tvOS when HDMI HLG display criteria changes.
     public var onDisplayCriteriaChanged: (() -> Void)?
 
+    /// Optional callback invoked when `AVPlayerItemVideoOutput` stops delivering new frames
+    /// while playback audio/media clock continues advancing (automatically releases native layer).
+    public var onVideoFrameStalled: (() -> Void)?
+
     public private(set) var currentDecision: VideoEnhancementRuntimeDecision = .disabled
+
+    /// True when the enhancement overlay temporarily yielded back to native `AVPlayerLayer`
+    /// because `AVPlayerItemVideoOutput` stopped producing new frames while audio kept playing.
+    public var isFallbackBypassedForFrameStall: Bool {
+        frameFreshnessWatchdog.isFallbackBypassed
+    }
 
     /// True when the current asset's video track is true HDR (PQ or HLG).
     /// Used by tvOS dynamic-range matching even when enhancement itself is off.
@@ -236,6 +352,7 @@ public final class VideoEnhancementSession {
         nominalSourceFPS = 24.0
         lastDisplayCriteriaKey = nil
         watchdog.reset()
+        frameFreshnessWatchdog.reset()
         smoothedGPUMs = nil
         publishedGPUMs = nil
         lastGPUMsPublishTime = 0
@@ -249,8 +366,29 @@ public final class VideoEnhancementSession {
         evaluateDecision()
     }
 
+    /// Immediately releases `suppressesPlayerRendering` and hides GPU overlay layers when the
+    /// app enters background / becomes inactive so iOS never blocks Metal submission or leaves
+    /// a frozen frame covering the native player layer on resume.
+    public func suspendForBackground() {
+        frameFreshnessWatchdog.reset()
+        videoOutput?.suppressesPlayerRendering = false
+        hasPresentedActiveFrame = false
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        metalLayer?.isHidden = true
+        displayLayer.isHidden = true
+        CATransaction.commit()
+    }
+
+    public func resumeFromBackground() {
+        frameFreshnessWatchdog.reset()
+        needsRedraw = true
+        evaluateDecision()
+    }
+
     public func resetWatchdogForNewPreset() {
         watchdog.reset()
+        frameFreshnessWatchdog.reset()
         smoothedGPUMs = nil
         publishedGPUMs = nil
         lastGPUMsPublishTime = 0
@@ -304,8 +442,9 @@ public final class VideoEnhancementSession {
             needsRedraw = true
         }
 
-        let useSampleLayer = isViewVisible && decision.usesSampleBufferDisplay && hasPresentedActiveFrame
-        let useMetalLayer = isViewVisible && decision.isRenderingMetal && !decision.usesSampleBufferDisplay && hasPresentedActiveFrame && lastPixelBuffer != nil
+        let stalledFallback = frameFreshnessWatchdog.isFallbackBypassed
+        let useSampleLayer = isViewVisible && !stalledFallback && decision.usesSampleBufferDisplay && hasPresentedActiveFrame
+        let useMetalLayer = isViewVisible && !stalledFallback && decision.isRenderingMetal && !decision.usesSampleBufferDisplay && hasPresentedActiveFrame && lastPixelBuffer != nil
         let isCovering = useSampleLayer || useMetalLayer
 
         // Restore native AVPlayerLayer rendering immediately if we stop covering the video.
@@ -396,35 +535,82 @@ public final class VideoEnhancementSession {
         let lookahead = currentDecision.usesSampleBufferDisplay ? 0.04 : 0.0
         let itemTime = output.itemTime(forHostTime: now + lookahead + max(0, videoOutputLeadSeconds))
         var grabbedNewFrame = false
+        let currentItemSeconds = player?.currentItem?.currentTime().seconds ?? .nan
+
+        func acceptDecodedBuffer(_ buffer: CVPixelBuffer, displayTime: CMTime, fallbackTime: CMTime) {
+            let hdr = MetalVideoEnhancer.isHDR(pixelBuffer: buffer)
+            let sizeChanged = lastPixelBuffer.map {
+                CVPixelBufferGetWidth($0) != CVPixelBufferGetWidth(buffer)
+                    || CVPixelBufferGetHeight($0) != CVPixelBufferGetHeight(buffer)
+            } ?? true
+            if hdr != detectedHDR { detectedHDR = hdr }
+            lastPixelBuffer = buffer
+            let resolvedTime = displayTime.isValid ? displayTime : fallbackTime
+            lastRenderedItemTime = resolvedTime
+            let freshnessSeconds = currentItemSeconds.isFinite ? currentItemSeconds : resolvedTime.seconds
+            frameFreshnessWatchdog.recordFrameDelivered(mediaTime: freshnessSeconds)
+            grabbedNewFrame = true
+            if hdr || sizeChanged {
+                _ = evaluateDecision()
+            }
+        }
 
         if itemTime.isValid && !itemTime.isIndefinite && output.hasNewPixelBuffer(forItemTime: itemTime) {
             var displayTime = CMTime.invalid
             if let buffer = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: &displayTime) {
-                let hdr = MetalVideoEnhancer.isHDR(pixelBuffer: buffer)
-                let sizeChanged = lastPixelBuffer.map {
-                    CVPixelBufferGetWidth($0) != CVPixelBufferGetWidth(buffer)
-                        || CVPixelBufferGetHeight($0) != CVPixelBufferGetHeight(buffer)
-                } ?? true
-                if hdr != detectedHDR { detectedHDR = hdr }
-                lastPixelBuffer = buffer
-                lastRenderedItemTime = displayTime.isValid ? displayTime : itemTime
-                grabbedNewFrame = true
-                if hdr || sizeChanged {
-                    _ = evaluateDecision()
-                }
+                acceptDecodedBuffer(buffer, displayTime: displayTime, fallbackTime: itemTime)
             }
         } else if lastPixelBuffer == nil,
                   let currentTime = player?.currentItem?.currentTime(),
                   currentTime.isValid, !currentTime.isIndefinite,
                   let buffer = output.copyPixelBuffer(forItemTime: currentTime, itemTimeForDisplay: nil) {
-            detectedHDR = MetalVideoEnhancer.isHDR(pixelBuffer: buffer)
-            lastPixelBuffer = buffer
-            lastRenderedItemTime = currentTime
-            grabbedNewFrame = true
-            _ = evaluateDecision()
+            acceptDecodedBuffer(buffer, displayTime: currentTime, fallbackTime: currentTime)
+        } else if isPlaying, lastPixelBuffer != nil {
+            let freshness = frameFreshnessWatchdog.evaluateMissingFrame(
+                mediaTime: currentItemSeconds,
+                isPlaying: isPlaying
+            )
+            switch freshness.action {
+            case .healthy:
+                break
+            case .probeCurrentItemTime:
+                if let currentTime = player?.currentItem?.currentTime(),
+                   currentTime.isValid, !currentTime.isIndefinite {
+                    var displayTime = CMTime.invalid
+                    if let buffer = output.copyPixelBuffer(forItemTime: currentTime, itemTimeForDisplay: &displayTime) {
+                        let resolved = displayTime.isValid ? displayTime : currentTime
+                        if !lastRenderedItemTime.isValid || abs(resolved.seconds - lastRenderedItemTime.seconds) >= 0.015 {
+                            acceptDecodedBuffer(buffer, displayTime: displayTime, fallbackTime: currentTime)
+                        } else {
+                            output.requestNotificationOfMediaDataChange(withAdvanceInterval: 0.03)
+                        }
+                    } else {
+                        output.requestNotificationOfMediaDataChange(withAdvanceInterval: 0.03)
+                    }
+                }
+            case .fallbackToNativeLayer:
+                // Immediately release native AVPlayerLayer rendering so audio-playing video-freeze
+                // never traps the user on a stale Metal/SampleBuffer frame.
+                if videoOutput?.suppressesPlayerRendering == true {
+                    videoOutput?.suppressesPlayerRendering = false
+                }
+                hasPresentedActiveFrame = false
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                metalLayer?.isHidden = true
+                displayLayer.isHidden = true
+                CATransaction.commit()
+                if freshness.shouldNotifyStall {
+                    let callback = onVideoFrameStalled
+                    DispatchQueue.main.async { callback?() }
+                }
+                return
+            }
         }
 
-        guard currentDecision.isRenderingMetal, let pixelBuffer = lastPixelBuffer else {
+        guard !frameFreshnessWatchdog.isFallbackBypassed,
+              currentDecision.isRenderingMetal,
+              let pixelBuffer = lastPixelBuffer else {
             return
         }
         guard grabbedNewFrame || needsRedraw else {
@@ -509,6 +695,7 @@ public final class VideoEnhancementSession {
                     guard let self,
                           self.isActiveSession,
                           self.isViewVisible,
+                          !self.frameFreshnessWatchdog.isFallbackBypassed,
                           self.currentDecision.isRenderingMetal,
                           !self.currentDecision.usesSampleBufferDisplay,
                           let layer = self.metalLayer
@@ -701,6 +888,7 @@ public final class VideoEnhancementSession {
             lastRenderedItemTime = .invalid
             lastHLGEnqueuedTime = .invalid
             hasPresentedActiveFrame = false
+            frameFreshnessWatchdog.reset()
             detectedHDR = false
             detectedProtectedContent = false
             cachedLegibleGroup = nil
@@ -727,6 +915,7 @@ public final class VideoEnhancementSession {
                     Task { @MainActor [weak self] in
                         guard let self else { return }
                         self.lastHLGEnqueuedTime = .invalid
+                        self.frameFreshnessWatchdog.reset()
                         self.needsRedraw = true
                         if self.currentDecision.usesSampleBufferDisplay {
                             self.displayLayer.sampleBufferRenderer.flush()

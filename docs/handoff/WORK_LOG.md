@@ -2,6 +2,18 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-18）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2026-12-27 · VIDEO-FREEZE-FIX-001 · 三端「画面定格但声音继续」系统性根治与自愈链路
+
+- 需求与背景：用户反馈在 iPhone 端关闭画质增强播放部分片源时，偶发视频画面定格不动但声音正常继续变化、需要手动拉进度条才恢复；排查确认问题源于 iOS/macOS 无条件常驻挂载带 `kCVPixelBufferMetalCompatibilityKey` 的 `AVPlayerItemVideoOutput`、HLS 分片边界与去广告 PTS 解析偏差、现有 `SilentStallRescueTracker` 对“音频推进但视频停摆”盲区，以及开启画质增强时 `suppressesPlayerRendering` 缺少帧停更看门狗与 iOS 前后台保护。
+- 核心改动：
+  - **移除常驻 `AVPlayerItemVideoOutput` 副作用（[`IOSPlayerScreen.swift`](../../App/iOS/Player/IOSPlayerScreen.swift)、[`MacPlayerSupportViews.swift`](../../App/macOS/Player/MacPlayerSupportViews.swift)、[`PlaybackScreenshotComposer.swift`](../../App/AppleShared/Playback/PlaybackScreenshotComposer.swift)、[`IOSPlayerFrameBridge.swift`](../../App/iOS/Player/IOSPlayerFrameBridge.swift)、[`VideoEnhancementSession.swift`](../../Packages/DokiVideoEnhance/Sources/DokiVideoEnhance/VideoEnhancementSession.swift)）**：新增 `VideoEnhancementOutputRegistry.acquireVideoOutput` / `releaseTemporaryVideoOutput`，移除 iOS 与 macOS 播放就绪时的无条件挂载，改为仅在手动截图/AI 截帧时短暂按需挂载并在关闭画质增强时立即卸载，让默认播放与 tvOS 一样保持纯原生零拷贝 `AVPlayerLayer` 路径。
+  - **零侵入「有声无画」自动监测与自愈（[`SilentStallDetector.swift`](../../Packages/DokiPlayback/Sources/DokiPlayback/SilentStallDetector.swift)、[`PlayerViewModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/PlayerViewModel.swift)）**：新增 `VideoFreezeRescueTracker`，零渲染侵入监测 `AVPlayerItemTrack.currentVideoFrameRate`（在观测到正常渲染帧率 ≥1 fps 后若音频时钟持续前进但视频帧率跌零 ≥2.5s，即便 `numberOfDroppedVideoFrames == 0` 也能捕获静默解码停摆），同时复用现有 1.5s `accessLog()` 轮询采样 `numberOfDroppedVideoFrames` 并结合新增 `errorLog` 与外部帧时钟硬信号；触发后自动执行正向容差原位微 Seek `refreshVideoPipeline()`（`+50ms`、`toleranceBefore = .zero`、`toleranceAfter = 0.5s`）刷新 VideoToolbox（带 20s 冷却与最多 2 次限流，PiP/后台/AirPlay 自动静默保护）；微 Seek 耗尽且当前代理命中去广告删段时自动关闭本线路去广告并原位重载一次；还原 1.0× 倍速使用 `.timeDomain` 默认路径，仅非 1.0× 启用 `.spectral`。
+  - **HLS 过滤加固、画质增强帧看门狗与三端接线（[`HLSManifestFilter.swift`](../../Packages/DokiPlayback/Sources/DokiPlayback/HLSManifestFilter.swift)、[`VideoEnhancementSession.swift`](../../Packages/DokiVideoEnhance/Sources/DokiVideoEnhance/VideoEnhancementSession.swift)、[`MetalVideoCanvasView.swift`](../../App/AppleShared/Playback/MetalVideoCanvasView.swift)、[`MacPlayerScreen.swift`](../../App/macOS/Player/MacPlayerScreen.swift)、[`PlayerScreen.swift`](../../App/tvOS/Screens/Player/PlayerScreen.swift)）**：`extractFirstMPEGTSPTS` 优先解析视频流 PES（`0xE0...0xEF`）PTS；`VideoEnhancementSession` 新增 `VideoFrameFreshnessWatchdog`（≥1.2s 直接探测 `item.currentTime()`、≥2.0s 立即释放 `suppressesPlayerRendering` 退回原生层并回报 `PlayerViewModel`）；iOS 补齐 `scenePhase == .active`、PiP 状态同步、前后台通知暂停 Metal 与 `AVAudioSession.mediaServicesWereResetNotification` 恢复；三端均记录视频定格自愈诊断日志。
+- 验证：
+  - 共享包主机单测：`DokiAppCore` **285/285**、`DokiPlayback` **63/63**、`DokiVideoEnhance` **17/17**（合计 **365/365** 全绿，覆盖 `VideoFreezeRescueTracker` 实时帧率跌零与丢帧升级/冷却/去广告降级、视频 PES PTS 优先提取、`VideoFrameFreshnessWatchdog`、按需临时 `VideoOutput` 挂卸与 `refreshVideoPipeline` 安全空态）。
+  - 三端定向单测与实看：iOS `DokiiOSTests/PlayModelTests` + `PlaybackIdleTimerTests` **9/9** + iPhone 17 模拟器关闭增强实播截图/5 秒录屏实看（fixture 演示源，画面流畅推进无定格）、macOS `DokiMacTests/PlayModelTests` **15/15**、tvOS `DokiTVTests/TVPlayerAudioAndPanelsTests` **9/9** 全绿。
+  - 收口门禁：`acceptance.py check VIDEO-FREEZE-FIX-001`、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`local-cleanup.sh --check` 全绿。
+
 ## 2026-12-27 · MAC-AI-UI-POLISH-001 · macOS 端全站 AI 按钮与 Muse 风格看板娘聊天页视觉重设计
 
 - 需求与背景：用户截图反馈 macOS 端搜索页「AI 搜索」按钮、看板娘主视图与详情页右侧 `.inspector` 抽屉样式简陋（双层套娃灰框、单色黑星星、窄栏 `DeepSeek...` 硬截断、满屏省略号与扁平灰输入框），并进一步指定聊天页对齐 Muse Mac 端（与 iOS `IOSAIChatView` 同源的居中悬浮头像名牌、渐进边缘羽化、极简哑光气泡与底部悬浮纯白单行胶囊输入框）。

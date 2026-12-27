@@ -43,6 +43,7 @@ struct MacMetalVideoOverlay: NSViewRepresentable {
     let splitPosition: Double
     let isHoldingOriginal: Bool
     let onNotice: (String) -> Void
+    var onVideoFrameStalled: (() -> Void)? = nil
 
     func makeNSView(context: Context) -> MetalHostNSView {
         let view = MetalHostNSView(session: session)
@@ -52,6 +53,7 @@ struct MacMetalVideoOverlay: NSViewRepresentable {
 
     func updateNSView(_ nsView: MetalHostNSView, context: Context) {
         session.onThermalOrBypassNotice = onNotice
+        session.onVideoFrameStalled = onVideoFrameStalled
         session.videoGravity = videoGravity
         session.isFloatingMiniPlayer = isFloatingMiniPlayer
         session.isViewVisible = isVisible
@@ -358,6 +360,7 @@ struct IOSMetalVideoOverlay: UIViewRepresentable {
     let splitPosition: Double
     let isHoldingOriginal: Bool
     let onNotice: (String) -> Void
+    var onVideoFrameStalled: (() -> Void)? = nil
 
     func makeUIView(context: Context) -> MetalHostUIView {
         let view = MetalHostUIView(session: session)
@@ -367,6 +370,7 @@ struct IOSMetalVideoOverlay: UIViewRepresentable {
 
     func updateUIView(_ uiView: MetalHostUIView, context: Context) {
         session.onThermalOrBypassNotice = onNotice
+        session.onVideoFrameStalled = onVideoFrameStalled
         session.videoGravity = videoGravity
         session.isPictureInPicture = isPictureInPicture
         session.isViewVisible = isVisible
@@ -406,6 +410,8 @@ struct IOSMetalVideoOverlay: UIViewRepresentable {
         private var lastSplitPosition = 0.5
         private var lastHoldingOriginal = false
         private var lastAutoThermalProtection = true
+        private var isAppActive = true
+        nonisolated(unsafe) private var appLifecycleObservers: [any NSObjectProtocol] = []
 
         init(session: VideoEnhancementSession) {
             self.session = session
@@ -419,6 +425,47 @@ struct IOSMetalVideoOverlay: UIViewRepresentable {
             }
             metalLayer.frame = bounds
             session.displayLayer.frame = bounds
+            let nc = NotificationCenter.default
+            appLifecycleObservers = [
+                nc.addObserver(
+                    forName: UIApplication.willResignActiveNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        self.isAppActive = false
+                        self.stopDisplayLink()
+                        self.session.suspendForBackground()
+                    }
+                },
+                nc.addObserver(
+                    forName: UIApplication.didEnterBackgroundNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        self.isAppActive = false
+                        self.stopDisplayLink()
+                        self.session.suspendForBackground()
+                    }
+                },
+                nc.addObserver(
+                    forName: UIApplication.didBecomeActiveNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        self.isAppActive = true
+                        self.session.resumeFromBackground()
+                        if self.window != nil && self.session.store.hasAnyRequestedEnhancement && self.session.isViewVisible {
+                            self.startDisplayLinkIfNeeded()
+                        }
+                    }
+                }
+            ]
         }
 
         @available(*, unavailable)
@@ -537,7 +584,7 @@ struct IOSMetalVideoOverlay: UIViewRepresentable {
         }
 
         private func startDisplayLinkIfNeeded() {
-            guard window != nil else { return }
+            guard window != nil, isAppActive else { return }
             let targetRange = session.recommendedFrameRateRange
             if let displayLink {
                 displayLink.preferredFrameRateRange = targetRange
@@ -561,6 +608,9 @@ struct IOSMetalVideoOverlay: UIViewRepresentable {
         }
 
         deinit {
+            for observer in appLifecycleObservers {
+                NotificationCenter.default.removeObserver(observer)
+            }
             displayLink?.invalidate()
         }
     }

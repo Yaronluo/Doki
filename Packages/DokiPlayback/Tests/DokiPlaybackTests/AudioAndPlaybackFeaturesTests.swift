@@ -116,4 +116,123 @@ struct AudioAndPlaybackFeaturesTests {
         #expect(roundTrip.matchDynamicRangeHDROnly == true)
         #expect(roundTrip.showDanmakuEnergyCurve == false)
     }
+
+    @Test("VideoFreezeRescueTracker detects audio-playing video-freeze, enforces cooldown, and escalates through ad-filter fallback")
+    func videoFreezeRescueTrackerEscalation() {
+        var tracker = VideoFreezeRescueTracker(
+            freezeThresholdSeconds: 2.5,
+            recoveryCooldownSeconds: 20.0,
+            maxNudgeAttempts: 2
+        )
+
+        // Healthy playback (even static anime scenes with zero drops) never triggers recovery.
+        for step in 1...6 {
+            let action = tracker.recordProgress(
+                mediaTime: Double(step),
+                deltaWallSeconds: 1.0,
+                isPlaying: true,
+                isUserScrubbing: false,
+                hasPresentedVideo: true,
+                droppedVideoFrames: 0,
+                nominalFPS: 24.0
+            )
+            #expect(action == .none)
+        }
+
+        // Sustained video frame drop burst while media clock advances -> triggers first nudge.
+        #expect(tracker.recordProgress(
+            mediaTime: 7.5, deltaWallSeconds: 1.5, isPlaying: true, isUserScrubbing: false,
+            hasPresentedVideo: true, droppedVideoFrames: 24, nominalFPS: 24.0, usedAdFilterRemoval: true
+        ) == .none)
+        #expect(tracker.recordProgress(
+            mediaTime: 9.0, deltaWallSeconds: 1.5, isPlaying: true, isUserScrubbing: false,
+            hasPresentedVideo: true, droppedVideoFrames: 48, nominalFPS: 24.0, usedAdFilterRemoval: true
+        ) == .attemptVideoNudge)
+
+        // During cooldown, even an external stall signal does not spam seeks.
+        #expect(tracker.recordProgress(
+            mediaTime: 10.5, deltaWallSeconds: 1.5, isPlaying: true, isUserScrubbing: false,
+            hasPresentedVideo: true, droppedVideoFrames: 80, nominalFPS: 24.0,
+            externalVideoFrameStalled: true, usedAdFilterRemoval: true
+        ) == .none)
+
+        // Advance past 20s cooldown -> second nudge via external frame clock stall.
+        #expect(tracker.recordProgress(
+            mediaTime: 31.0, deltaWallSeconds: 20.5, isPlaying: true, isUserScrubbing: false,
+            hasPresentedVideo: true, droppedVideoFrames: 80, nominalFPS: 24.0,
+            externalVideoFrameStalled: true, usedAdFilterRemoval: true
+        ) == .attemptVideoNudge)
+
+        // After exhausting nudge attempts with ad-filter active -> reloadWithoutAdFilter.
+        #expect(tracker.recordProgress(
+            mediaTime: 52.0, deltaWallSeconds: 21.0, isPlaying: true, isUserScrubbing: false,
+            hasPresentedVideo: true, droppedVideoFrames: 80, nominalFPS: 24.0,
+            externalVideoFrameStalled: true, usedAdFilterRemoval: true
+        ) == .reloadWithoutAdFilter)
+
+        // Subsequent stall offers backup source switch once, then stays silent.
+        #expect(tracker.recordProgress(
+            mediaTime: 73.0, deltaWallSeconds: 21.0, isPlaying: true, isUserScrubbing: false,
+            hasPresentedVideo: true, droppedVideoFrames: 80, nominalFPS: 24.0,
+            externalVideoFrameStalled: true, usedAdFilterRemoval: true
+        ) == .offerBackupSourceSwitch)
+        #expect(tracker.recordProgress(
+            mediaTime: 95.0, deltaWallSeconds: 22.0, isPlaying: true, isUserScrubbing: false,
+            hasPresentedVideo: true, droppedVideoFrames: 80, nominalFPS: 24.0,
+            externalVideoFrameStalled: true, usedAdFilterRemoval: true
+        ) == .none)
+    }
+
+    @Test("VideoFreezeRescueTracker ignores clock stalls and applies post-seek grace")
+    func videoFreezeRescueTrackerSeekGrace() {
+        var tracker = VideoFreezeRescueTracker(freezeThresholdSeconds: 2.0, recoveryCooldownSeconds: 10.0)
+        tracker.noteSeek(graceSeconds: 4.0)
+        // Within seek grace window, external stall is suppressed.
+        #expect(tracker.recordProgress(
+            mediaTime: 10.0, deltaWallSeconds: 1.0, isPlaying: true, isUserScrubbing: false,
+            hasPresentedVideo: true, droppedVideoFrames: 0, externalVideoFrameStalled: true
+        ) == .none)
+        #expect(tracker.recordProgress(
+            mediaTime: 11.0, deltaWallSeconds: 1.0, isPlaying: true, isUserScrubbing: false,
+            hasPresentedVideo: true, droppedVideoFrames: 0, externalVideoFrameStalled: true
+        ) == .none)
+        // Clock stopped (mediaTime unchanged) -> ignored by video-only freeze tracker.
+        #expect(tracker.recordProgress(
+            mediaTime: 11.0, deltaWallSeconds: 5.0, isPlaying: true, isUserScrubbing: false,
+            hasPresentedVideo: true, droppedVideoFrames: 60, externalVideoFrameStalled: true
+        ) == .none)
+    }
+
+    @Test("VideoFreezeRescueTracker detects zero liveVideoFrameRate even when droppedVideoFrames stays zero")
+    func videoFreezeRescueTrackerLiveZeroFPSDetection() {
+        var tracker = VideoFreezeRescueTracker(freezeThresholdSeconds: 2.5, recoveryCooldownSeconds: 20.0)
+
+        // Stream that never reports live FPS (stays 0 from the start) must NOT false-trigger.
+        for step in 1...6 {
+            let action = tracker.recordProgress(
+                mediaTime: Double(step), deltaWallSeconds: 1.0, isPlaying: true, isUserScrubbing: false,
+                hasPresentedVideo: true, droppedVideoFrames: 0, liveVideoFrameRate: 0.0
+            )
+            #expect(action == .none)
+        }
+
+        // Once healthy rendering FPS is observed (e.g. 24fps), subsequent drop to 0 fps while
+        // audio/media clock keeps advancing catches silent VideoToolbox freezes automatically.
+        #expect(tracker.recordProgress(
+            mediaTime: 7.0, deltaWallSeconds: 1.0, isPlaying: true, isUserScrubbing: false,
+            hasPresentedVideo: true, droppedVideoFrames: 0, liveVideoFrameRate: 23.98
+        ) == .none)
+        #expect(tracker.recordProgress(
+            mediaTime: 8.0, deltaWallSeconds: 1.0, isPlaying: true, isUserScrubbing: false,
+            hasPresentedVideo: true, droppedVideoFrames: 0, liveVideoFrameRate: 0.0
+        ) == .none)
+        #expect(tracker.recordProgress(
+            mediaTime: 9.0, deltaWallSeconds: 1.0, isPlaying: true, isUserScrubbing: false,
+            hasPresentedVideo: true, droppedVideoFrames: 0, liveVideoFrameRate: 0.0
+        ) == .none)
+        #expect(tracker.recordProgress(
+            mediaTime: 9.6, deltaWallSeconds: 0.6, isPlaying: true, isUserScrubbing: false,
+            hasPresentedVideo: true, droppedVideoFrames: 0, liveVideoFrameRate: 0.0
+        ) == .attemptVideoNudge)
+    }
 }

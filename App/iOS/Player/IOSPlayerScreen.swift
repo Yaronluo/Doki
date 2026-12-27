@@ -88,6 +88,7 @@ struct IOSPlayerScreen: View {
     @State private var pendingSwitchSuccess: (sourceName: String, token: UUID)?
     @State private var refreshedOnce = false
     @State private var refreshedURL: URL?
+    @State private var adFilterBypassedRouteID: UUID?
     @State private var retryError: String?
     @State private var retryTask: Task<Void, Never>?
     @State private var recoveryTask: Task<Void, Never>?
@@ -521,6 +522,15 @@ struct IOSPlayerScreen: View {
                 model.flushPendingWrites()
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)) { _ in
+            guard !isClosing else { return }
+            pictureInPicture.resetAudioForMediaServicesReset()
+            pictureInPicture.prepareAudio()
+            Task { @MainActor in
+                _ = await playerModel.refreshVideoPipeline()
+                showGestureHUD("系统媒体服务已恢复", icon: "arrow.clockwise")
+            }
+        }
         .onChange(of: scrubState.isScrubbing) { _, scrubbing in
             playerModel.setUserScrubbing(scrubbing)
         }
@@ -530,7 +540,8 @@ struct IOSPlayerScreen: View {
         .onChange(of: playerModel.isExternalPlaybackActive) { _, _ in
             syncPlaybackIdleTimer()
         }
-        .onChange(of: pictureInPicture.isActive) { _, _ in
+        .onChange(of: pictureInPicture.isActive) { _, active in
+            playerModel.setPictureInPicture(active)
             syncPlaybackIdleTimer()
         }
         .onChange(of: isClosing) { _, _ in
@@ -1460,7 +1471,6 @@ struct IOSPlayerScreen: View {
                 onReady: { item in
                     guard !isClosing, playerModel.player.currentItem === item else { return }
                     videoPresentationSize = item.presentationSize
-                    frameCapture.attach(to: item)
                     let dur = playerModel.duration > 2 ? playerModel.duration : (activeRoute?.durationSeconds ?? 0)
                     scrubPreview.attach(asset: item.asset, duration: dur, isLive: !dur.isFinite || dur <= 2)
                     playerModel.videoPresentationChanged(true)
@@ -1476,7 +1486,7 @@ struct IOSPlayerScreen: View {
                 session: enhanceSession,
                 videoGravity: videoFill.gravity,
                 isPictureInPicture: pictureInPicture.isActive,
-                isVisible: !isClosing && !showsWaitOverlay && !pictureInPicture.isActive,
+                isVisible: !isClosing && !showsWaitOverlay && !pictureInPicture.isActive && scenePhase == .active,
                 preset: enhanceStore.preset,
                 debandingEnabled: enhanceStore.debandingEnabled,
                 colorStyle: enhanceStore.colorStyle,
@@ -1488,6 +1498,9 @@ struct IOSPlayerScreen: View {
                 isHoldingOriginal: enhanceStore.isHoldingOriginal,
                 onNotice: { notice in
                     showGestureHUD(notice, icon: "thermometer.medium")
+                },
+                onVideoFrameStalled: {
+                    playerModel.reportExternalVideoFrameStall()
                 }
             )
             .allowsHitTesting(false)
@@ -2533,10 +2546,7 @@ struct IOSPlayerScreen: View {
         if model.playbackPreferences.rememberPlaybackSpeed {
             model.playbackPreferences.defaultPlaybackSpeed = speed
         }
-        playerModel.player.defaultRate = Float(speed)
-        if playerModel.phase == .playing {
-            playerModel.player.rate = Float(speed)
-        }
+        playerModel.applyPlaybackRate(Float(speed), applyImmediately: playerModel.phase == .playing)
     }
 
     private static func formatClock(_ seconds: Double) -> String {
@@ -3266,6 +3276,7 @@ struct IOSPlayerScreen: View {
     private func loadMedia(
         route requestedRoute: PlaybackRoute? = nil,
         forceProxy: Bool = false,
+        bypassAdFilter: Bool = false,
         autoRecoveryToken: UUID? = nil
     ) {
         guard let route = requestedRoute ?? activeRoute,
@@ -3342,6 +3353,9 @@ struct IOSPlayerScreen: View {
             scrubState.bufferedEndTime = startAt
         }
         let rememberedProxy = model.directPlaybackOrigins[route.id].map { model.ruleRequiresProxy($0.rule.id) } ?? false
+        let effectiveAdFilterMode: HLSAdFilteringMode = (bypassAdFilter || adFilterBypassedRouteID == route.id)
+            ? .off
+            : model.playbackPreferences.hlsAdFilteringMode
         playerModel.load(
             url: url,
             startAt: startAt,
@@ -3350,7 +3364,7 @@ struct IOSPlayerScreen: View {
             mediaTypeHint: route.mediaType,
             durationHint: route.durationSeconds,
             forceProxy: forceProxy || rememberedProxy || route.requiresMediaProxy,
-            hlsAdFilteringMode: model.playbackPreferences.hlsAdFilteringMode,
+            hlsAdFilteringMode: effectiveAdFilterMode,
             parallelRangeMP4: model.playbackPreferences.parallelRangeMP4,
             preloadedPlaylists: model.takePreloadedPlaylists(for: url),
             sourceReplacement: replacement,
@@ -3379,6 +3393,25 @@ struct IOSPlayerScreen: View {
                 )
                 autoSwitchAfterFailure()
             } : nil,
+            onRequestAdFilterBypassReload: {
+                guard !isClosing, activeRoute?.id == route.id else { return }
+                adFilterBypassedRouteID = route.id
+                model.appendDiagnostic(
+                    stage: "video-freeze",
+                    sourceName: route.sourceDisplayName,
+                    message: "画面疑似定格，已关闭本线路去广告自动重载（编码 \(playerModel.videoCodec ?? "未知")，丢帧 \(playerModel.droppedVideoFrames)，删广告 \(playerModel.proxyAdsRemoved) 段）",
+                    isError: true
+                )
+                showGestureHUD("检测到画面异常，关闭去广告重载中…", icon: "arrow.clockwise")
+                loadMedia(route: route, forceProxy: forceProxy, bypassAdFilter: true)
+            },
+            onVideoFreezeRecovered: { attempt in
+                model.appendDiagnostic(
+                    stage: "video-freeze",
+                    sourceName: route.sourceDisplayName,
+                    message: "检测到画面定格并自动微调恢复（第 \(attempt) 次，编码 \(playerModel.videoCodec ?? "未知")，丢帧 \(playerModel.droppedVideoFrames)，代理 \(playerModel.usingProxy ? "是" : "否")，增强 \(enhanceStore.hasAnyRequestedEnhancement ? enhanceStore.preset.rawValue : "关")）"
+                )
+            },
             onQuality: { report in model.recordSourcePlayback(report, route: route) },
             onCheckpoint: { position, duration, reason in
                 model.recordPlayback(route: route, position: position, duration: duration, reason: reason)
@@ -3645,6 +3678,12 @@ private final class IOSPictureInPicture: NSObject, AVPictureInPictureControllerD
     @ObservationIgnored private weak var host: UIView?
     @ObservationIgnored private var onFailure: ((String) -> Void)?
 
+    func resetAudioForMediaServicesReset() {
+        audioTask?.cancel()
+        audioTask = nil
+        audioReady = false
+    }
+
     func prepareAudio() {
         guard audioTask == nil, !audioReady else { return }
         audioTask = Task { @MainActor [weak self] in
@@ -3774,20 +3813,12 @@ private struct IOSPlaybackTransitionBackdrop: View {
 
 @MainActor
 private final class IOSPlayerFrameCapture {
-    private weak var item: AVPlayerItem?
-    private var output: AVPlayerItemVideoOutput?
     private lazy var imageContext = CIContext(options: [.cacheIntermediates: false])
 
-    func attach(to item: AVPlayerItem) {
-        guard self.item !== item else { return }
-        detach()
-        let output = VideoEnhancementOutputRegistry.ensureVideoOutput(on: item)
-        self.item = item
-        self.output = output
-    }
-
+    /// Reads a frame ONLY if an `AVPlayerItemVideoOutput` is already attached (e.g. active
+    /// video enhancement). Never permanently attaches a Metal output during plain native playback.
     func image(for item: AVPlayerItem) -> UIImage? {
-        guard self.item === item, let output,
+        guard let output = item.outputs.compactMap({ $0 as? AVPlayerItemVideoOutput }).first,
               let buffer = output.copyPixelBuffer(forItemTime: item.currentTime(), itemTimeForDisplay: nil)
         else { return nil }
         var frame = CIImage(cvPixelBuffer: buffer)
@@ -3801,12 +3832,7 @@ private final class IOSPlayerFrameCapture {
         return UIImage(cgImage: rendered)
     }
 
-    func detach() {
-        // Do NOT remove `output` from `item`: `VideoEnhancementOutputRegistry.ensureVideoOutput`
-        // shares that output instance with `VideoEnhancementSession`.
-        output = nil
-        item = nil
-    }
+    func detach() {}
 }
 
 enum IOSPlayerCanvasGesture {

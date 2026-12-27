@@ -92,6 +92,7 @@ struct MacPlayerScreen: View {
 
     @State private var refreshedOnce = false
     @State private var refreshedURL: URL?
+    @State private var adFilterBypassedRouteID: UUID?
     @State private var retryError: String?
     @State private var retryTask: Task<Void, Never>?
     @State private var recoveryTask: Task<Void, Never>?
@@ -968,6 +969,9 @@ struct MacPlayerScreen: View {
                         isHoldingOriginal: enhanceStore.isHoldingOriginal,
                         onNotice: { notice in
                             showToast(notice)
+                        },
+                        onVideoFrameStalled: {
+                            playerModel.reportExternalVideoFrameStall()
                         }
                     )
                     .allowsHitTesting(false)
@@ -3235,6 +3239,7 @@ struct MacPlayerScreen: View {
         route requestedRoute: PlaybackRoute? = nil,
         switchToken: UUID? = nil,
         forceProxy: Bool = false,
+        bypassAdFilter: Bool = false,
         autoRecoveryToken: UUID? = nil
     ) {
         guard let route = requestedRoute ?? activeRoute else { return }
@@ -3315,6 +3320,9 @@ struct MacPlayerScreen: View {
             }
         }
         let rememberedProxy = model.directPlaybackOrigins[route.id].map { model.ruleRequiresProxy($0.rule.id) } ?? false
+        let effectiveAdFilterMode: HLSAdFilteringMode = (bypassAdFilter || adFilterBypassedRouteID == route.id)
+            ? .off
+            : model.playbackPreferences.hlsAdFilteringMode
         playerModel.load(
             url: url,
             startAt: startAt,
@@ -3323,7 +3331,7 @@ struct MacPlayerScreen: View {
             mediaTypeHint: route.mediaType,
             durationHint: route.durationSeconds,
             forceProxy: forceProxy || rememberedProxy || route.requiresMediaProxy,
-            hlsAdFilteringMode: model.playbackPreferences.hlsAdFilteringMode,
+            hlsAdFilteringMode: effectiveAdFilterMode,
             parallelRangeMP4: model.playbackPreferences.parallelRangeMP4,
             preloadedPlaylists: model.takePreloadedPlaylists(for: url),
             sourceReplacement: replacement,
@@ -3351,6 +3359,25 @@ struct MacPlayerScreen: View {
                 )
                 autoSwitchAfterFailure()
             } : nil,
+            onRequestAdFilterBypassReload: {
+                guard activeRoute?.id == route.id else { return }
+                adFilterBypassedRouteID = route.id
+                model.appendDiagnostic(
+                    stage: "video-freeze",
+                    sourceName: route.sourceDisplayName,
+                    message: "画面疑似定格，已关闭本线路去广告自动重载（编码 \(playerModel.videoCodec ?? "未知")，丢帧 \(playerModel.droppedVideoFrames)，删广告 \(playerModel.proxyAdsRemoved) 段）",
+                    isError: true
+                )
+                showToast("检测到画面异常，关闭去广告重载中…")
+                loadMedia(route: route, forceProxy: forceProxy, bypassAdFilter: true)
+            },
+            onVideoFreezeRecovered: { attempt in
+                model.appendDiagnostic(
+                    stage: "video-freeze",
+                    sourceName: route.sourceDisplayName,
+                    message: "检测到画面定格并自动微调恢复（第 \(attempt) 次，编码 \(playerModel.videoCodec ?? "未知")，丢帧 \(playerModel.droppedVideoFrames)，代理 \(playerModel.usingProxy ? "是" : "否")，增强 \(enhanceStore.hasAnyRequestedEnhancement ? enhanceStore.preset.rawValue : "关")）"
+                )
+            },
             onQuality: { report in model.recordSourcePlayback(report, route: route) },
             onCheckpoint: { position, duration, reason in
                 model.recordPlayback(route: route, position: position, duration: duration, reason: reason)

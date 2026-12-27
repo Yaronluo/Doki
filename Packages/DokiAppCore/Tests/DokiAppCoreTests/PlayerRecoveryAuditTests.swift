@@ -503,4 +503,22 @@ struct PlayerRecoveryAuditTests {
         }
         #expect(model.episodeSourceChecks[ruleRetry.id]?.status == .sampled)
     }
+
+    @Test func playerViewModelVideoFreezeHooksAndRefreshPipelineStaySafeWhenIdle() async {
+        let vm = PlayerViewModel()
+        #expect(vm.droppedVideoFrames == 0)
+        #expect(vm.videoFreezeRecoveryCount == 0)
+
+        // Reporting an external video stall or manually refreshing without an active item is a safe no-op.
+        vm.reportExternalVideoFrameStall()
+        let refreshed = await vm.refreshVideoPipeline()
+        #expect(!refreshed)
+        #expect(vm.videoFreezeRecoveryCount == 0)
+
+        // Rate clamping works for both 1.0x native default and >1.0x spectral rates.
+        vm.applyPlaybackRate(1.0, applyImmediately: false)
+        #expect(abs(vm.player.defaultRate - 1.0) < 0.001)
+        vm.applyPlaybackRate(1.75, applyImmediately: false)
+        #expect(abs(vm.player.defaultRate - 1.75) < 0.001)
+    }
 }

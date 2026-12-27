@@ -69,6 +69,7 @@ struct PlayerScreen: View {
     @State private var pendingSwitchSuccess: (sourceName: String, token: UUID)?
     @State private var showingFailureRecovery = false
     @State private var refreshedURL: URL?
+    @State private var adFilterBypassedRouteID: UUID?
     @State private var refreshedOnce = false
     @State private var retryError: String?
     @State private var retryTask: Task<Void, Never>?
@@ -441,6 +442,9 @@ struct PlayerScreen: View {
             enhanceSession.onDisplayCriteriaChanged = {
                 displayCriteriaRevision &+= 1
             }
+            enhanceSession.onVideoFrameStalled = {
+                playerModel.reportExternalVideoFrameStall()
+            }
             // Re-apply any criteria that were already ready before the callback
             // was attached (the session may have produced its first frame during
             // the representable's first update).
@@ -540,6 +544,7 @@ struct PlayerScreen: View {
             activeWatchAlongCue = nil
             idleTimer.release()
             enhanceSession.onDisplayCriteriaChanged = nil
+            enhanceSession.onVideoFrameStalled = nil
             handleHoldFastForward(false)
             cancelTVSourceResolveTask()
             showsPlaybackDiagnostics = false
@@ -2007,6 +2012,7 @@ struct PlayerScreen: View {
         route: PlaybackRoute,
         startAt requestedStartAt: Double? = nil,
         forceProxy: Bool = false,
+        bypassAdFilter: Bool = false,
         autoRecoveryToken: UUID? = nil
     ) {
         guard let url = (route.id == currentRoute.id ? refreshedURL : nil) ?? route.mediaURL ?? (route.isRealSourcePreview ? nil : model.demoMediaURL) else { return }
@@ -2090,6 +2096,9 @@ struct PlayerScreen: View {
             sourceName: route.sourceDisplayName,
             message: "加载\(EpisodeDisplayFormatter.shortLabel(sort: route.displaySort))（\(url.pathExtension.isEmpty ? "stream" : url.pathExtension.lowercased())）"
         )
+        let effectiveAdFilterMode: HLSAdFilteringMode = (bypassAdFilter || adFilterBypassedRouteID == route.id)
+            ? .off
+            : model.playbackPreferences.hlsAdFilteringMode
         playerModel.load(
             url: url,
             startAt: startAt,
@@ -2098,7 +2107,7 @@ struct PlayerScreen: View {
             mediaTypeHint: route.mediaType,
             durationHint: route.durationSeconds,
             forceProxy: forceProxy || rememberedProxy || route.requiresMediaProxy,
-            hlsAdFilteringMode: model.playbackPreferences.hlsAdFilteringMode,
+            hlsAdFilteringMode: effectiveAdFilterMode,
             parallelRangeMP4: model.playbackPreferences.parallelRangeMP4,
             preloadedPlaylists: model.takePreloadedPlaylists(for: url),
             sourceReplacement: replacement,
@@ -2128,6 +2137,25 @@ struct PlayerScreen: View {
                 model.showToast("检测到异常短片（\(Int(shortDuration)) s），尝试切换其他线路")
                 autoSwitchAfterFailure()
             } : nil,
+            onRequestAdFilterBypassReload: {
+                guard currentRoute.id == route.id else { return }
+                adFilterBypassedRouteID = route.id
+                model.appendDiagnostic(
+                    stage: "video-freeze",
+                    sourceName: route.sourceDisplayName,
+                    message: "画面疑似定格，已关闭本线路去广告自动重载（编码 \(playerModel.videoCodec ?? "未知")，丢帧 \(playerModel.droppedVideoFrames)，删广告 \(playerModel.proxyAdsRemoved) 段）",
+                    isError: true
+                )
+                model.showToast("检测到画面异常，关闭去广告重载中…")
+                loadMedia(route: route, startAt: playerModel.playbackPosition, forceProxy: forceProxy, bypassAdFilter: true)
+            },
+            onVideoFreezeRecovered: { attempt in
+                model.appendDiagnostic(
+                    stage: "video-freeze",
+                    sourceName: route.sourceDisplayName,
+                    message: "检测到画面定格并自动微调恢复（第 \(attempt) 次，编码 \(playerModel.videoCodec ?? "未知")，丢帧 \(playerModel.droppedVideoFrames)，代理 \(playerModel.usingProxy ? "是" : "否")，增强 \(enhanceStore.hasAnyRequestedEnhancement ? enhanceStore.preset.rawValue : "关")）"
+                )
+            },
             onQuality: { report in model.recordSourcePlayback(report, route: route) },
             onCheckpoint: { position, duration, reason in
                 model.recordPlayback(route: route, position: position, duration: duration, reason: reason)
