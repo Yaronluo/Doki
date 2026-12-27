@@ -22,6 +22,7 @@
 
 <p>
   <a href="#必看如何解锁完整功能与最佳体验">完整体验配置</a> ·
+  <a href="#懒得手动折腾一键交给你的-ai-全自动配好">一键交给 AI 配置</a> ·
   <a href="#开箱缺失版-vs-完整配置版对照">两版本对照</a> ·
   <a href="#界面预览">界面预览</a> ·
   <a href="#特色功能一览">特色功能</a> ·
@@ -52,7 +53,34 @@
 - **为什么不内置 TMDB / 弹弹play / AI 密钥与公共中继？** — 这些上游服务的免费接口额度与 Cloudflare Relay 流量均按个人账号严格限流，AI 大模型 API 更是按 Token 实时计费。一旦把作者个人密钥打进公开包或开源仓库，很快会被爬刷耗尽甚至封禁，导致所有人都无法正常使用。
 - **为什么不内置公共账号或官方云同步服务器？** — 你的 Bangumi 追番记录、AI 对话记忆与个人 API Key 均属于隐私数据；Doki 不设任何官方中转服务器，所有凭据只保存在你自己的 Apple 系统钥匙串中，跨端同步（`SyncServer`）也完全由你自己掌控。
 
-按推荐顺序只需约 **3–5 分钟** 即可一次配齐（所有密钥与账号令牌均只保存在设备系统钥匙串，完全由你自己掌控）：
+### 懒得手动折腾？一键交给你的 AI 全自动配好
+
+如果你不想自己一步步查文档、部署服务或折腾构建配置，可以**直接把整个配置流程交给你的 AI 助手 / AI 编程工具**（支持 **Claude Code、Codex、Antigravity、Cursor、Gemini CLI** 等）：
+
+- **已有安装包、只想配好即用**：把下方提示词直接发给任意 AI，它会按你的设备一步步带你拿齐 TMDB / 弹弹play / Bangumi / AI 密钥与片源订阅，并逐项核对连通。
+- **想要真正「全自动满血私享版」（推荐）**：在本地 `git clone https://github.com/Yaronluo/Doki.git` 后用本地 AI Agent 打开仓库，直接粘贴下方提示词——AI 会自动帮你生成 `0600` 私密配置、部署免费 **Cloudflare Worker Relay**、按需部署 **`SyncServer` v4** 跨端同步，并把你的私人配置安全编译打包进本机 Mac App（或准备好 Xcode 一键真机安装到 iPhone / Apple TV），打开就是**零手填的满血完整版**。
+
+点击代码块右上角 **Copy**，直接粘贴给你的 AI 即可开工：
+
+```text
+请先阅读这个仓库的 README.md、CONTRIBUTING.md、docs/SETUP.md、docs/build-config.example.json 和 SyncServer/README.md，作为我的专属配置管家，帮我把 Doki 完整版全部配好。
+
+开始前请先问我 3 个简短问题，再按我的选择全程带我/帮我自动完成：
+1. 我是「已经装好 App，只需带我配齐片源 + TMDB + 弹弹play + Bangumi + AI 密钥」，还是「希望你自动帮我部署免费 Cloudflare Relay / 可选 SyncServer v4，并直接从源码编译打包内置我私人配置的满血版 App」？
+2. 我会在哪些设备上使用（Apple Silicon Mac / iPhone / Apple TV）？
+3. 我是否已有 Cloudflare 账号（用于免费 Relay 加速）、VPS（用于可选跨端同步 SyncServer）以及想接入的 AI 模型（DeepSeek / OpenAI / Claude / Gemini / Ollama）？
+
+执行要求：
+- 凡是需要我在网页注册/申请免费密钥（TMDB API Read Access Token、弹弹play AppId/AppSecret、Bangumi 账号、AI API Key）或登录的步骤，给我直达链接与最简操作指引，等我完成后再继续下一步。
+- 如果是本地仓库自动化配置：所有密钥只写入权限 0600 且已被 .gitignore 忽略的 .env、.local/doki-relay.json、.local/build-config.json 与 .local/Signing.xcconfig，严禁在日志/对话中回显明文密钥或提交到 git；按仓库内置脚本（scripts/cloudflare/deploy-relay.py、upload-relay-secrets.py --check、xcodegen generate、scripts/mac-lane.sh install-personal --launch 等）完成部署、编译与连通性校验。
+- 每完成一步都帮我确认是否生效，直到全部功能就绪。
+```
+
+> **安全提醒**：如果使用**网页版公共 AI 聊天**，请只让 AI 指导步骤，**不要在聊天框里粘贴你的真实 API Key、Token 或服务器密码**；若使用**本机 AI 编程工具（Claude Code / Codex / Antigravity / Cursor 等）**，可让 AI 先生成好 `.env` / `.local/build-config.json` 模板，你自己在本地编辑器填入密钥后再让 AI 运行部署与打包脚本。
+
+---
+
+如果想自己手动一步步配置，按下方推荐顺序只需约 **3–5 分钟** 即可一次配齐（所有密钥与账号令牌均只保存在设备系统钥匙串，完全由你自己掌控）：
 
 ### 第 1 步（核心必配 · Release 包已预置）· 添加在线片源订阅 → 解锁在线追番播放
 

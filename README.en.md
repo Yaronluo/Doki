@@ -22,6 +22,7 @@
 
 <p>
   <a href="#read-first-how-to-unlock-the-full-doki-experience">Full-Experience Setup</a> ·
+  <a href="#let-your-ai-agent-set-everything-up-for-you">One-Click AI Setup</a> ·
   <a href="#out-of-the-box-incomplete-vs-fully-configured">Version Comparison</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#why-doki">Why Doki</a> ·
@@ -52,7 +53,34 @@ Opening **Doki** feels like stepping into a private anime theater built just for
 - **Why not bundle TMDB / DanDanPlay / AI keys or a shared public relay?** — Free-tier API quotas and Cloudflare Relay limits are tied to personal accounts, and LLM APIs bill per token. Embedding personal keys into an open-source repo or public installer would quickly exhaust quotas or trigger bans, breaking the experience for everyone.
 - **Why no official account or public sync server?** — Your Bangumi watchlist, AI chat memories, and API keys are private. Doki has zero official backend servers — all credentials stay solely in your Apple Keychain, and optional cross-device sync (`SyncServer`) remains 100% under your control.
 
-Follow these steps in order — it takes roughly **3–5 minutes** to set everything up (all API keys and tokens stay strictly in your device's system Keychain):
+### Let Your AI Agent Set Everything Up for You
+
+Don't want to configure everything manually? You can **hand the entire setup to your AI assistant or coding agent** (**Claude Code, Codex, Antigravity, Cursor, Gemini CLI**, etc.):
+
+- **Already installed a Release build?** Paste the prompt below into any AI assistant and it will walk you step-by-step through TMDB, DanDanPlay, Bangumi, AI API keys, and source subscriptions, checking each service along the way.
+- **Want a fully automated personal build (Recommended):** Clone the repo (`git clone https://github.com/Yaronluo/Doki.git`), open it with your local AI coding agent, and paste the prompt below. Your agent can create private `0600` configs, deploy your free **Cloudflare Worker Relay**, optionally set up **`SyncServer` v4**, and build/install a personal Mac app (or prep Xcode for your iPhone/Apple TV) with your own private relay pre-bundled — ready to launch with **zero manual typing inside the app**.
+
+Click **Copy** in the top-right corner and paste it straight to your AI:
+
+```text
+Please read README.en.md, CONTRIBUTING.md, docs/SETUP.md, docs/build-config.example.json, and SyncServer/README.md in this repository, and act as my dedicated setup assistant to configure the full Doki experience from start to finish.
+
+Before doing anything, ask me 3 quick questions, then handle or guide the rest end to end:
+1. Do I want guided in-app setup for an already-installed build (sources + TMDB + DanDanPlay + Bangumi + AI key), OR full local automation (deploy my own free Cloudflare Worker Relay / optional SyncServer v4 and build a personal app with my private config embedded)?
+2. Which devices will I use (Apple Silicon Mac / iPhone / Apple TV)?
+3. Do I already have a Cloudflare account (for the free Relay), a VPS (for optional SyncServer cross-device sync), and which AI provider do I want to use (DeepSeek / OpenAI / Claude / Gemini / local Ollama)?
+
+Execution rules:
+- For any step that requires me to sign up or grab free keys in a browser (TMDB API Read Access Token, DanDanPlay AppId/AppSecret, Bangumi account, AI API key), give me direct links and the shortest exact steps, then wait for me before moving on.
+- For automated local setup: write secrets only to git-ignored, chmod 0600 local files (.env, .local/doki-relay.json, .local/build-config.json, .local/Signing.xcconfig). Never echo raw secrets in logs/chat or commit them to git. Use the repository's built-in scripts (scripts/cloudflare/deploy-relay.py, upload-relay-secrets.py --check, xcodegen generate, scripts/mac-lane.sh install-personal --launch, etc.) to deploy, build, and verify connectivity.
+- Verify each step with me until every feature is up and running.
+```
+
+> **Security Tip**: If you use a **hosted web chatbot**, let it guide you step by step and **never paste your live API keys, tokens, or server passwords into the chat**. With a **local coding agent** (Claude Code, Codex, Antigravity, Cursor, etc.), have the agent generate the `0600` `.env` / `.local/build-config.json` templates, fill in your secrets locally yourself, and then let the agent run the deploy and build scripts.
+
+---
+
+Or if you prefer setting things up manually, follow the steps below in order — it takes roughly **3–5 minutes** (all API keys and tokens stay strictly in your device's system Keychain):
 
 ### Step 1 (Essential · Pre-configured in Releases) · Add an Online Source Subscription → Unlock Streaming Playback
 
