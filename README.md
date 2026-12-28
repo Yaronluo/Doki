@@ -233,25 +233,6 @@ https://raw.githubusercontent.com/Yaronluo/doki-sources/main/doki-sources.json
   </tr>
 </table>
 
-<details>
-<summary><b>展开查看更多实机精选（iPhone 京都动画厂牌画幕 &amp; Apple TV 紫罗兰永恒花园 4K 详情）</b></summary>
-<br />
-<table>
-  <tr>
-    <td width="30%" align="center">
-      <img src="docs/assets/screenshots/ios-studio-kyoani.jpg" alt="iPhone 京都动画厂牌画幕" width="100%" />
-      <br />
-      <sub><b>iPhone 动画厂牌画幕</b> · 柔焦氛围画幕与 16:9 镇社代表作横滑展卷</sub>
-    </td>
-    <td width="70%" align="center">
-      <img src="docs/assets/screenshots/tv-detail-violet.jpg" alt="Apple TV 紫罗兰永恒花园影院详情" width="100%" />
-      <br />
-      <sub><b>Apple TV 经典影院详情</b> · 无字 4K 剧照与大屏沉浸排版，像翻开一本会动的画册</sub>
-    </td>
-  </tr>
-</table>
-</details>
-
 ---
 
 ## 特色功能一览

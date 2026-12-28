@@ -233,25 +233,6 @@ https://raw.githubusercontent.com/Yaronluo/doki-sources/main/doki-sources.json
   </tr>
 </table>
 
-<details>
-<summary><b>More Real-Data Highlights (iPhone Kyoto Animation Hall &amp; Apple TV Violet Evergarden 4K Detail)</b></summary>
-<br />
-<table>
-  <tr>
-    <td width="30%" align="center">
-      <img src="docs/assets/screenshots/ios-studio-kyoani.jpg" alt="iPhone Kyoto Animation Studio Hall" width="100%" />
-      <br />
-      <sub><b>iPhone Studio Hall</b> · Soft-blurred brand mist &amp; 16:9 widescreen signature works carousel</sub>
-    </td>
-    <td width="70%" align="center">
-      <img src="docs/assets/screenshots/tv-detail-violet.jpg" alt="Apple TV Violet Evergarden Cinema Detail" width="100%" />
-      <br />
-      <sub><b>Apple TV Cinema Detail</b> · Textless 4K stills with effortless living-room typography</sub>
-    </td>
-  </tr>
-</table>
-</details>
-
 ---
 
 ## Why Doki
