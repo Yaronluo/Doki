@@ -206,7 +206,7 @@ struct SubjectDetailView: View {
                     subject: subject,
                     episode: targetEpisode,
                     content: item,
-                    synopsisOverride: model.displaySynopsis(for: subject),
+                    synopsisOverride: model.rawDisplaySynopsis(for: subject),
                     taglineOverride: model.displayTagline(for: subject),
                     episodeTitleOverride: targetEpisode.map { model.displayEpisodeTitle(for: $0, subjectID: subject.id) },
                     episodeSynopsisOverride: targetEpisode.map { model.displayEpisodeSynopsis(for: $0, subjectID: subject.id) },
@@ -218,7 +218,7 @@ struct SubjectDetailView: View {
             guard model.ai.autoTranslateForeignMetadata,
                   model.ai.isActiveProviderReady,
                   let subject else { return }
-            let rawSyn = model.displaySynopsis(for: subject)
+            let rawSyn = model.rawDisplaySynopsis(for: subject)
             let glossary = TVAITranslationHelper.glossary(for: subject)
             if AITranslationLanguageDetector.needsTranslation(rawSyn),
                model.ai.cachedTranslation(entityType: .subjectSynopsis, entityID: subject.id, sourceText: rawSyn) == nil {
@@ -231,8 +231,8 @@ struct SubjectDetailView: View {
             }
             if !episodes.isEmpty, !model.ai.hasAttemptedSeasonTranslation(subjectID: subject.id) {
                 let tuples = episodes.map { ep -> (id: String, title: String, synopsis: String?) in
-                    let t = model.displayEpisodeTitle(for: ep, subjectID: subject.id)
-                    let s = model.displayEpisodeSynopsis(for: ep, subjectID: subject.id)
+                    let t = model.rawDisplayEpisodeTitle(for: ep, subjectID: subject.id)
+                    let s = model.rawDisplayEpisodeSynopsis(for: ep, subjectID: subject.id)
                     return (id: ep.id, title: t, synopsis: s.isEmpty ? nil : s)
                 }
                 let status = model.ai.seasonEpisodeTranslationStatus(subjectID: subject.id, episodes: tuples)
@@ -451,16 +451,9 @@ struct SubjectDetailView: View {
             focusTop: all ? nil : (kind == .recommendations ? 540 : 160), items: visible)
         if kind == .episodes, !all, let subject {
             section.header = AnyView(VStack(alignment: .leading, spacing: 0) {
-                let rawSyn = model.displaySynopsis(for: subject)
-                let displayedSyn = TVAITranslationHelper.displayedText(
-                    ai: model.ai,
-                    entityType: .subjectSynopsis,
-                    entityID: subject.id,
-                    sourceText: rawSyn
-                )
                 DetailAboutView(
                     subject: subject,
-                    synopsis: displayedSyn,
+                    synopsis: model.displaySynopsis(for: subject),
                     tagline: model.displayTagline(for: subject),
                     airingLabel: {
                         // Only surface TMDB when Bangumi still looks “not on air”.
@@ -504,13 +497,7 @@ struct SubjectDetailView: View {
             return episodes.map { episode in
                 let still = model.episodeStillURL(subjectID: subjectID, episode: episode)
                 let watched = model.isWatched(episode), fraction = model.fraction(for: episode)
-                let baseTitle = model.displayEpisodeTitle(for: episode, subjectID: subjectID)
-                let baseSynopsis = model.displayEpisodeSynopsis(for: episode, subjectID: subjectID)
-                let displayTitle = model.ai.displayedEpisodeTitle(
-                    episodeID: episode.id,
-                    originalTitle: baseTitle,
-                    originalSynopsis: baseSynopsis.isEmpty ? nil : baseSynopsis
-                )
+                let displayTitle = model.displayEpisodeTitle(for: episode, subjectID: subjectID)
                 let titleSuffix = displayTitle.isEmpty ? "" : " · \(displayTitle)"
                 return TVWallItem(id: episode.id, label: "第 \(episode.sort.formatted()) 话\(titleSuffix)\(watched ? "，已看完" : "")", menu: [
                     TVWallCommand(title: "本集详情", action: { selectedEpisodeID = episode.id; reading = .episode }),

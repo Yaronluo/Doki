@@ -164,9 +164,6 @@ struct MacCalendarView: View {
     @State private var filter: MacBroadcastFilter = .all
     @State private var measuredWidth: CGFloat?
     @State private var activeMonitorSubjectID: String?
-    @State private var inspectedSubjectID: String?
-    @State private var inspectedDay: Date?
-    @State private var showInspector = false
     @Namespace private var dayRailNamespace
 
     private var viewMode: MacBroadcastViewMode {
@@ -235,14 +232,6 @@ struct MacCalendarView: View {
             return match
         }
         return cueSubjects.first ?? visibleSubjects.first ?? allDaySubjects.first
-    }
-
-    private var inspectedSubject: Subject? {
-        if let inspectedSubjectID,
-           let match = model.subject(id: inspectedSubjectID) ?? allDaySubjects.first(where: { $0.id == inspectedSubjectID }) {
-            return match
-        }
-        return activeMonitorSubject
     }
 
     private var horizonMarkers: [MacBroadcastHorizonMarker] {
@@ -316,9 +305,6 @@ struct MacCalendarView: View {
                                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
                                         activeMonitorSubjectID = subject.id
                                     }
-                                },
-                                onInspect: { subject in
-                                    openInspector(for: subject, on: selectedDay)
                                 }
                             )
                         }
@@ -329,13 +315,9 @@ struct MacCalendarView: View {
                             model: model,
                             columns: weekMatrixColumns,
                             selectedDay: selectedDay,
-                            inspectedSubjectID: showInspector ? inspectedSubject?.id : nil,
                             effectiveWidth: effectiveWidth,
                             onSelectDay: { day in
                                 selectDay(day)
-                            },
-                            onInspectSubject: { subject, day in
-                                openInspector(for: subject, on: day)
                             }
                         )
                     }
@@ -362,20 +344,6 @@ struct MacCalendarView: View {
                 lightStrength: 0.26,
                 darkStrength: 0.48
             )
-        }
-        .inspector(isPresented: $showInspector) {
-            MacBroadcastInspectorPanel(
-                model: model,
-                subject: inspectedSubject,
-                day: inspectedDay ?? selectedDay,
-                isToday: Calendar.current.isDate(inspectedDay ?? selectedDay, inSameDayAs: referenceToday),
-                onClose: {
-                    withAnimation(reduceMotion ? nil : MacMotion.snappy) {
-                        showInspector = false
-                    }
-                }
-            )
-            .inspectorColumnWidth(min: 280, ideal: 310, max: 350)
         }
         .macImmersiveScrollChrome(title: "放送")
         .toolbar {
@@ -417,7 +385,6 @@ struct MacCalendarView: View {
                         helpText: "结合当前放送日程向 \(model.ai.activePersona.name) 提问 (⌘J)",
                         accessibilityIdentifier: "calendar-ask-ai"
                     ) {
-                        showInspector = false
                         let ctx = broadcastAIContext()
                         if let openAIContext {
                             openAIContext(ctx)
@@ -428,23 +395,6 @@ struct MacCalendarView: View {
                 }
                 .sharedBackgroundVisibility(.hidden)
                 ToolbarItemGroup(placement: .primaryAction) {
-                    Button {
-                        withAnimation(reduceMotion ? nil : MacMotion.snappy) {
-                            if !showInspector {
-                                NotificationCenter.default.post(name: .dokiMacCloseAIContextDrawer, object: nil)
-                                if inspectedSubjectID == nil {
-                                    inspectedSubjectID = activeMonitorSubject?.id
-                                    inspectedDay = selectedDay
-                                }
-                            }
-                            showInspector.toggle()
-                        }
-                    } label: {
-                        Label("快检抽屉", systemImage: "sidebar.right")
-                    }
-                    .help(showInspector ? "隐藏放送快检 (空格)" : "展开放送快检 (空格)")
-                    .accessibilityIdentifier("calendar-inspector-toggle")
-
                     moreMenu
                 }
             }
@@ -469,7 +419,6 @@ struct MacCalendarView: View {
                         helpText: "结合当前放送日程向 \(model.ai.activePersona.name) 提问 (⌘J)",
                         accessibilityIdentifier: "calendar-ask-ai"
                     ) {
-                        showInspector = false
                         let ctx = broadcastAIContext()
                         if let openAIContext {
                             openAIContext(ctx)
@@ -491,16 +440,6 @@ struct MacCalendarView: View {
         .onKeyPress(.rightArrow) {
             stepSelectedDay(by: 1)
         }
-        .onKeyPress(.space) {
-            withAnimation(reduceMotion ? nil : MacMotion.snappy) {
-                if !showInspector && inspectedSubjectID == nil {
-                    inspectedSubjectID = activeMonitorSubject?.id
-                    inspectedDay = selectedDay
-                }
-                showInspector.toggle()
-            }
-            return .handled
-        }
         .onKeyPress(characters: CharacterSet(charactersIn: "tT")) { _ in
             selectDay(referenceToday)
             return .handled
@@ -516,11 +455,6 @@ struct MacCalendarView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("calendar-root")
-        .onReceive(NotificationCenter.default.publisher(for: .dokiMacCloseCalendarInspector)) { _ in
-            if showInspector {
-                showInspector = false
-            }
-        }
         .onAppear {
             postVisibleBroadcastAIContext()
         }
@@ -689,7 +623,7 @@ struct MacCalendarView: View {
 
             Divider()
 
-            Label("快捷键：←/→ 切日 · ⌘1-7 直达 · 空格 快检", systemImage: "keyboard")
+            Label("快捷键：←/→ 切日 · ⌘1-7 直达 · T 回到今天", systemImage: "keyboard")
                 .disabled(true)
             Label("时刻基准：北京时间 (UTC+8)", systemImage: "clock")
                 .disabled(true)
@@ -727,11 +661,7 @@ struct MacCalendarView: View {
                                     display: model.calendarAiringDisplay(for: subject, on: selectedDay),
                                     daypart: section.daypart,
                                     isFollowed: model.calendarIsFollowed(subject),
-                                    isSelectedForInspect: showInspector && inspectedSubject?.id == subject.id,
-                                    synopsis: MacCatalogLogic.normalizedSynopsis(model.displaySynopsis(for: subject)),
-                                    onInspect: {
-                                        openInspector(for: subject, on: selectedDay)
-                                    }
+                                    synopsis: MacCatalogLogic.normalizedSynopsis(model.displaySynopsis(for: subject))
                                 )
                             }
                             if row.items.count < colCount {
@@ -875,15 +805,6 @@ struct MacCalendarView: View {
     private func selectDay(_ day: Date) {
         withAnimation(reduceMotion ? nil : MacMotion.snappy) {
             model.selectCalendarDay(day)
-        }
-    }
-
-    private func openInspector(for subject: Subject, on day: Date) {
-        withAnimation(reduceMotion ? nil : MacMotion.snappy) {
-            inspectedSubjectID = subject.id
-            inspectedDay = day
-            activeMonitorSubjectID = subject.id
-            showInspector = true
         }
     }
 

@@ -165,8 +165,6 @@ struct MacCatalogView: View {
     @Environment(\.dokiReduceMotion) private var reduceMotion
 
     @State private var measuredWidth: CGFloat?
-    @State private var showInspector = false
-    @State private var inspectedSubjectID: String?
 
     private var browser: CatalogLibraryModel { model.catalogBrowser }
 
@@ -176,13 +174,6 @@ struct MacCatalogView: View {
             loadedCount: browser.subjects.count,
             reportedTotal: browser.reportedTotal
         )
-    }
-
-    private var inspectedSubject: Subject? {
-        if let id = inspectedSubjectID {
-            return browser.subjects.first(where: { $0.id == id }) ?? model.subject(id: id)
-        }
-        return browser.subjects.first
     }
 
     private var listMode: Bool {
@@ -263,36 +254,13 @@ struct MacCatalogView: View {
         .background {
             MacCatalogAmbientBackdrop(subject: browser.subjects.first)
         }
-        .inspector(isPresented: $showInspector) {
-            MacCatalogQuickInspector(
-                model: model,
-                subject: inspectedSubject,
-                onStep: { delta in stepInspectedSubject(by: delta) },
-                onClose: {
-                    withAnimation(reduceMotion ? nil : MacMotion.snappy) {
-                        showInspector = false
-                    }
-                }
-            )
-            .inspectorColumnWidth(min: 280, ideal: 310, max: 350)
-        }
         .macImmersiveScrollChrome(title: "番剧库")
         .toolbar {
             ToolbarSpacer(.flexible)
             ToolbarItemGroup(placement: .primaryAction) {
                 viewModePicker
-                inspectorToggleButton
                 moreMenu
             }
-        }
-        .onKeyPress(.space) {
-            withAnimation(reduceMotion ? nil : MacMotion.snappy) {
-                if !showInspector && inspectedSubjectID == nil {
-                    inspectedSubjectID = browser.subjects.first?.id
-                }
-                showInspector.toggle()
-            }
-            return .handled
         }
         .accessibilityIdentifier("catalog-root")
         .onAppear {
@@ -305,25 +273,6 @@ struct MacCatalogView: View {
         .onChange(of: activeGridColumns) { _, value in
             browser.setColumns(value)
         }
-    }
-
-    private func openInspector(for subject: Subject) {
-        inspectedSubjectID = subject.id
-        if reduceMotion {
-            showInspector = true
-        } else {
-            withAnimation(MacMotion.snappy) {
-                showInspector = true
-            }
-        }
-    }
-
-    private func stepInspectedSubject(by delta: Int) {
-        let items = browser.subjects
-        guard !items.isEmpty else { return }
-        let currentIndex = items.firstIndex(where: { $0.id == inspectedSubject?.id }) ?? 0
-        let nextIndex = (currentIndex + delta + items.count) % items.count
-        inspectedSubjectID = items[nextIndex].id
     }
 
     // MARK: - Header & Toolbar
@@ -358,21 +307,6 @@ struct MacCatalogView: View {
 
             Spacer(minLength: 0)
         }
-    }
-
-    private var inspectorToggleButton: some View {
-        Button {
-            withAnimation(reduceMotion ? nil : MacMotion.snappy) {
-                if !showInspector && inspectedSubjectID == nil {
-                    inspectedSubjectID = browser.subjects.first?.id
-                }
-                showInspector.toggle()
-            }
-        } label: {
-            Label("快速预览", systemImage: "sidebar.right")
-        }
-        .help(showInspector ? "隐藏快速预览 (空格)" : "打开快速预览 (空格)")
-        .accessibilityIdentifier("catalog-inspector-toggle")
     }
 
     private var viewModePicker: some View {
@@ -799,9 +733,7 @@ struct MacCatalogView: View {
                         height: metrics.height,
                         model: model,
                         isFollowed: isFollowed(subject),
-                        followBadgeTitle: explicitFollowBadgeTitle(for: subject),
-                        isInspected: showInspector && inspectedSubject?.id == subject.id,
-                        onInspect: { openInspector(for: subject) }
+                        followBadgeTitle: explicitFollowBadgeTitle(for: subject)
                     )
                 }
                 Spacer(minLength: 0)

@@ -865,19 +865,42 @@ public final class AppModel {
         }
         return episodeStillRecords[subjectID]?.tagline
     }
-    /// Promotional tagline shown on the subject detail page when TMDB provides one.
-    public func displayTagline(for subject: Subject) -> String? {
+    /// Raw Bangumi / TMDB promotional tagline without AI translation overlay.
+    /// Used as the canonical `sourceText` for AI translation pills and cache hashing.
+    public func rawDisplayTagline(for subject: Subject) -> String? {
         tmdbTagline(for: subject.id)
+    }
+    /// Promotional tagline shown on the subject detail page when TMDB provides one,
+    /// transparently surfacing any active cached AI Chinese translation.
+    public func displayTagline(for subject: Subject) -> String? {
+        guard let raw = rawDisplayTagline(for: subject) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              AITranslationLanguageDetector.needsTranslation(trimmed, shortTitleMode: true) else {
+            return raw
+        }
+        if ai.isShowingTranslatedMetadata(
+            entityType: .subjectTagline,
+            entityID: subject.id,
+            sourceText: trimmed
+        ),
+           let translated = ai.cachedTranslation(
+            entityType: .subjectTagline,
+            entityID: subject.id,
+            sourceText: trimmed
+           )?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !translated.isEmpty {
+            return translated
+        }
+        return raw
     }
     public func tmdbAiringKind(for subjectID: String) -> TMDBAiring.Kind? {
         guard let subject = subject(id: subjectID) else { return nil }
         return episodeStillRecords[subjectID]?.airing?.kind(subjectEpisodeCount: subject.totalEpisodes)
     }
-    /// Display synopsis (Chinese-first): Bangumi Chinese stays primary; when Bangumi
-    /// is empty/「暂无简介」or non-Chinese (e.g. Japanese), prefers Chinese TMDB
-    /// overview (season/movie first, then whole-show), falling back to Bangumi original
-    /// when neither source has Chinese.
-    public func displaySynopsis(for subject: Subject) -> String {
+    /// Raw Chinese-first synopsis across Bangumi and TMDB (without AI translation overlay).
+    /// Used as the canonical `sourceText` for AI translation pills, cache hashing, and TMDB enrichment.
+    public func rawDisplaySynopsis(for subject: Subject) -> String {
         let record = episodeStillRecords[subject.id]
         let season = tmdbSeasonOverviewBySubject[subject.id] ?? record?.subjectOverview
         let show = tmdbShowOverviewBySubject[subject.id] ?? record?.showOverview
@@ -887,6 +910,34 @@ public final class AppModel {
             chineseSeason: season,
             showOverview: show
         )
+    }
+    /// Display synopsis (Chinese-first): Bangumi Chinese stays primary; when Bangumi
+    /// is empty/「暂无简介」or non-Chinese (e.g. Japanese), prefers Chinese TMDB
+    /// overview (season/movie first, then whole-show), and transparently surfaces
+    /// any active cached AI Chinese translation across all browse/calendar/search/detail views.
+    public func displaySynopsis(for subject: Subject) -> String {
+        let raw = rawDisplaySynopsis(for: subject)
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed != "暂无简介",
+              trimmed != "暂无介绍",
+              AITranslationLanguageDetector.needsTranslation(trimmed) else {
+            return raw
+        }
+        if ai.isShowingTranslatedMetadata(
+            entityType: .subjectSynopsis,
+            entityID: subject.id,
+            sourceText: trimmed
+        ),
+           let translated = ai.cachedTranslation(
+            entityType: .subjectSynopsis,
+            entityID: subject.id,
+            sourceText: trimmed
+           )?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !translated.isEmpty {
+            return translated
+        }
+        return raw
     }
     /// TMDB localized episode overview for a Bangumi episode id, if fetched.
     public func tmdbEpisodeOverview(subjectID: String, episodeID: Int) -> String? {
@@ -904,23 +955,62 @@ public final class AppModel {
         }
         return episodeStillRecords[subjectID]?.episodeTitles[episodeID]
     }
-    /// Display episode synopsis: complements Bangumi `desc` and TMDB `overview`,
-    /// preferring whichever provides better Chinese plot text and falling back mutually.
-    public func displayEpisodeSynopsis(for episode: Episode, subjectID: String? = nil) -> String {
+    /// Raw episode synopsis complementing Bangumi `desc` and TMDB `overview`
+    /// without AI translation overlay.
+    public func rawDisplayEpisodeSynopsis(for episode: Episode, subjectID: String? = nil) -> String {
         let resolvedSubjectID = subjectID ?? episode.subjectID
         let tmdb = episode.isProvisional
             ? nil
             : tmdbEpisodeOverview(subjectID: resolvedSubjectID, episodeID: episode.bgmEpisodeId)
         return SynopsisText.preferredEpisodeSynopsis(bangumi: episode.synopsis, tmdb: tmdb)
     }
-    /// Display episode title: complements Bangumi `name_cn`/`name` and TMDB `name`,
-    /// preferring real Chinese titles over generic placeholders or raw Japanese/English.
-    public func displayEpisodeTitle(for episode: Episode, subjectID: String? = nil) -> String {
+    /// Raw episode title complementing Bangumi `name_cn`/`name` and TMDB `name`
+    /// without AI translation overlay.
+    public func rawDisplayEpisodeTitle(for episode: Episode, subjectID: String? = nil) -> String {
         let resolvedSubjectID = subjectID ?? episode.subjectID
         let tmdb = episode.isProvisional
             ? nil
             : tmdbEpisodeTitle(subjectID: resolvedSubjectID, episodeID: episode.bgmEpisodeId)
         return SynopsisText.preferredEpisodeTitle(bangumi: episode.title, tmdb: tmdb)
+    }
+    /// Display episode synopsis: complements Bangumi `desc` and TMDB `overview`,
+    /// preferring whichever provides better Chinese plot text and transparently
+    /// surfacing any active cached AI Chinese translation.
+    public func displayEpisodeSynopsis(for episode: Episode, subjectID: String? = nil) -> String {
+        let baseSynopsis = rawDisplayEpisodeSynopsis(for: episode, subjectID: subjectID)
+        let trimmedSynopsis = baseSynopsis.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedSynopsis.isEmpty else { return baseSynopsis }
+        let baseTitle = rawDisplayEpisodeTitle(for: episode, subjectID: subjectID)
+        let needsCheck = AITranslationLanguageDetector.needsTranslation(trimmedSynopsis)
+            || AITranslationLanguageDetector.needsTranslation(
+                baseTitle,
+                shortTitleMode: true,
+                allowSingleEnglishWord: true
+            )
+        guard needsCheck else { return baseSynopsis }
+        return ai.displayedEpisodeSynopsis(
+            episodeID: episode.id,
+            originalTitle: baseTitle,
+            originalSynopsis: baseSynopsis
+        )
+    }
+    /// Display episode title: complements Bangumi `name_cn`/`name` and TMDB `name`,
+    /// preferring real Chinese titles and transparently surfacing any active cached
+    /// AI Chinese translation across detail, player, and queue surfaces.
+    public func displayEpisodeTitle(for episode: Episode, subjectID: String? = nil) -> String {
+        let baseTitle = rawDisplayEpisodeTitle(for: episode, subjectID: subjectID)
+        let baseSynopsis = rawDisplayEpisodeSynopsis(for: episode, subjectID: subjectID)
+        let needsCheck = AITranslationLanguageDetector.needsTranslation(
+            baseTitle,
+            shortTitleMode: true,
+            allowSingleEnglishWord: true
+        ) || (!baseSynopsis.isEmpty && AITranslationLanguageDetector.needsTranslation(baseSynopsis))
+        guard needsCheck else { return baseTitle }
+        return ai.displayedEpisodeTitle(
+            episodeID: episode.id,
+            originalTitle: baseTitle,
+            originalSynopsis: baseSynopsis.isEmpty ? nil : baseSynopsis
+        )
     }
     /// Publish overview into the observed map so preview/detail refresh without
     /// observing progressive still-image merges.

@@ -2,6 +2,22 @@ import Foundation
 import Testing
 @testable import DokiAppCore
 import DokiCore
+import DokiAI
+
+private final class MockBangumiSubjectTransport: BangumiTransport, @unchecked Sendable {
+    private let handler: @Sendable (URLRequest) async throws -> BangumiHTTPResult
+    init(handler: @escaping @Sendable (URLRequest) async throws -> BangumiHTTPResult) {
+        self.handler = handler
+    }
+    func send(_ request: URLRequest) async throws -> BangumiHTTPResult {
+        try await handler(request)
+    }
+}
+
+private struct MockBangumiTransportFactory: BangumiTransportFactory {
+    let transport: any BangumiTransport
+    func makeTransport() -> any BangumiTransport { transport }
+}
 
 private actor EnrichmentResponseGate {
     private var continuation: CheckedContinuation<Void, Never>?
@@ -45,7 +61,9 @@ struct SubjectEnrichmentModelTests {
             .appendingPathComponent("App/SharedResources", isDirectory: true)
     }
 
-    private func makeModel() -> (
+    private func makeModel(
+        bangumiTransport: (any BangumiTransport)? = nil
+    ) -> (
         suite: String,
         defaults: UserDefaults,
         environment: PlatformEnvironment,
@@ -53,7 +71,13 @@ struct SubjectEnrichmentModelTests {
     ) {
         let suite = "com.doki.subject-enrichment.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
-        let environment = PlatformEnvironment.testing(
+        let environment = bangumiTransport.map {
+            PlatformEnvironment.testing(
+                credentials: InMemoryCredentialStore(),
+                resourceDirectory: Self.sharedResourcesURL,
+                transportFactory: MockBangumiTransportFactory(transport: $0)
+            )
+        } ?? PlatformEnvironment.testing(
             credentials: InMemoryCredentialStore(),
             resourceDirectory: Self.sharedResourcesURL
         )
@@ -75,7 +99,8 @@ struct SubjectEnrichmentModelTests {
     private func makeSubject(
         id: Int,
         synopsis: String,
-        title: String = "简称测试"
+        title: String = "简称测试",
+        totalEpisodes: Int = 12
     ) -> Subject {
         Subject(
             id: "bgm-\(id)",
@@ -91,7 +116,7 @@ struct SubjectEnrichmentModelTests {
             backdropAsset: nil,
             accentHex: "#FF2D55",
             rating: nil,
-            totalEpisodes: 12,
+            totalEpisodes: totalEpisodes,
             weekday: 1,
             broadcastTime: "",
             followState: .watching,
@@ -313,5 +338,180 @@ struct SubjectEnrichmentModelTests {
         #expect(await counter.value() == 2)
         #expect(model.displaySynopsis(for: subject) == "重试后成功的中文简介。")
         #expect(model.synopsisEnrichmentSettledIDs.contains(subject.id))
+    }
+
+    @Test func unmappedCalendarSubjectFallsBackToBangumiDetailForSynopsisAndEpisodes() async throws {
+        let bgmID = Int.random(in: 1_000_000...9_999_999)
+        let bgmCounter = EnrichmentRequestCounter()
+        let bgmPayload = try JSONSerialization.data(withJSONObject: [
+            "id": bgmID,
+            "type": 2,
+            "name": "宝可梦动画图鉴 第六季 云岫寻踪",
+            "name_cn": "宝可梦动画图鉴 第六季 云岫寻踪",
+            "summary": "《宝可梦动画图鉴》第六季即将和大家见面！亲爱的训练家，做好准备吧。",
+            "date": "2026-10-12",
+            "eps": 10,
+            "platform": "WEB",
+            "tags": [["name": "奇幻", "count": 20], ["name": "冒险", "count": 15]],
+        ])
+        let transport = MockBangumiSubjectTransport { request in
+            _ = await bgmCounter.increment()
+            return BangumiHTTPResult(data: bgmPayload, statusCode: 200, headers: [:])
+        }
+
+        let (suite, defaults, _, model) = makeModel(bangumiTransport: transport)
+        defer { cleanup(model, suite: suite, defaults: defaults) }
+
+        let subject = makeSubject(
+            id: bgmID,
+            synopsis: "暂无简介",
+            title: "宝可梦动画图鉴 第六季 云岫寻踪",
+            totalEpisodes: 0
+        )
+        model.catalogSubjects[subject.id] = subject
+        // TMDB is configured, but this subject has NO TMDB mapping (returns nil).
+        model.directTMDB = DirectTMDBClient(token: "synthetic", http: DirectHTTP { request, _ in
+            .init(data: Data(), status: 404, url: request.url!)
+        }, artworkMap: { _ in nil })
+
+        #expect(model.needsChineseSynopsis(for: subject))
+        await model.enrichSubjectMetadataIfNeeded(subject.id)
+
+        #expect(await bgmCounter.value() == 1)
+        let updated = try #require(model.subject(id: subject.id))
+        #expect(model.displaySynopsis(for: updated) == "《宝可梦动画图鉴》第六季即将和大家见面！亲爱的训练家，做好准备吧。")
+        #expect(updated.totalEpisodes == 10)
+        #expect(updated.genres.contains("奇幻"))
+        #expect(model.synopsisEnrichmentSettledIDs.contains(subject.id))
+        #expect(!model.needsChineseSynopsis(for: updated))
+    }
+
+    @Test func missingSynopsisEnrichesFromBangumiEvenWithoutTMDBConfigured() async throws {
+        let bgmID = Int.random(in: 1_000_000...9_999_999)
+        let bgmCounter = EnrichmentRequestCounter()
+        let bgmPayload = try JSONSerialization.data(withJSONObject: [
+            "id": bgmID,
+            "type": 2,
+            "name": "测试新番",
+            "name_cn": "测试新番",
+            "summary": "没有配置 TMDB 时也能从 Bangumi 补齐的中文简介。",
+            "date": "2026-04-01",
+            "eps": 12,
+        ])
+        let transport = MockBangumiSubjectTransport { _ in
+            _ = await bgmCounter.increment()
+            return BangumiHTTPResult(data: bgmPayload, statusCode: 200, headers: [:])
+        }
+
+        let (suite, defaults, _, model) = makeModel(bangumiTransport: transport)
+        defer { cleanup(model, suite: suite, defaults: defaults) }
+        model.directTMDB = nil
+
+        let subject = makeSubject(id: bgmID, synopsis: "暂无简介")
+        model.catalogSubjects[subject.id] = subject
+
+        #expect(model.needsChineseSynopsis(for: subject))
+        await model.enrichSubjectMetadataIfNeeded(subject.id)
+
+        #expect(await bgmCounter.value() == 1)
+        let updated = try #require(model.subject(id: subject.id))
+        #expect(model.displaySynopsis(for: updated) == "没有配置 TMDB 时也能从 Bangumi 补齐的中文简介。")
+        #expect(!model.needsChineseSynopsis(for: updated))
+    }
+
+    @Test func displayHelpersSurfaceCachedAITranslationsGloballyAndRespectToggle() async throws {
+        let (suite, defaults, _, model) = makeModel()
+        defer { cleanup(model, suite: suite, defaults: defaults) }
+
+        let bgmID = Int.random(in: 1_000_000...9_999_999)
+        let jpSynopsis = "魔法の世界で少女たちが不思議な冒険を繰り広げる物語です。"
+        let jpTagline = "奇跡の物語が始まる"
+        let subject = makeSubject(id: bgmID, synopsis: jpSynopsis)
+        model.catalogSubjects[subject.id] = subject
+        model.tmdbTaglineBySubject[subject.id] = jpTagline
+
+        let ep = Episode(
+            id: "ep-\(bgmID)-1",
+            bgmEpisodeId: bgmID * 10 + 1,
+            subjectID: subject.id,
+            number: 1,
+            sort: 1,
+            title: "旅立ちの朝",
+            synopsis: "主人公が故郷を離れ、新しい仲間と出会う。",
+            durationSeconds: 1440,
+            airDate: nil,
+            availability: .available
+        )
+
+        // Seed AI translation cache directly (same store/keys used by Detail page translation).
+        let synKey = AICompanionModel.translationKey(
+            entityType: .subjectSynopsis,
+            entityID: subject.id,
+            sourceText: jpSynopsis
+        )
+        let tagKey = AICompanionModel.translationKey(
+            entityType: .subjectTagline,
+            entityID: subject.id,
+            sourceText: jpTagline
+        )
+        let epSource = "\(ep.title)\n---\n\(ep.synopsis)"
+        let epJSON = try String(
+            data: JSONEncoder().encode(
+                AITranslationEpisodeResult(
+                    id: ep.id,
+                    title: "启程之晨",
+                    synopsis: "主角离开故乡，与新伙伴相遇。"
+                )
+            ),
+            encoding: .utf8
+        )!
+        model.userDB.upsertAITranslation(
+            entityType: AITranslationEntityType.subjectSynopsis.rawValue,
+            entityID: subject.id,
+            sourceHash: AITranslationLanguageDetector.sourceHash(for: jpSynopsis),
+            translatedText: "在魔法世界中，少女们展开奇妙冒险的故事。"
+        )
+        model.userDB.upsertAITranslation(
+            entityType: AITranslationEntityType.subjectTagline.rawValue,
+            entityID: subject.id,
+            sourceHash: AITranslationLanguageDetector.sourceHash(for: jpTagline),
+            translatedText: "奇迹的故事就此开启"
+        )
+        model.userDB.upsertAITranslation(
+            entityType: AITranslationEntityType.episodeMeta.rawValue,
+            entityID: ep.id,
+            sourceHash: AITranslationLanguageDetector.sourceHash(for: epSource),
+            translatedText: epJSON
+        )
+        model.ai.translationCacheRevision &+= 1
+        _ = (synKey, tagKey)
+
+        // 1. Default display helpers return translated Chinese globally (outside Detail too).
+        #expect(model.displaySynopsis(for: subject) == "在魔法世界中，少女们展开奇妙冒险的故事。")
+        #expect(model.displayTagline(for: subject) == "奇迹的故事就此开启")
+        #expect(model.displayEpisodeTitle(for: ep, subjectID: subject.id) == "启程之晨")
+        #expect(model.displayEpisodeSynopsis(for: ep, subjectID: subject.id) == "主角离开故乡，与新伙伴相遇。")
+
+        // 2. Raw helpers still return original foreign text so Detail translation pills stay visible & hash-aligned.
+        #expect(model.rawDisplaySynopsis(for: subject) == jpSynopsis)
+        #expect(model.rawDisplayTagline(for: subject) == jpTagline)
+        #expect(model.rawDisplayEpisodeTitle(for: ep, subjectID: subject.id) == "旅立ちの朝")
+        #expect(model.rawDisplayEpisodeSynopsis(for: ep, subjectID: subject.id) == "主人公が故郷を離れ、新しい仲間と出会う。")
+
+        // 3. Toggling back to original immediately switches displaySynopsis back to Japanese everywhere.
+        model.ai.toggleMetadataTranslationDisplay(
+            entityType: .subjectSynopsis,
+            entityID: subject.id,
+            sourceText: jpSynopsis
+        )
+        #expect(model.displaySynopsis(for: subject) == jpSynopsis)
+
+        // 4. Toggling again restores Chinese translation.
+        model.ai.toggleMetadataTranslationDisplay(
+            entityType: .subjectSynopsis,
+            entityID: subject.id,
+            sourceText: jpSynopsis
+        )
+        #expect(model.displaySynopsis(for: subject) == "在魔法世界中，少女们展开奇妙冒险的故事。")
     }
 }

@@ -863,6 +863,27 @@ public final class AICompanionModel {
         return translated.title
     }
 
+    public func displayedEpisodeSynopsis(
+        episodeID: String,
+        originalTitle: String,
+        originalSynopsis: String
+    ) -> String {
+        let trimmed = originalSynopsis.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return originalSynopsis }
+        let source = Self.episodeSourceKeyText(title: originalTitle, synopsis: originalSynopsis)
+        let key = Self.translationKey(entityType: .episodeMeta, entityID: episodeID, sourceText: source)
+        guard !showingOriginalTranslationKeys.contains(key),
+              let translated = cachedEpisodeTranslation(
+                episodeID: episodeID,
+                originalTitle: originalTitle,
+                originalSynopsis: originalSynopsis
+              )?.synopsis?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !translated.isEmpty else {
+            return originalSynopsis
+        }
+        return translated
+    }
+
     public func seasonEpisodeTranslationStatus(
         subjectID: String,
         episodes: [(id: String, title: String, synopsis: String?)]

@@ -11,7 +11,6 @@ extension Notification.Name {
     static let dokiMacToggleAIContextDrawer = Notification.Name("doki.mac.toggleAIContextDrawer")
     static let dokiMacOpenAIContext = Notification.Name("doki.mac.openAIContext")
     static let dokiMacCloseAIContextDrawer = Notification.Name("doki.mac.closeAIContextDrawer")
-    static let dokiMacCloseCalendarInspector = Notification.Name("doki.mac.closeCalendarInspector")
     static let dokiMacSetVisibleAIContext = Notification.Name("doki.mac.setVisibleAIContext")
 }
 
@@ -48,7 +47,6 @@ final class MacAICompanionHostState {
     }
 
     func openContextDrawer(_ context: AIPageContext) {
-        NotificationCenter.default.post(name: .dokiMacCloseCalendarInspector, object: nil)
         if isShowingMainChat && mainChatPath.isEmpty {
             isShowingMainChat = false
         }

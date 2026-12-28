@@ -2,6 +2,24 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-21）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2026-12-28 · MAC-INSPECTOR-SYNOPSIS-TRANS-001 · 移除 macOS 侧边快检/快速预览、补齐放送卡片 Bangumi 简介兜底与全站 AI 译文回显
+
+- 需求与根因：
+  1. 用户要求移除仅 macOS 存在的放送页「放送快检」与番剧库「快速预览」侧边抽屉（保留看板娘 AI 抽屉与播放器抽屉）。
+  2. 放送页卡片偶发不显示简介、详情页却有简介：Bangumi `/calendar` 不含 `summary`/`eps`/`tags`，而 `SubjectEnrichmentModel.enrichSubjectMetadataIfNeeded` 此前只查 TMDB 且未配 TMDB 时直接跳过，对无 TMDB 映射的新番/国漫/短片直接 settle 从不回退 Bangumi `/v0/subjects/{id}`。
+  3. 外语番在详情页翻译成中文后退出外部仍显示外语：此前仅三端详情页手工读取 `ai.cachedTranslation`，而全站外部列表/放送/搜索/播放器调用的 `AppModel.displaySynopsis`/`displayTagline`/`displayEpisodeTitle`/`displayEpisodeSynopsis` 未接通 AI 译文缓存。
+- 核心改动：
+  - **移除 macOS 侧边快检与快速预览（[`MacCalendarView.swift`](../../App/macOS/Screens/MacCalendarView.swift)、[`MacBroadcastDeskComponents.swift`](../../App/macOS/Screens/MacBroadcastDeskComponents.swift)、[`MacCatalogView.swift`](../../App/macOS/Screens/MacCatalogView.swift)、[`MacCatalogInspector.swift`](../../App/macOS/Screens/MacCatalogInspector.swift)、[`MacRootView.swift`](../../App/macOS/MacRootView.swift)）**：删除 `MacBroadcastInspectorPanel`、`MacCatalogQuickInspector`、顶栏 `sidebar.right` 切换钮、卡片悬停预览钮、右键「快速预览」项、空格键快检快捷键与 `.dokiMacCloseCalendarInspector` 通知；保留海报卡组件 `MacCatalogCleanPosterCard`，并将放送页「一周矩」卡片由“单击快检/双击进详情”改为单击直达详情。
+  - **放送/列表简介 Bangumi 兜底（[`SubjectEnrichmentModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/SubjectEnrichmentModel.swift)）**：在现有单飞 + 4 并发门控内改为「TMDB 优先 → Bangumi `/v0/subjects/{id}` 兜底」；当 TMDB 不可用、无映射或无中文简介且本地条目仍缺简介时自动请求 Bangumi 详情并通过 `mergeCatalog` 持久化至内存与 SQLite（同步补齐总话数与标签）。
+  - **全站 AI 译文自动回显（[`AppModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AppModel.swift)、[`AICompanionModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AICompanionModel.swift)、[`MacSubjectDetailView.swift`](../../App/macOS/Screens/MacSubjectDetailView.swift)、[`MacSubjectDetailComponents.swift`](../../App/macOS/Screens/MacSubjectDetailComponents.swift)、[`IOSSubjectDetailView.swift`](../../App/iOS/Screens/IOSSubjectDetailView.swift)、[`SubjectDetailView.swift`](../../App/tvOS/Screens/Subject/SubjectDetailView.swift)、[`CalendarView.swift`](../../App/tvOS/Screens/Calendar/CalendarView.swift)）**：新增 `rawDisplaySynopsis`/`rawDisplayTagline`/`rawDisplayEpisodeTitle`/`rawDisplayEpisodeSynopsis` 作为详情页翻译胶囊的规范原文来源，升级默认 `display*` 出口对外语文本自动叠加活跃 AI 译文（中文原文零 SQLite 查表且不订阅 `translationCacheRevision`）；`AICompanionModel` 补齐 `displayedEpisodeSynopsis`；tvOS 放送页 `headerRevision` 纳入 `displaySynopsis`。
+  - **单测补充（[`SubjectEnrichmentModelTests.swift`](../../Packages/DokiAppCore/Tests/DokiAppCoreTests/SubjectEnrichmentModelTests.swift)）**：新增无 TMDB 映射回退 Bangumi 补齐简介/话数/标签、无 TMDB 配置直接 Bangumi 补齐、以及 `display*`/`rawDisplay*` 联动 AI 译文与原文切换 3 组主机单测。
+- 验证：
+  - 主机单测：`python3 scripts/acceptance.py test MAC-INSPECTOR-SYNOPSIS-TRANS-001 --host`（`DokiAppCore` **296/296** 全绿）。
+  - macOS：`scripts/mac-lane.sh --task MAC-INSPECTOR-SYNOPSIS-TRANS-001 verify --skip-opt-in -- -only-testing:DokiMacTests/BrowseModelTests -only-testing:DokiMacTests/BrowseRenderingSnapshotTests` **30/30** 全绿；`cua-driver` 后台启动真实联网 Debug `Doki.app` 实看 5 张实图（`01-calendar-top.png` 放送顶栏与监视器无快检钮、`03-foreign-translated-detail.png` 实测 AI 翻译英文简介并保留「已译 · 看原文」切换、`04-calendar-after-translate.png` 返回放送页确认「宝可梦动画图鉴 第六季 云岫寻踪」自动补齐 `全 10 话` + 中文简介且刚翻译的英文番卡片直接显示中文简介、`05-catalog.png` 番剧库顶栏无快速预览钮）。
+  - iOS：`scripts/ios-lane.sh --task MAC-INSPECTOR-SYNOPSIS-TRANS-001 verify --skip-build --skip-opt-in -- -only-testing:DokiiOSTests/AICompanionIOSTests -only-testing:DokiiOSTests/BrowseModelTests` **37/37** 全绿。
+  - tvOS：`scripts/tv-lane.sh --task MAC-INSPECTOR-SYNOPSIS-TRANS-001 verify --skip-opt-in -- -only-testing:DokiTVTests/AICompanionTVTests -only-testing:DokiTVTests/CalendarTimesModelTests` **7/7** 全绿。
+  - 收口门禁：`record-cua`、`review visual`、`acceptance.py check MAC-INSPECTOR-SYNOPSIS-TRANS-001`、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`local-cleanup.sh --check` 全绿。
+
 ## 2026-12-28 · WIN-AI-SETUP-COMPAT-001 · Cloudflare Relay 脚本 Windows 兼容与无 Mac AI 配置说明
 
 - 改动：在 [`deploy-relay.py`](../../scripts/cloudflare/deploy-relay.py) 与 [`upload-relay-secrets.py`](../../scripts/cloudflare/upload-relay-secrets.py) 将 POSIX `0600` 权限拦截收敛为 `os.name != "nt"` 并显式使用 UTF-8 读写，新增 [`test_cloudflare_scripts.py`](../../scripts/tests/test_cloudflare_scripts.py) 覆盖 POSIX/Windows 双分支；在 [`README.md`](../../README.md) 与 [`README.en.md`](../../README.en.md) 明确无 Mac（仅 Windows）也可侧载 Release IPA 并用 AI 100% 完成完整配置。
@@ -938,60 +956,3 @@
     2. 随即新增 `DirectTMDBClient.cardMetadata(mediaType:mediaID:)` 与 `hydrateMissingCardMetadataBatch` / `hydrateMissingCardMetadataFromTMDB` 为缺海报的 `bgmlist` 放送条目按 TMDB 补齐竖版海报、中文简介与评分，并修正 `searchCatalogTMDBFallback` 在冷启无缓存时每条 TMDB 命中仅出主映射防重（保留有缓存时的分季展示），补齐 `coldStartSearchDedupAndBgmlistPosterHydration` 单测并重编清库复拍，四屏终图全部无黑占位、无重复卡、降级提示与「重试 Bangumi」/「片源直搜」渲染完整。
   - 正常网络视觉实看：已实看 iOS（`.local/artifacts/BANGUMI-RESILIENCE-001/ios-search-live.png`）与 tvOS（`.local/artifacts/BANGUMI-RESILIENCE-001/tv-search-live.png`）真实联网搜索页终图及 macOS 离屏渲染快照（`DokiMacTests/BrowseRenderingSnapshotTests`）。
   - 线上部署与实网验证（用户确认）：已将 `doki-relay-worker.js` 部署至 Cloudflare Worker 并验证 `POST /v0/search/subjects` 键序无关规范化边缘缓存（`MISS` → 重排键序 `HIT`，`max-age=1800`）与 TMDB `/3/tv/209867/aggregate_credits`（HTTP 200）；已备份并升级重启自建 `SyncServer`，公网 `/healthz` 返回 HTTP 200（`version=4`）。暂未重装实体设备、未执行 Git 提交。
-
-## 2026-12-21 · TV-BROADCAST-CINEMA-001 · tvOS 放送页重构为《4K 客厅放映大厅》（T1）
-
-- 需求与背景：在完成 iPhone 端 ON-AIR 放映台 + 扇形日期转盘后，用户确认按推荐方案为 tvOS 独立设计适合客厅 3 米 4K 巨幕与 Siri Remote 方向键交互的放送页（不照搬手机端）。
-- 核心改动（[ADR-293](../architecture/DECISIONS.md)）：
-  1. **4K 客厅焦点舞台与 16:9 宽屏 ON-AIR 卡（[`TVBroadcastCinemaComponents.swift`](../../App/tvOS/Screens/Calendar/TVBroadcastCinemaComponents.swift)）**：新增 `TVBroadcastCinemaLogic`（日间/傍晚/黄金/深夜时段、实时倒计时、最多 8 部 16:9 精选 + 归档去重拆分、`NOW` 分界计算与焦点舞台选中逻辑）；实现 `TVBroadcastCinemaStageHeader`（时段/倒计时徽章、`DokiTitleArtwork` 透明大字标题、评分/话数/题材、2 行中文简介与高对比度播放键提示）与 `TVBroadcastWideCard`（420×312 16:9 宽屏卡，严格复用 `DokiLandscapeArtwork` / `WideArtworkState` 不硬裁竖图，带时刻/状态徽章、在追发光边与焦点视差阴影）。
-  2. **全出血 4K 画幕与悬浮光学日期刻带（[`CalendarView.swift`](../../App/tvOS/Screens/Calendar/CalendarView.swift)、[`CalendarDayTile.swift`](../../App/tvOS/Screens/Calendar/CalendarDayTile.swift)）**：保持 `PosterPreviewWall` / `TVContentWall` 公共焦点宿主不变，未开共享预览时底层渲染 `DokiHeroBackdrop(clearHeight: 680)` 并随遥控器焦点实时切镜（下滚自动柔化）；顶部升级为单行悬浮光学玻璃 7/14 日胶囊（`180pt` × 7）+ 高对比度 `TVBroadcastRailActionPill`（「全部/在追」与「7天/14天」）；16:9 横滑带挂接 `TVWallCommand(title: "播放")` 实现 Siri Remote `Play/Pause` 键直接起播；浅色/减少透明度模式补齐日期胶囊、`时间：北京时间`、提示胶囊与 `NOW` 徽章高对比度衬底。
-  3. **测试补充（[`CalendarTimesModelTests.swift`](../../App/tvOSTests/CalendarTimesModelTests.swift)）**：新增 `testTVBroadcastCinemaLogicDaypartsCountdownLineupAndStageSelection` 覆盖时段、倒计时、精选/归档去重拆分与焦点同步。
-- 验证结果：
-  - Apple TV 4K 模拟器（tvOS 27.3）：`DokiTVTests/CalendarTimesModelTests` **3/3**、`DokiTVUITests/CalendarRedesignUITests` **4/4**、`DokiTVUITests/CalendarTimesUITests` **1/1** 共 **8/8** 全绿。
-  - 终图实看（`.local/artifacts/TV-BROADCAST-CINEMA-001/shots-live2/` 真实联网深/浅色 4K 终图 + `shots-fixture2/` 夹具深/浅/减少透明/聚焦/空态）：首轮复验定位并修复右侧 `全部/14天` 胶囊裁切、浅色/减少透明度辅助胶囊对比度偏低及重复 `⏯` emoji，二轮复拍 6 组终图全部通过；未提交 Git，未重装实体 Apple TV。
-
-## 2026-12-21 · MAC-BROADCAST-DESK-001 · macOS 放送页重构为《广播导播台》（M1）
-
-- 需求与背景：用户确认按推荐方案将 macOS 放送页重构为充分利用桌面宽屏、指针悬停、全键盘流与原生右侧 Inspector 抽屉的《广播导播台》。
-- 核心改动（[ADR-292](../architecture/DECISIONS.md)）：
-  1. **导播台纯逻辑与组件（[`MacBroadcastDeskComponents.swift`](../../App/macOS/Screens/MacBroadcastDeskComponents.swift)）**：新增 `MacBroadcastDeskLogic`（日间/傍晚/黄金/深夜时段、`06:00–05:59` 线性 24h 光轨投影、实时倒计时、`UP NEXT` 导播队列排序与 7/14 日一周全景矩阵）；实现 `MacBroadcastControlStrip`（7/14 日游标尺 + 线性刻度悬停交互 24h 光轨与实时 `NOW` 光柱）、`MacBroadcastOnAirStage`（62/38 非对称 16:9 宽银幕 ON-AIR 监视器 + `UP NEXT` 导播队列，`< 860pt` 自动堆叠）、`MacBroadcastDaypartCard`、`MacBroadcastWeekMatrix`（7×时段全景排片矩，展开 Inspector 缩窄时以 `.fixedSize(horizontal: true, vertical: false)` 完整横向滚动）与 `MacBroadcastInspectorPanel`。
-  2. **主视图整合与键盘流（[`MacCalendarView.swift`](../../App/macOS/Screens/MacCalendarView.swift)）**：保留全部 `MacCalendarLogic` 既有接口与 `calendar-*` 辅助标识；接入 `MacAmbientHeaderBackdrop` 随当前监视番剧动态取色；工具栏原生 `Picker` 在「时段台」与「一周矩」间切换并挂载原生 `.inspector(isPresented:)` 放送快检抽屉；新增 `←`/`→`、`⌘1-7`、`T`、`Space` 全键盘快捷键，全程受 `.dokiScrollActivity()` 护栏保护。
-  3. **测试补充（[`BrowseModelTests.swift`](../../App/macOSTests/BrowseModelTests.swift)、[`BrowseRenderingSnapshotTests.swift`](../../App/macOSTests/BrowseRenderingSnapshotTests.swift)）**：新增 `testMacBroadcastDeskLogicDaypartsHorizonCountdownCueStackAndMatrix`；离线快照扩展为 `light`、`dark`、`compact (960×620)`、`matrix-light` 与 `matrix-dark` 共 5 组。
-- 验证结果：
-  - 本机 macOS（`arm64`）：`DokiMacTests/BrowseModelTests` + `BrowseRenderingSnapshotTests/testMacCalendarViewRendersLightDarkCompactAndList` **14/14** 全绿。
-  - 终图实看（`.local/artifacts/MAC-BROADCAST-DESK-001/shots-live/` `cua-driver` 后台真实联网时段台/一周矩/Inspector 终图 + `shots-offline/` 5 组离线快照）：首轮复验定位并修复 24h 光轨刻度线性对齐、ON-AIR 与队列卡片底部齐平、`+ 追番` 胶囊材质统一、一周矩 7 列对齐、浅色海报描边及展开 Inspector 时矩阵横向滚动裁切，全部修复复测通过；未提交 Git，未覆盖安装 `~/Applications/Doki.app`。
-
-## 2026-12-21 · IOS-BROADCAST-FAN-DIAL-001 · iPhone 放送页精简正文并升级左上角扇形上下滑动日期转盘
-
-- 需求与背景：用户要求在方案 A 基础上移除正文中的「24h 放送光轨」与内联「7 日日期栏」以释放首屏纵向空间，将日期切换收敛至左上角按钮，点击或长按后展开可上下滑动拨转的扇形日期栏。
-- 核心改动（[ADR-291](../architecture/DECISIONS.md)）：
-  1. **真光学玻璃放射扇形日期转盘（[`IOSBroadcastConsoleComponents.swift`](../../App/iOS/Screens/IOSBroadcastConsoleComponents.swift)）**：在 `IOSBroadcastLogic` 新增 `fanBladeLayout` 与 `snappedFanIndex` 纯逻辑；新增 `IOSBroadcastFanDateDial`，采用真实 `.ultraThinMaterial`/`.regularMaterial` 实时高斯折射裁剪出的纤细半月弧形玻璃底盘（配多段高光棱边、蚀刻刻度与 0° 粉色焦点指针）承载 7 枚倾斜 `.thinMaterial` 折射玻璃扇叶（边缘自然淡隐零裁切、聚焦态高对比内高光胶囊），通过 `highPriorityGesture` 实现 120Hz 1:1 零延迟跟手拖拽（拖拽期零 `AppModel` 重绘、棘轮触感 `.sensoryFeedback(.selection)`，松手瞬时弹性吸附提交，或点选任意扇叶直切收起）；同步为 `IOSBroadcastOnAirStage` 暗底上的 `DokiTitleArtwork` 固定 `.environment(\.colorScheme, .dark)` 修复浅色模式下深色 TitleLogo 衬光不足。
-  2. **精简正文与左上角点击/长按入口（[`IOSBroadcastView.swift`](../../App/iOS/Screens/IOSBroadcastView.swift)）**：移除正文 24h 光轨与内联 7 日条，首屏直接在 ON-AIR 焦点舞台下方呈现筛选条与光纤时间轴及 NOW 标；在 `.topBarLeading` 新增单行防折行液态玻璃日期按钮（`calendar-date-trigger`，支持点击与长按 0.25s 展开扇形转盘）。
-  3. **测试更新（[`IOSDesignSystemTests.swift`](../../App/iOSTests/IOSDesignSystemTests.swift)、[`BrowseSmokeUITests.swift`](../../App/iOSUITests/BrowseSmokeUITests.swift)）**：补齐扇叶角度/缩放/速度吸附单测；UI 回归校验 `calendar-date-trigger` 打开深/浅色扇形转盘、7 日扇叶选择与返今，以及一周排片星盘切换。
-- 验证结果：
-  - iPhone 17 模拟器（iOS 27.3）：`DokiiOSTests/IOSDesignSystemTests` **24/24** 与 `DokiiOSUITests/BrowseSmokeUITests/testBroadcastRedesignTimelineGridAndFilter` 全部通过。
-  - 终图实看（`.local/artifacts/IOS-BROADCAST-FAN-DIAL-001/live-shots/` 真网深/浅色精简主屏与 `shots2/` 深/浅色展开态扇形转盘）：首轮定位并修复了右上角提示/关闭钮顶撞状态栏及扇叶靠近圆心重叠两处布局问题，复拍确认 7 枚扇叶无重叠放射排布、安全区与对比度全部达标，并已安装启动到本机 iPhone 模拟器；未提交 Git，未重装实体 iPhone。
-
-## 2026-12-21 · IOS-BROADCAST-CONSOLE-001 · iPhone 放送页重构为《ON-AIR 放映频谱台》
-
-- 需求与背景：用户反馈原 iPhone 放送页视觉偏平、类似普通待办列表且网格模式与片库同质化，要求发挥想象力打造独一无二、兼具高超动效与展现力的 iPhone 端放送页方案并落地验证。
-- 核心改动（[ADR-290](../architecture/DECISIONS.md)）：
-  1. **放送控制台纯逻辑与组件抽离（[`IOSBroadcastConsoleComponents.swift`](../../App/iOS/Screens/IOSBroadcastConsoleComponents.swift)）**：扩展 `IOSBroadcastLogic`（保持全部既有单测签名兼容），新增时段幕章分类（日间档/傍晚档/黄金档/深夜档/时刻待定）、`IOSBroadcastCountdownState` 实时倒计时状态、24h 光轨投影坐标 `IOSBroadcastHorizonNode`、多焦点候选排序 `spotlightCandidates` 与周历密度频谱高度算法；实现 `IOSBroadcastAmbientMesh`（浅/深色自适应 3×3 `MeshGradient` 动态溶色）、`IOSBroadcastOnAirStage`（16:9 `DokiLandscapeArtwork` + 柔焦回退悬浮海报、`DokiTitleArtwork`、`TimelineView` 等宽数字倒计时、已播直达播放/摇铃提醒、`.scrollTransition` 横滑切番）、`IOSBroadcastHorizonScrubber`（可拖拽调频并触发 `.sensoryFeedback(.selection)` 联动滚动）、`IOSBroadcastWeekSpectrumRail`（iOS 26 液态玻璃周历 + 7 日密度微光柱）、`IOSBroadcastNowHorizon`（呼吸玻璃 NOW 时间标）与 `IOSBroadcastWeekBoard`（第二视角「一周排片星盘」，今日优先泳道 + 在追前置 + 玻璃时刻角标）。
-  2. **主页面编排与交互升级（[`IOSBroadcastView.swift`](../../App/iOS/Screens/IOSBroadcastView.swift)、[`IOSRootView.swift`](../../App/iOS/IOSRootView.swift)）**：接入 `ScrollViewReader` 实现 24h 光轨与顶栏「此刻」钮联动跳转；在追/临播项升级为溢色特写卡，其余项保持轻量影院行并施加 `.scrollTransition(.interactive)` 呼吸景深；新增「待播」筛选与提醒切换后带「撤销」的液态玻璃 Toast；支持手势横滑切天；在 `#if DEBUG` `IOSDebugLaunch` 补充 `--demo-tab calendar` 便于真网模拟直达核验。
-  3. **测试补充（[`IOSDesignSystemTests.swift`](../../App/iOSTests/IOSDesignSystemTests.swift)、[`BrowseSmokeUITests.swift`](../../App/iOSUITests/BrowseSmokeUITests.swift)）**：新增 `testBroadcastConsoleDaypartsCountdownHorizonAndSpectrum` 覆盖时段、倒计时、光轨坐标、焦点排序与密度频谱；`testBroadcastRedesignTimelineGridAndFilter` 增补 ON-AIR 舞台、24h 光轨、滚动时间轴以及浅色 + 减少动态效果与一周排片星盘回归。
-- 验证结果：
-  - iPhone 17 模拟器（iOS 27.3）：`DokiiOSTests/IOSDesignSystemTests` **24/24** 全部通过；`DokiiOSUITests/BrowseSmokeUITests/testBroadcastRedesignTimelineGridAndFilter`（深色 + 浅色 + 减少动态效果 + 一周排片星盘 + 切天返今）全部通过。
-  - 终图实看（`.local/artifacts/IOS-BROADCAST-CONSOLE-001/live-shots/` 真实联网 Bangumi + bgmlist + TMDB 深/浅色实图，以及 `shots3/` 夹具浅/深色与一周排片星盘实图）：首轮实图定位并修复了舞台底图 `.scaledToFill()` 未加几何边界裁切前景文字的 Bug，复拍确认真实 16:9 剧照与透明中文 TitleLogo、24h 光轨、NOW 呼吸标、液态玻璃周历频谱带及浅/深色对比度全部达标；未提交 Git，未重装实体 iPhone。
-
-## 2026-12-21 · IOS-PLAYER-REDESIGN-001 · iPhone 播放器深色液态玻璃 Bug 修复与原版 B 方案细节对齐
-
-- 需求与背景：用户要求保留原版 iPhone B 方案播放器样式与布局（不改造成侧边面板或重排控件位置），只修复真实显示/交互 Bug 并微调不合理对齐。定位到 5 项具体缺陷：浅色系统下独立宿主与菜单未强制暗色导致液态玻璃发白、`IOSPlayerGlassGroup` 容器直接套交互玻璃导致按压/弹菜单变形闪烁、裸 `AVRoutePickerView` 图标粗重不齐、弹幕高能曲线独立成行悬空约 `18pt` 且底栏时间胶囊 `34pt` 与右侧胶囊 `36pt` 不齐、顶栏状态胶囊 `36pt` 与 `40pt` 图标不等高及跳过浮层偏低。
-- 核心改动（[ADR-289](../architecture/DECISIONS.md)）：
-  1. **深色液态玻璃与胶囊容器修复（[`SharedPlaybackPresentation.swift`](../../App/AppleShared/Screens/SharedPlaybackPresentation.swift)、[`IOSPlayerChrome.swift`](../../App/iOS/Player/IOSPlayerChrome.swift)、[`IOSPlayerScreen.swift`](../../App/iOS/Player/IOSPlayerScreen.swift)）**：为播放器独立 `UIHostingController` 与 `HoldAwareMenuButton` 强制 `overrideUserInterfaceStyle = .dark`，SwiftUI 根视图补充 `.environment(\.colorScheme, .dark)`；`IOSPlayerGlassGroup` 改在 `.background` 绘制非交互暗色液态玻璃胶囊。
-  2. **统一 AirPlay 图标与顶栏对齐（[`IOSPlayerChrome.swift`](../../App/iOS/Player/IOSPlayerChrome.swift)、[`IOSPlayerScreen.swift`](../../App/iOS/Player/IOSPlayerScreen.swift)）**：新增 `IOSAirPlayButton`（alpha `0.02` 原生 `AVRoutePickerView` + 按压圆形高亮反馈 + 等字重 `15pt semibold` `airplay.video`）；`IOSPlayerStatusBadge` 高度对齐为 `40pt`；顶栏内嵌图标支持横屏 `40pt` / 竖屏 `38pt`；清理返回按钮多余重复外框。
-  3. **贴轨弹幕高能曲线与底栏对齐（[`IOSCinemaSeekBar.swift`](../../App/iOS/Player/IOSCinemaSeekBar.swift)、[`IOSPlayerScreen.swift`](../../App/iOS/Player/IOSPlayerScreen.swift)）**：将 `DanmakuEnergyCurveShape` 移入轨道 `.background(alignment: .top)` 紧贴进度条上沿消除悬空断层；时间胶囊对齐 `36pt` 并加 `.minimumScaleFactor(0.85)`；调整 `IOSSmartSkipFloatingObserver` 的 `bottomOffset` 避免遮挡底栏规格文字。
-  4. **横屏右侧悬浮选集抽屉（[`IOSPlayerEpisodesSheet.swift`](../../App/iOS/Player/IOSPlayerEpisodesSheet.swift)、[`IOSPlayerScreen.swift`](../../App/iOS/Player/IOSPlayerScreen.swift)）**：横屏改由 `IOSPlayerEpisodesDrawer` 在右侧悬浮展示深色液态玻璃选集卡片（宽 `312~368pt`、圆角 `24pt`，左侧保留大半正在播放画面，支持点左侧画面或右滑关闭，内置原生排序 `Menu` 与单列剧照行），竖屏继续使用原生半屏 `.sheet(.medium, .large)`。
-  5. **测试适配与稳定性微调（[`PlaySmokeUITests.swift`](../../App/iOSUITests/PlaySmokeUITests.swift)）**：更新 `testEpisodeSheetLayoutAndSelection` 校验横屏抽屉靠右不遮画面、点左侧遮罩关闭、竖屏半屏 Sheet 及最大字号模式。
-- 验证结果：
-  - iPhone 17 模拟器（iOS 27.3）：`DokiiOSTests/PlayModelTests` **8/8**、`DokiiOSUITests/DanmakuSmokeUITests` **2/2**、`DokiiOSUITests/PlaySmokeUITests` 定向核心用例（`testSpeedAndMoreMenusOutlastNormalChromeTimer`、`testSkipIntroZeroHidesEntryAndExactSecondsAreUsed`、`testEpisodeSheetLayoutAndSelection`、`testSideHoldFastForwardAndChromeExclusion`）全部通过。
-  - 终图实看（夹具演示流 + 弹幕数据，导出于 `.local/artifacts/IOS-PLAYER-REDESIGN-001/restored-screens/`）：核验系统浅色/深色模式横屏控制栏、竖屏控制栏、原生「更多」与「弹幕」暗玻菜单、横屏右侧悬浮玻璃选集抽屉（`episodes-landscape-fixture.png`）与竖屏半屏 Sheet（`episodes-portrait-fixture.png`），确认全部 Bug 修复与选集不遮画面效果达标；未提交 Git，未重装实体 iPhone。

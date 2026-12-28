@@ -196,8 +196,8 @@ struct MacSubjectDetailView: View {
         let seasonSeries = model.seasonSeries(for: subjectID)
         let recommendations = model.recommendations(for: subjectID)
         let comments = model.comments(for: subjectID)
-        let tagline = model.displayTagline(for: subject)
-        let synopsis = model.displaySynopsis(for: subject)
+        let tagline = model.rawDisplayTagline(for: subject)
+        let synopsis = model.rawDisplaySynopsis(for: subject)
         let lowerState = model.detailLowerSectionsState(for: subjectID)
 
         ScrollViewReader { proxy in
@@ -1571,9 +1571,9 @@ struct MacSubjectDetailView: View {
                         episodes: allEpisodes,
                         glossary: AITranslationGlossaryBuilder.forSubject(subject),
                         episodeNumberLabel: { ep in model.episodeShortLabel(for: ep, in: subject) },
-                        localizedTitle: { ep in model.displayEpisodeTitle(for: ep, subjectID: subject.id) },
+                        localizedTitle: { ep in model.rawDisplayEpisodeTitle(for: ep, subjectID: subject.id) },
                         localizedSynopsis: { ep in
-                            let syn = model.displayEpisodeSynopsis(for: ep, subjectID: subject.id)
+                            let syn = model.rawDisplayEpisodeSynopsis(for: ep, subjectID: subject.id)
                             return syn.isEmpty ? nil : syn
                         }
                     )

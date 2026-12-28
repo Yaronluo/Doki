@@ -225,6 +225,7 @@ struct CalendarView: View {
         if let hero = stageSubject, !daySubjects.isEmpty {
             let heroDisplay = model.calendarAiringDisplay(for: hero, on: selectedDate)
             let heroPlayable = model.externalPlayIntent(for: hero).isPlayable
+            let heroSynopsis = model.displaySynopsis(for: hero)
             result.append(
                 TVWallSection(
                     id: "calendar-stage",
@@ -235,14 +236,14 @@ struct CalendarView: View {
                             isFollowed: model.calendarIsFollowed(hero),
                             isToday: isSelectedToday,
                             referenceNow: referenceNow,
-                            synopsis: model.displaySynopsis(for: hero),
+                            synopsis: heroSynopsis,
                             isSynopsisLoading: model.isSynopsisResolving(for: hero),
                             canQuickPlay: heroPlayable,
                             headerSubtitle: headerSubtitle,
                             timeStatus: timeStatus
                         )
                     ),
-                    headerRevision: "\(hero.id)|\(heroDisplay?.label ?? "")|\(model.calendarIsFollowed(hero))|\(model.isSynopsisResolving(for: hero))|\(headerSubtitle)|\(timeStatus.text)",
+                    headerRevision: "\(hero.id)|\(heroDisplay?.label ?? "")|\(model.calendarIsFollowed(hero))|\(model.isSynopsisResolving(for: hero))|\(heroSynopsis)|\(headerSubtitle)|\(timeStatus.text)",
                     headerHeight: Layout.stageHeight
                 )
             )

@@ -132,21 +132,7 @@ struct MacDetailEpisodeGridCard: View {
 
             HStack(alignment: .top, spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
-                    let baseEpTitle = model.displayEpisodeTitle(for: episode, subjectID: subject.id)
-                    let baseEpSyn = model.displayEpisodeSynopsis(for: episode, subjectID: subject.id)
-                    let translatedEpTitle = model.ai.displayedEpisodeTitle(
-                        episodeID: episode.id,
-                        originalTitle: baseEpTitle,
-                        originalSynopsis: baseEpSyn.isEmpty ? nil : baseEpSyn
-                    )
-                    let episodeHeaderLine: String = {
-                        if translatedEpTitle != baseEpTitle {
-                            let prefix = model.episodeShortLabel(for: episode, in: subject)
-                            return prefix.isEmpty ? translatedEpTitle : "\(prefix) · \(translatedEpTitle)"
-                        }
-                        return model.episodeFullLine(for: episode, in: subject)
-                    }()
-                    Text(episodeHeaderLine)
+                    Text(model.episodeFullLine(for: episode, in: subject))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
@@ -308,27 +294,8 @@ struct MacDetailEpisodeRowCard: View {
                             }
                         }
 
-                        let baseEpisodeTitle = model.displayEpisodeTitle(for: episode, subjectID: subject.id)
-                        let baseEpisodeSynopsis = model.displayEpisodeSynopsis(for: episode, subjectID: subject.id)
-                        let episodeTitle = model.ai.displayedEpisodeTitle(
-                            episodeID: episode.id,
-                            originalTitle: baseEpisodeTitle,
-                            originalSynopsis: baseEpisodeSynopsis.isEmpty ? nil : baseEpisodeSynopsis
-                        )
-                        let episodeSynopsis: String = {
-                            let rawSyn = baseEpisodeSynopsis.isEmpty ? nil : baseEpisodeSynopsis
-                            if let cached = model.ai.cachedEpisodeTranslation(
-                                episodeID: episode.id,
-                                originalTitle: baseEpisodeTitle,
-                                originalSynopsis: rawSyn
-                            ),
-                               let translatedSyn = cached.synopsis,
-                               !translatedSyn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                               episodeTitle != baseEpisodeTitle {
-                                return translatedSyn
-                            }
-                            return baseEpisodeSynopsis
-                        }()
+                        let episodeTitle = model.displayEpisodeTitle(for: episode, subjectID: subject.id)
+                        let episodeSynopsis = model.displayEpisodeSynopsis(for: episode, subjectID: subject.id)
                         Text(EpisodeDisplayFormatter.subtitleOrShortLabel(
                             for: episode,
                             displayTitle: episodeTitle,

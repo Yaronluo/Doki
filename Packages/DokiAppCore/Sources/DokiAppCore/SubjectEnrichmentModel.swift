@@ -35,16 +35,27 @@ actor SubjectEnrichmentConcurrencyGate {
 
 @MainActor
 public extension AppModel {
-    /// True when a real catalog subject still lacks a Chinese synopsis and a
-    /// TMDB enrichment pass has not yet settled for it.
+    private func hasMissingBangumiSynopsis(_ subject: Subject) -> Bool {
+        let raw = subject.synopsis.trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty || raw == "暂无简介" || raw == "暂无介绍"
+    }
+
+    private func hasChineseSynopsisText(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty
+            && trimmed != "暂无简介"
+            && trimmed != "暂无介绍"
+            && SynopsisText.isPredominantlyChinese(trimmed)
+    }
+
+    /// True when a real catalog subject still lacks a Chinese synopsis and an
+    /// enrichment pass (TMDB first, then Bangumi `/v0/subjects/{id}` fallback
+    /// for lightweight `/calendar` entries) has not yet settled for it.
     func needsChineseSynopsis(for subject: Subject) -> Bool {
-        guard !usesFixtures, subject.isRealCatalog, directTMDB != nil else { return false }
+        guard !usesFixtures, subject.isRealCatalog else { return false }
+        guard directTMDB != nil || hasMissingBangumiSynopsis(subject) else { return false }
         if synopsisEnrichmentSettledIDs.contains(subject.id) { return false }
-        let current = displaySynopsis(for: subject)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !current.isEmpty,
-           current != "暂无简介",
-           SynopsisText.isPredominantlyChinese(current) {
+        if hasChineseSynopsisText(rawDisplaySynopsis(for: subject)) {
             return false
         }
         return true
@@ -55,13 +66,8 @@ public extension AppModel {
     func isSynopsisResolving(for subject: Subject) -> Bool {
         guard !usesFixtures,
               subject.isRealCatalog,
-              directTMDB != nil,
               enrichingSynopsisSubjectIDs.contains(subject.id) else { return false }
-        let current = displaySynopsis(for: subject)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return current.isEmpty
-            || current == "暂无简介"
-            || !SynopsisText.isPredominantlyChinese(current)
+        return !hasChineseSynopsisText(displaySynopsis(for: subject))
     }
 
     /// Publishes one enrichment record into all observed overview/tagline maps.
@@ -96,30 +102,41 @@ public extension AppModel {
         subjectEnrichments = records
         for (subjectID, record) in records where record.matches(language: language) {
             publishSubjectEnrichment(record, subjectID: subjectID)
-            synopsisEnrichmentSettledIDs.insert(subjectID)
+            if let overview = record.preferredOverview, hasChineseSynopsisText(overview) {
+                synopsisEnrichmentSettledIDs.insert(subjectID)
+            }
         }
     }
 
-    /// Upgrades an empty / non-Chinese Bangumi synopsis from TMDB through the
-    /// independent persistent enrichment layer. Single-flight per subject and
-    /// bounded to four concurrent network requests.
+    /// Upgrades an empty / non-Chinese Bangumi synopsis through TMDB first, and
+    /// falls back to Bangumi `/v0/subjects/{id}` when TMDB is unavailable, unmapped,
+    /// or lacks a Chinese overview while the local subject still has an empty
+    /// synopsis (typical for lightweight `/calendar` entries). Single-flight per
+    /// subject and bounded to four concurrent network requests.
     func enrichSubjectMetadataIfNeeded(_ subjectID: String) async {
         guard !usesFixtures,
               let subject = subject(id: subjectID),
               subject.isRealCatalog,
-              needsChineseSynopsis(for: subject),
-              let tmdb = directTMDB else { return }
+              needsChineseSynopsis(for: subject) else { return }
 
         let language = tmdbLanguage
-        if let cached = subjectEnrichments[subjectID], cached.matches(language: language) {
-            publishSubjectEnrichment(cached, subjectID: subjectID)
-            synopsisEnrichmentSettledIDs.insert(subjectID)
-            return
-        }
-        if let stored = catalogDB.subjectEnrichment(for: subjectID), stored.matches(language: language) {
-            publishSubjectEnrichment(stored, subjectID: subjectID)
-            synopsisEnrichmentSettledIDs.insert(subjectID)
-            return
+        var hasCachedTMDB = false
+        if directTMDB != nil {
+            if let cached = subjectEnrichments[subjectID], cached.matches(language: language) {
+                publishSubjectEnrichment(cached, subjectID: subjectID)
+                hasCachedTMDB = true
+                if hasChineseSynopsisText(rawDisplaySynopsis(for: subject)) || !hasMissingBangumiSynopsis(subject) {
+                    synopsisEnrichmentSettledIDs.insert(subjectID)
+                    return
+                }
+            } else if let stored = catalogDB.subjectEnrichment(for: subjectID), stored.matches(language: language) {
+                publishSubjectEnrichment(stored, subjectID: subjectID)
+                hasCachedTMDB = true
+                if hasChineseSynopsisText(rawDisplaySynopsis(for: subject)) || !hasMissingBangumiSynopsis(subject) {
+                    synopsisEnrichmentSettledIDs.insert(subjectID)
+                    return
+                }
+            }
         }
         if let existing = subjectEnrichmentTasks[subjectID] {
             await existing.value
@@ -132,9 +149,12 @@ public extension AppModel {
 
         let token = UUID()
         let configuration = serviceConfigurationRevision
+        let readIdentity = catalogReadIdentity
         let gate = subjectEnrichmentGate
         let bgmSubjectID = subject.bgmSubjectId
         let isPinned = pinnedCatalogSubjectIDs.contains(subjectID)
+        let tmdb = hasCachedTMDB ? nil : directTMDB
+        let client = catalogClient
         subjectEnrichmentTokens[subjectID] = token
         enrichingSynopsisSubjectIDs.insert(subjectID)
 
@@ -145,15 +165,19 @@ public extension AppModel {
                 return
             }
             if !Task.isCancelled {
-                do {
-                    let record = try await tmdb.subjectEnrichment(
-                        subjectID: bgmSubjectID,
-                        language: language
-                    )
-                    try Task.checkCancellation()
-                    if configuration == self.serviceConfigurationRevision,
-                       language == self.tmdbLanguage {
-                        if let record {
+                var tmdbFailed = false
+                var gotChineseFromTMDB = false
+
+                if let tmdb {
+                    do {
+                        let record = try await tmdb.subjectEnrichment(
+                            subjectID: bgmSubjectID,
+                            language: language
+                        )
+                        try Task.checkCancellation()
+                        if configuration == self.serviceConfigurationRevision,
+                           language == self.tmdbLanguage,
+                           let record {
                             self.subjectEnrichments[subjectID] = record
                             self.catalogDB.saveSubjectEnrichment(
                                 record,
@@ -161,21 +185,48 @@ public extension AppModel {
                                 isPinned: isPinned
                             )
                             self.publishSubjectEnrichment(record, subjectID: subjectID)
-                            self.synopsisEnrichmentSettledIDs.insert(subjectID)
-                            self.subjectEnrichmentFailures.removeValue(forKey: subjectID)
-                        } else {
-                            // Confirmed no-mapping result: settle without persisting
-                            // an empty record so a map update can enrich later.
-                            self.synopsisEnrichmentSettledIDs.insert(subjectID)
-                            self.subjectEnrichmentFailures.removeValue(forKey: subjectID)
+                            if let overview = record.preferredOverview,
+                               self.hasChineseSynopsisText(overview) {
+                                gotChineseFromTMDB = true
+                            }
                         }
+                    } catch is CancellationError {
+                        // Retryable; do not mark settled.
+                    } catch {
+                        tmdbFailed = true
                     }
-                } catch is CancellationError {
-                    // Retryable; do not mark settled.
-                } catch {
-                    if configuration == self.serviceConfigurationRevision,
-                       language == self.tmdbLanguage {
+                }
+
+                var bangumiFailed = false
+                let latestBeforeFallback = self.subject(id: subjectID) ?? subject
+                if !Task.isCancelled,
+                   !tmdbFailed,
+                   !gotChineseFromTMDB,
+                   self.hasMissingBangumiSynopsis(latestBeforeFallback),
+                   configuration == self.serviceConfigurationRevision,
+                   readIdentity == self.catalogReadIdentity {
+                    do {
+                        let detail = try await client.subject(bgmSubjectID)
+                        try Task.checkCancellation()
+                        if configuration == self.serviceConfigurationRevision,
+                           readIdentity == self.catalogReadIdentity {
+                            self.mergeCatalog(detail)
+                        }
+                    } catch is CancellationError {
+                        // Retryable; do not mark settled.
+                    } catch {
+                        bangumiFailed = true
+                    }
+                }
+
+                if !Task.isCancelled,
+                   configuration == self.serviceConfigurationRevision,
+                   language == self.tmdbLanguage {
+                    if tmdbFailed || bangumiFailed {
                         self.subjectEnrichmentFailures[subjectID] = .now
+                    } else {
+                        self.synopsisEnrichmentSettledIDs.insert(subjectID)
+                        self.subjectEnrichmentFailures.removeValue(forKey: subjectID)
                     }
                 }
             }

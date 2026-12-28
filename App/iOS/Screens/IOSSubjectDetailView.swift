@@ -143,8 +143,8 @@ struct IOSSubjectDetailView: View {
                 IOSDetailOverviewSheet(
                     model: model,
                     subject: subject,
-                    tagline: model.displayTagline(for: subject),
-                    synopsis: Self.normalizedSynopsis(model.displaySynopsis(for: subject)) ?? "",
+                    tagline: model.rawDisplayTagline(for: subject),
+                    synopsis: Self.normalizedSynopsis(model.rawDisplaySynopsis(for: subject)) ?? "",
                     characters: model.characterCredits[subjectID] ?? [],
                     staff: model.staffCredits[subjectID] ?? []
                 )
@@ -332,8 +332,8 @@ struct IOSSubjectDetailView: View {
         let seasonSeries = model.seasonSeries(for: subjectID)
         let recommendations = model.recommendations(for: subjectID)
         let comments = model.comments(for: subjectID)
-        let tagline = model.displayTagline(for: subject)
-        let synopsis = Self.normalizedSynopsis(model.displaySynopsis(for: subject))
+        let tagline = model.rawDisplayTagline(for: subject)
+        let synopsis = Self.normalizedSynopsis(model.rawDisplaySynopsis(for: subject))
         let detailPortrait = model.detailPortrait(for: subjectID)
         let awaitingPortrait = detailPortrait == nil
             && subject.detailPortraitURL == nil
@@ -993,10 +993,10 @@ struct IOSSubjectDetailView: View {
                             model.episodeShortLabel(for: ep, in: subject)
                         },
                         localizedTitle: { ep in
-                            model.displayEpisodeTitle(for: ep, subjectID: subject.id)
+                            model.rawDisplayEpisodeTitle(for: ep, subjectID: subject.id)
                         },
                         localizedSynopsis: { ep in
-                            let syn = model.displayEpisodeSynopsis(for: ep, subjectID: subject.id)
+                            let syn = model.rawDisplayEpisodeSynopsis(for: ep, subjectID: subject.id)
                             return syn.isEmpty ? nil : syn
                         }
                     )
@@ -1029,8 +1029,8 @@ struct IOSSubjectDetailView: View {
             let seasonStatus = model.ai.seasonEpisodeTranslationStatus(
                 subjectID: subject.id,
                 episodes: sortedEpisodes.map { ep in
-                    let t = model.displayEpisodeTitle(for: ep, subjectID: subject.id)
-                    let s = model.displayEpisodeSynopsis(for: ep, subjectID: subject.id)
+                    let t = model.rawDisplayEpisodeTitle(for: ep, subjectID: subject.id)
+                    let s = model.rawDisplayEpisodeSynopsis(for: ep, subjectID: subject.id)
                     return (id: ep.id, title: t, synopsis: s.isEmpty ? nil : s)
                 }
             )
@@ -1046,8 +1046,8 @@ struct IOSSubjectDetailView: View {
                     Spacer(minLength: 4)
                     Button("重试") {
                         let inputs = sortedEpisodes.map { ep in
-                            let t = model.displayEpisodeTitle(for: ep, subjectID: subject.id)
-                            let s = model.displayEpisodeSynopsis(for: ep, subjectID: subject.id)
+                            let t = model.rawDisplayEpisodeTitle(for: ep, subjectID: subject.id)
+                            let s = model.rawDisplayEpisodeSynopsis(for: ep, subjectID: subject.id)
                             return AITranslationEpisodeInput(
                                 id: ep.id,
                                 numberLabel: model.episodeShortLabel(for: ep, in: subject),
@@ -1194,18 +1194,7 @@ struct IOSSubjectDetailView: View {
     }
 
     private func displayedEpisodeFullLine(for episode: Episode, in subject: Subject) -> String {
-        let baseTitle = model.displayEpisodeTitle(for: episode, subjectID: subject.id)
-        let baseSyn = model.displayEpisodeSynopsis(for: episode, subjectID: subject.id)
-        let translatedTitle = model.ai.displayedEpisodeTitle(
-            episodeID: episode.id,
-            originalTitle: baseTitle,
-            originalSynopsis: baseSyn.isEmpty ? nil : baseSyn
-        )
-        if translatedTitle != baseTitle {
-            let prefix = model.episodeShortLabel(for: episode, in: subject)
-            return prefix.isEmpty ? translatedTitle : "\(prefix) · \(translatedTitle)"
-        }
-        return model.episodeFullLine(for: episode, in: subject)
+        model.episodeFullLine(for: episode, in: subject)
     }
 
     @ViewBuilder
@@ -1327,23 +1316,7 @@ struct IOSSubjectDetailView: View {
                 .accessibilityLabel("\(model.episodeShortLabel(for: episode, in: subject))更多操作")
             }
 
-            let baseSynopsis = model.displayEpisodeSynopsis(for: episode, subjectID: subject.id)
-            let baseTitle = model.displayEpisodeTitle(for: episode, subjectID: subject.id)
-            let episodeSynopsis: String = {
-                guard !baseSynopsis.isEmpty else { return "" }
-                let source = "\(baseTitle.trimmingCharacters(in: .whitespacesAndNewlines))\n---\n\(baseSynopsis.trimmingCharacters(in: .whitespacesAndNewlines))"
-                let key = AICompanionModel.translationKey(entityType: .episodeMeta, entityID: episode.id, sourceText: source)
-                if !model.ai.showingOriginalTranslationKeys.contains(key),
-                   let tr = model.ai.cachedEpisodeTranslation(
-                    episodeID: episode.id,
-                    originalTitle: baseTitle,
-                    originalSynopsis: baseSynopsis
-                   )?.synopsis,
-                   !tr.isEmpty {
-                    return tr
-                }
-                return baseSynopsis
-            }()
+            let episodeSynopsis = model.displayEpisodeSynopsis(for: episode, subjectID: subject.id)
             if !episodeSynopsis.isEmpty {
                 Text(episodeSynopsis)
                     .font(.caption)
@@ -2153,8 +2126,8 @@ private struct IOSDetailAllEpisodesSheet: View {
                             Spacer(minLength: 4)
                             Button("重试") {
                                 let inputs = episodes.map { ep in
-                                    let t = model.displayEpisodeTitle(for: ep, subjectID: subject.id)
-                                    let s = model.displayEpisodeSynopsis(for: ep, subjectID: subject.id)
+                                    let t = model.rawDisplayEpisodeTitle(for: ep, subjectID: subject.id)
+                                    let s = model.rawDisplayEpisodeSynopsis(for: ep, subjectID: subject.id)
                                     return AITranslationEpisodeInput(
                                         id: ep.id,
                                         numberLabel: model.episodeShortLabel(for: ep, in: subject),
@@ -2309,10 +2282,10 @@ private struct IOSDetailAllEpisodesSheet: View {
                                 model.episodeShortLabel(for: ep, in: subject)
                             },
                             localizedTitle: { ep in
-                                model.displayEpisodeTitle(for: ep, subjectID: subject.id)
+                                model.rawDisplayEpisodeTitle(for: ep, subjectID: subject.id)
                             },
                             localizedSynopsis: { ep in
-                                let syn = model.displayEpisodeSynopsis(for: ep, subjectID: subject.id)
+                                let syn = model.rawDisplayEpisodeSynopsis(for: ep, subjectID: subject.id)
                                 return syn.isEmpty ? nil : syn
                             }
                         )
@@ -2331,44 +2304,20 @@ private struct IOSDetailAllEpisodesSheet: View {
         model.ai.seasonEpisodeTranslationStatus(
             subjectID: subject.id,
             episodes: episodes.map { ep in
-                let t = model.displayEpisodeTitle(for: ep, subjectID: subject.id)
-                let s = model.displayEpisodeSynopsis(for: ep, subjectID: subject.id)
+                let t = model.rawDisplayEpisodeTitle(for: ep, subjectID: subject.id)
+                let s = model.rawDisplayEpisodeSynopsis(for: ep, subjectID: subject.id)
                 return (id: ep.id, title: t, synopsis: s.isEmpty ? nil : s)
             }
         )
     }
 
     private func displayedAllEpisodeFullLine(for episode: Episode) -> String {
-        let baseTitle = model.displayEpisodeTitle(for: episode, subjectID: subject.id)
-        let baseSyn = model.displayEpisodeSynopsis(for: episode, subjectID: subject.id)
-        let translatedTitle = model.ai.displayedEpisodeTitle(
-            episodeID: episode.id,
-            originalTitle: baseTitle,
-            originalSynopsis: baseSyn.isEmpty ? nil : baseSyn
-        )
-        if translatedTitle != baseTitle {
-            let prefix = model.episodeShortLabel(for: episode, in: subject)
-            return prefix.isEmpty ? translatedTitle : "\(prefix) · \(translatedTitle)"
-        }
-        return model.episodeFullLine(for: episode, in: subject)
+        model.episodeFullLine(for: episode, in: subject)
     }
 
     private func translatedEpisodeSynopsis(for episode: Episode) -> String? {
-        let baseTitle = model.displayEpisodeTitle(for: episode, subjectID: subject.id)
-        let baseSyn = model.displayEpisodeSynopsis(for: episode, subjectID: subject.id)
-        guard !baseSyn.isEmpty else { return nil }
-        let source = "\(baseTitle.trimmingCharacters(in: .whitespacesAndNewlines))\n---\n\(baseSyn.trimmingCharacters(in: .whitespacesAndNewlines))"
-        let key = AICompanionModel.translationKey(entityType: .episodeMeta, entityID: episode.id, sourceText: source)
-        if !model.ai.showingOriginalTranslationKeys.contains(key),
-           let tr = model.ai.cachedEpisodeTranslation(
-            episodeID: episode.id,
-            originalTitle: baseTitle,
-            originalSynopsis: baseSyn
-           )?.synopsis,
-           !tr.isEmpty {
-            return tr
-        }
-        return baseSyn
+        let syn = model.displayEpisodeSynopsis(for: episode, subjectID: subject.id)
+        return syn.isEmpty ? nil : syn
     }
 }
 

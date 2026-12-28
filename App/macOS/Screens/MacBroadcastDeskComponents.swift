@@ -756,7 +756,6 @@ struct MacBroadcastOnAirStage: View {
     let isSelectedToday: Bool
     let effectiveWidth: CGFloat
     let onSelectCue: (Subject) -> Void
-    let onInspect: (Subject) -> Void
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
@@ -984,19 +983,6 @@ struct MacBroadcastOnAirStage: View {
                                 .fixedSize()
 
                                 Spacer(minLength: 4)
-
-                                Button {
-                                    onInspect(activeSubject)
-                                } label: {
-                                    Image(systemName: "sidebar.right")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(.white)
-                                        .frame(width: 34, height: 34)
-                                        .background(Color.white.opacity(0.16), in: Circle())
-                                        .overlay(Circle().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.75))
-                                }
-                                .buttonStyle(.plain)
-                                .help("在右侧快检抽屉中查看 (空格)")
                             }
                             .padding(.top, 2)
                         }
@@ -1190,9 +1176,7 @@ struct MacBroadcastDaypartCard: View {
     let display: CalendarAiringDisplay?
     let daypart: MacBroadcastDaypart
     let isFollowed: Bool
-    let isSelectedForInspect: Bool
     let synopsis: String?
-    let onInspect: () -> Void
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
@@ -1319,50 +1303,32 @@ struct MacBroadcastDaypartCard: View {
                 .background(cardSurface, in: shape)
                 .overlay {
                     shape.strokeBorder(
-                        isSelectedForInspect
-                            ? DokiTheme.accent.opacity(0.75)
-                            : MacDiscoverPalette.cardStroke(for: scheme, hovering: hovering),
-                        lineWidth: (isSelectedForInspect || hovering) ? 1.3 : 0.75
+                        MacDiscoverPalette.cardStroke(for: scheme, hovering: hovering),
+                        lineWidth: hovering ? 1.3 : 0.75
                     )
                 }
                 .contentShape(shape)
             }
             .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.985))
 
-            if hovering || isSelectedForInspect {
-                HStack(spacing: 6) {
-                    Button(action: onInspect) {
-                        Image(systemName: "sidebar.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.primary)
+            if hovering {
+                let playIntent = model.externalPlayIntent(for: subject)
+                if playIntent.isPlayable {
+                    Button {
+                        model.playSubjectExternally(subject)
+                    } label: {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.black)
                             .frame(width: 28, height: 28)
-                            .background(
-                                scheme == .dark ? Color.white.opacity(0.16) : Color.white.opacity(0.95),
-                                in: Circle()
-                            )
-                            .shadow(color: .black.opacity(0.22), radius: 4, y: 1)
+                            .background(Color.white.opacity(0.96), in: Circle())
+                            .shadow(color: .black.opacity(0.28), radius: 5, y: 2)
                     }
                     .buttonStyle(.plain)
-                    .help("在右侧快检抽屉中查看")
-
-                    let playIntent = model.externalPlayIntent(for: subject)
-                    if playIntent.isPlayable {
-                        Button {
-                            model.playSubjectExternally(subject)
-                        } label: {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(.black)
-                                .frame(width: 28, height: 28)
-                                .background(Color.white.opacity(0.96), in: Circle())
-                                .shadow(color: .black.opacity(0.28), radius: 5, y: 2)
-                        }
-                        .buttonStyle(.plain)
-                        .help(playIntent.helpText)
-                    }
+                    .help(playIntent.helpText)
+                    .padding(10)
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
                 }
-                .padding(10)
-                .transition(.opacity.combined(with: .scale(scale: 0.9)))
             }
         }
         .macDebouncedHover(isHovering: $hovering)
@@ -1387,10 +1353,8 @@ struct MacBroadcastWeekMatrix: View {
     @Bindable var model: AppModel
     let columns: [MacBroadcastMatrixColumn]
     let selectedDay: Date
-    let inspectedSubjectID: String?
     let effectiveWidth: CGFloat
     let onSelectDay: (Date) -> Void
-    let onInspectSubject: (Subject, Date) -> Void
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
@@ -1519,8 +1483,6 @@ struct MacBroadcastWeekMatrix: View {
                                                 ),
                                                 daypart: part,
                                                 isFollowed: model.calendarIsFollowed(subject),
-                                                isSelected: inspectedSubjectID == subject.id,
-                                                onInspect: { onInspectSubject(subject, col.day) },
                                                 onOpenDetail: { model.pushMacSubject(subject.id) }
                                             )
                                             .contextMenu {
@@ -1553,8 +1515,6 @@ private struct MacBroadcastMatrixTile: View {
     let clockText: String?
     let daypart: MacBroadcastDaypart
     let isFollowed: Bool
-    let isSelected: Bool
-    let onInspect: () -> Void
     let onOpenDetail: () -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -1562,233 +1522,63 @@ private struct MacBroadcastMatrixTile: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
-        HStack(spacing: 7) {
-            DokiArtworkView(
-                assetName: subject.posterAsset,
-                title: subject.title,
-                accentHex: subject.accentHex,
-                remoteURL: subject.preferredCardPosterURL,
-                retainWhileLoading: true,
-                pixelLimit: 140,
-                animateTransition: false
-            )
-            .frame(width: 28, height: 40)
-            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(scheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.10), lineWidth: 0.5)
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
-                    Text(clockText ?? "待定")
-                        .font(.system(size: 10, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(isFollowed ? DokiTheme.accent : daypart.tintColor)
-                    if isFollowed {
-                        Circle()
-                            .fill(DokiTheme.accent)
-                            .frame(width: 4.5, height: 4.5)
-                    }
+        Button(action: onOpenDetail) {
+            HStack(spacing: 7) {
+                DokiArtworkView(
+                    assetName: subject.posterAsset,
+                    title: subject.title,
+                    accentHex: subject.accentHex,
+                    remoteURL: subject.preferredCardPosterURL,
+                    retainWhileLoading: true,
+                    pixelLimit: 140,
+                    animateTransition: false
+                )
+                .frame(width: 28, height: 40)
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(scheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.10), lineWidth: 0.5)
                 }
-                Text(subject.title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Text(clockText ?? "待定")
+                            .font(.system(size: 10, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(isFollowed ? DokiTheme.accent : daypart.tintColor)
+                        if isFollowed {
+                            Circle()
+                                .fill(DokiTheme.accent)
+                                .frame(width: 4.5, height: 4.5)
+                        }
+                    }
+                    Text(subject.title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(6)
-        .background {
-            shape.fill(
-                isSelected
-                    ? DokiTheme.accent.opacity(scheme == .dark ? 0.22 : 0.14)
-                    : (hovering
+            .padding(6)
+            .background {
+                shape.fill(
+                    hovering
                         ? (scheme == .dark ? Color.white.opacity(0.11) : Color.white)
-                        : (scheme == .dark ? Color.white.opacity(0.055) : Color.white.opacity(0.92)))
-            )
-        }
-        .overlay {
-            shape.strokeBorder(
-                isSelected
-                    ? DokiTheme.accent.opacity(0.75)
-                    : (isFollowed
-                        ? DokiTheme.accent.opacity(0.35)
-                        : (scheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.06))),
-                lineWidth: isSelected ? 1.25 : 0.75
-            )
-        }
-        .contentShape(shape)
-        .onTapGesture(count: 2) { onOpenDetail() }
-        .onTapGesture(count: 1) { onInspect() }
-        .onHover { hovering = $0 }
-        .accessibilityIdentifier("poster-\(subject.id)")
-    }
-}
-
-// MARK: - Native Right-Side Quick Inspector Drawer
-
-struct MacBroadcastInspectorPanel: View {
-    @Bindable var model: AppModel
-    let subject: Subject?
-    let day: Date
-    let isToday: Bool
-    let onClose: () -> Void
-
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        Group {
-            if let subject {
-                inspectorContent(for: subject)
-            } else {
-                ContentUnavailableView(
-                    "选择一部番剧",
-                    systemImage: "sparkles.tv",
-                    description: Text("单击排片卡片、悬停 24h 光轨或按空格键即可在此快速预览。")
+                        : (scheme == .dark ? Color.white.opacity(0.055) : Color.white.opacity(0.92))
                 )
             }
-        }
-        .accessibilityIdentifier("calendar-inspector")
-    }
-
-    private func inspectorContent(for subject: Subject) -> some View {
-        let display = model.calendarAiringDisplay(for: subject, on: day)
-        let nowDate = model.usesFixtures ? model.library.referenceDate : Date.now
-        let countdown = MacBroadcastDeskLogic.countdown(for: display, isToday: isToday, now: nowDate)
-        let playIntent = model.externalPlayIntent(for: subject)
-        let hasCollection = model.hasCollection(for: subject)
-        let followTitle = hasCollection ? model.resolvedFollowState(for: subject.id).title : "追番"
-        let synopsis = MacCatalogLogic.normalizedSynopsis(model.displaySynopsis(for: subject))
-
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Text("放送快检")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button(action: onClose) {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("关闭快检抽屉 (空格)")
-                }
-
-                Color.clear
-                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                    .overlay {
-                        DokiLandscapeArtwork(
-                            subject: subject,
-                            wideState: model.wideArtworkState(for: subject)
-                        )
-                    }
-                    .clipped()
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08), lineWidth: 0.75)
-                    }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(subject.title)
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(.primary)
-
-                    HStack(spacing: 6) {
-                        Text(display?.label ?? "时间未定")
-                            .font(.caption.weight(.bold).monospacedDigit())
-                            .foregroundStyle(DokiTheme.accent)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(DokiTheme.accent.opacity(0.14), in: Capsule())
-
-                        if isToday && display != nil {
-                            Text(countdown.compactLabel)
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-
-                HStack(spacing: 10) {
-                    if let rating = subject.rating, rating > 0 {
-                        Label(String(format: "%.1f", rating), systemImage: "star.fill")
-                            .font(.subheadline.weight(.bold).monospacedDigit())
-                            .foregroundStyle(MacDesignTokens.rating(for: scheme))
-                    }
-                    if subject.totalEpisodes > 0 {
-                        Text("全 \(subject.totalEpisodes) 话")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    if subject.year > 0 {
-                        Text(String(subject.year))
-                            .font(.caption.weight(.medium).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                if !subject.genres.isEmpty {
-                    Text(subject.genres.prefix(4).joined(separator: " · "))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                VStack(spacing: 8) {
-                    if playIntent.isPlayable {
-                        Button {
-                            model.playSubjectExternally(subject)
-                        } label: {
-                            Label(playIntent.buttonTitle, systemImage: "play.fill")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(MacPrimaryCTAButtonStyle(height: 34, horizontalPadding: 14))
-                    }
-
-                    HStack(spacing: 8) {
-                        Button {
-                            model.pushMacSubject(subject.id)
-                        } label: {
-                            Label("完整详情", systemImage: "arrow.up.right.square")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.regular)
-
-                        Menu {
-                            FollowStatusChoices(model: model, subject: subject)
-                        } label: {
-                            Label(followTitle, systemImage: hasCollection ? "checkmark" : "plus")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .menuStyle(.borderedButton)
-                    }
-                }
-
-                Divider()
-
-                if let synopsis, !synopsis.isEmpty {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("剧情简介")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.secondary)
-                        Text(synopsis)
-                            .font(.callout)
-                            .foregroundStyle(.primary.opacity(0.86))
-                            .lineSpacing(3)
-                    }
-                }
+            .overlay {
+                shape.strokeBorder(
+                    isFollowed
+                        ? DokiTheme.accent.opacity(0.35)
+                        : (scheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.06)),
+                    lineWidth: 0.75
+                )
             }
-            .padding(14)
+            .contentShape(shape)
         }
-        .task(id: "\(subject.id)|\(model.wideArtworkTriggerKey(for: subject.id))") {
-            await model.prepareWideArtwork(subject.id)
-        }
-        .task(id: "\(subject.id)|\(model.tmdbLanguage)") {
-            guard model.needsChineseSynopsis(for: subject) else { return }
-            await model.enrichSubjectMetadataIfNeeded(subject.id)
-        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityIdentifier("poster-\(subject.id)")
     }
 }
