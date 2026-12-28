@@ -221,34 +221,26 @@ https://raw.githubusercontent.com/Yaronluo/doki-sources/main/doki-sources.json
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/assets/screenshots/tv-detail-frieren.jpg" alt="Apple TV 4K 影院番剧详情" width="100%" />
+      <img src="docs/assets/screenshots/tv-discover.jpg" alt="Apple TV 发现首页与今日放送时刻" width="100%" />
       <br />
-      <sub><b>客厅里的 4K 私人影院</b> · 无字高清剧照铺满屏幕，搭配官方透明 Logo 与柔和氛围光</sub>
+      <sub><b>发现首页与今日放送时刻</b> · 全站热播无字剧照舞台、官方透明 Logo 与今晚排片时刻带</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/assets/screenshots/tv-studio-kyoani.jpg" alt="Apple TV 动画厂牌殿堂" width="100%" />
+      <img src="docs/assets/screenshots/tv-detail-kon.jpg" alt="Apple TV 4K 影院番剧详情" width="100%" />
       <br />
-      <sub><b>像逛展一样逛动画厂牌</b> · 官方透明厂牌 Logo、镇社代表作与个人巡礼进度一览无余</sub>
+      <sub><b>客厅里的 4K 私人影院</b> · 无字高清剧照铺满屏幕，搭配官方透明 Logo 与极简玻璃操作条</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/tv-broadcast-dark.jpg" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/tv-broadcast-light.jpg" />
-        <img src="docs/assets/screenshots/tv-broadcast-dark.jpg" alt="Apple TV 4K 客厅放映大厅放送日历" width="100%" />
-      </picture>
+      <img src="docs/assets/screenshots/tv-person-va.jpg" alt="Apple TV 声优与影人编年史" width="100%" />
       <br />
-      <sub><b>今晚播什么，一眼看清</b> · 遥控器轻划切换全屏剧照舞台，按一下播放键直接开看</sub>
+      <sub><b>大屏声优与影人档案</b> · 柔焦海报拼接画幕、代表作精选横滑与按年份全部作品</sub>
     </td>
     <td width="50%" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/tv-catalog-dark.jpg" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/tv-catalog-light.jpg" />
-        <img src="docs/assets/screenshots/tv-catalog-dark.jpg" alt="Apple TV 番剧库焦点墙" width="100%" />
-      </picture>
+      <img src="docs/assets/screenshots/tv-catalog.jpg" alt="Apple TV 番剧库焦点墙" width="100%" />
       <br />
-      <sub><b>丝滑顺手的遥控器海报墙</b> · 按题材、年代、口碑随心筛选，找番毫无阻碍</sub>
+      <sub><b>丝滑顺手的遥控器海报墙</b> · 按热度、题材、年代随心筛选，找番毫无阻碍</sub>
     </td>
   </tr>
 </table>

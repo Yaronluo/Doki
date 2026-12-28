@@ -221,34 +221,26 @@ https://raw.githubusercontent.com/Yaronluo/doki-sources/main/doki-sources.json
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/assets/screenshots/tv-detail-frieren.jpg" alt="Apple TV 4K Cinema Detail" width="100%" />
+      <img src="docs/assets/screenshots/tv-discover.jpg" alt="Apple TV Discover Home and Tonight Schedule" width="100%" />
       <br />
-      <sub><b>Your 4K Living-Room Theater</b> · Textless cinema stills, official transparent logos &amp; soft ambient glow</sub>
+      <sub><b>Discover &amp; Airing Tonight</b> · Full-bleed trending hero, transparent title logo &amp; live broadcast strip</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/assets/screenshots/tv-studio-kyoani.jpg" alt="Apple TV Studio Hall" width="100%" />
+      <img src="docs/assets/screenshots/tv-detail-kon.jpg" alt="Apple TV 4K Cinema Detail" width="100%" />
       <br />
-      <sub><b>Curated Studio Halls</b> · Explore Kyoto Animation, ufotable &amp; MAPPA with signature works and pilgrimage progress</sub>
+      <sub><b>Your 4K Living-Room Theater</b> · Textless cinema stills, official transparent logos &amp; minimal glass controls</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/tv-broadcast-dark.jpg" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/tv-broadcast-light.jpg" />
-        <img src="docs/assets/screenshots/tv-broadcast-dark.jpg" alt="Apple TV 4K Broadcast Cinema Calendar" width="100%" />
-      </picture>
+      <img src="docs/assets/screenshots/tv-person-va.jpg" alt="Apple TV Voice Actor &amp; Staff Profile" width="100%" />
       <br />
-      <sub><b>What's Airing Tonight, at a Glance</b> · Glide across full-bleed focus stills and press Play to watch instantly</sub>
+      <sub><b>Big-Screen Voice Actor Profiles</b> · Poster collage backdrop, signature works carousel &amp; chronological credits</sub>
     </td>
     <td width="50%" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/tv-catalog-dark.jpg" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/tv-catalog-light.jpg" />
-        <img src="docs/assets/screenshots/tv-catalog-dark.jpg" alt="Apple TV Catalog Focus Wall" width="100%" />
-      </picture>
+      <img src="docs/assets/screenshots/tv-catalog.jpg" alt="Apple TV Catalog Focus Wall" width="100%" />
       <br />
-      <sub><b>Effortless Remote Focus Wall</b> · Filter by genre, year, season, or rating without ever losing your place</sub>
+      <sub><b>Effortless Remote Focus Wall</b> · Filter by popularity, genre, or year without ever losing your place</sub>
     </td>
   </tr>
 </table>
