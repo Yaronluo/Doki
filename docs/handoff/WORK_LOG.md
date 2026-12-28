@@ -2,6 +2,11 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-21）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2026-12-28 · WIN-AI-SETUP-COMPAT-001 · Cloudflare Relay 脚本 Windows 兼容与无 Mac AI 配置说明
+
+- 改动：在 [`deploy-relay.py`](../../scripts/cloudflare/deploy-relay.py) 与 [`upload-relay-secrets.py`](../../scripts/cloudflare/upload-relay-secrets.py) 将 POSIX `0600` 权限拦截收敛为 `os.name != "nt"` 并显式使用 UTF-8 读写，新增 [`test_cloudflare_scripts.py`](../../scripts/tests/test_cloudflare_scripts.py) 覆盖 POSIX/Windows 双分支；在 [`README.md`](../../README.md) 与 [`README.en.md`](../../README.en.md) 明确无 Mac（仅 Windows）也可侧载 Release IPA 并用 AI 100% 完成完整配置。
+- 验证：`python3 -m unittest discover -s scripts/tests`、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check` 与 `acceptance.py check WIN-AI-SETUP-COMPAT-001` 全绿。
+
 ## 2026-12-28 · DOCS-README-FULL-SETUP-001 · GitHub 中英文 README 置顶完整配置清单与版本对照表
 
 - 需求与改动：按用户要求更新 [`README.md`](../../README.md) 与 [`README.en.md`](../../README.en.md)，将「必看：如何解锁完整功能与最佳体验」的 6 步配置操作（片源订阅、TMDB Token、弹弹play 凭据 / 可选 Cloudflare Relay、Bangumi 登录、AI API Key、可选 `SyncServer` v4）和「开箱默认版（未配置/功能缺失）vs 完整配置版（最佳体验）」对照表置于页面最前，显式提示访客完成配置方能体验完整功能与最佳体验；同步修正已过时的「AI 看板娘仅限 iPhone」文案为三端现状（iPhone/Mac 100% 对等 + Apple TV 客厅 10-foot AI、AI 聚合搜索、全站日文翻译与 `SyncServer` v4 AI 分层同步）。

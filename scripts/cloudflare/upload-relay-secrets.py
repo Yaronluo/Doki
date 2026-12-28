@@ -16,13 +16,17 @@ DEFAULT_ENV = ROOT / ".env"
 DEFAULT_RELAY = ROOT / ".local" / "doki-relay.json"
 
 
+def _check_private_mode(path: Path, label: str) -> None:
+    if os.name != "nt" and (path.stat().st_mode & 0o077):
+        raise SystemExit(f"{label} must be private (mode 0600): {path}")
+
+
 def parse_env_file(path: Path) -> dict[str, str]:
     if not path.is_file():
         raise SystemExit(f"Missing env file: {path}")
-    if path.stat().st_mode & 0o077:
-        raise SystemExit(f"Env file must be private (mode 0600): {path}")
+    _check_private_mode(path, "Env file")
     values: dict[str, str] = {}
-    for raw in path.read_text().splitlines():
+    for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if line and not line.startswith("#") and "=" in line:
             name, value = line.removeprefix("export ").split("=", 1)
@@ -114,9 +118,8 @@ def main() -> int:
 
     if not args.relay_file.is_file():
         raise SystemExit(f"Missing relay file: {args.relay_file}")
-    if args.relay_file.stat().st_mode & 0o077:
-        raise SystemExit(f"Relay file must be private (mode 0600): {args.relay_file}")
-    relay = json.loads(args.relay_file.read_text())
+    _check_private_mode(args.relay_file, "Relay file")
+    relay = json.loads(args.relay_file.read_text(encoding="utf-8"))
 
     if args.check:
         return check_live(relay)

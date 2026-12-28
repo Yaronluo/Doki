@@ -1,6 +1,6 @@
 # 当前状态（唯一实时事实摘要）
 
-> 最后更新：2026-12-28（`DOCS-README-FULL-SETUP-001` 更新 GitHub 中英文 [`README.md`](../../README.md) 与 [`README.en.md`](../../README.en.md)：将「解锁完整功能与最佳体验」的 6 步配置操作与「开箱默认版（未配置/功能缺失）vs 完整配置版（最佳体验）」对照表置顶至页面最前，并同步最新三端 AI 看板娘/AI 搜索/日文翻译与 `SyncServer` v4 分层 AI 同步文案；`check-docs.py`、`sync-opt-in-tests.py --check`、`acceptance.py check` 全绿）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
+> 最后更新：2026-12-28（`WIN-AI-SETUP-COMPAT-001` 修复 [`deploy-relay.py`](../../scripts/cloudflare/deploy-relay.py) 与 [`upload-relay-secrets.py`](../../scripts/cloudflare/upload-relay-secrets.py) 在 Windows 原生 Python 下因 POSIX `0600` 检查直接退出的兼容问题并显式指定 UTF-8 读写，补充单元测试 [`test_cloudflare_scripts.py`](../../scripts/tests/test_cloudflare_scripts.py)，同时重排并完善中英文 [`README.md`](../../README.md) / [`README.en.md`](../../README.en.md)（置顶两版对照、不内置原因、一键 AI 配置及无 Mac/仅 Windows 完整配置说明）；脚本单测、文档校验与 `acceptance.py check` 全绿）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
 
 ## 1. 三端与共享模块状态
 
@@ -23,6 +23,7 @@
 
 | 日期 | 任务 ID | 状态 | 一句话摘要 | 详情 |
 |---|---|---|---|---|
+| 2026-12-28 | `WIN-AI-SETUP-COMPAT-001` | `verified` | 修复 Cloudflare Relay 部署脚本在 Windows 原生 Python 下的 POSIX `0600` 权限硬拦截与 UTF-8 读写并新增单测 `test_cloudflare_scripts.py`；重排中英文 README 信息层级并明确无 Mac（仅 Windows）也可通过 AI 100% 完成完整配置；脚本单测与文档门禁全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-28 | `DOCS-README-FULL-SETUP-001` | `verified` | 更新 GitHub 中英文 `README.md` / `README.en.md`：将解锁完整功能与最佳体验的 6 步配置清单和「开箱默认缺失版 vs 完整配置版」对照表置顶，明确告知未配置仅可体验功能残缺版，并同步三端 AI（iPhone/Mac 100% 对等 + TV 10-foot AI）与 `SyncServer` v4 AI 分层同步现状；文档门禁全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-28 | `MAC-AI-ORB-PROMPT-001` | `verified` | 统一 iOS/macOS 开启 AI 搜索提示词至 `DokiCore` 共享常量 `SearchScope.aiSearchPrompt`，并将 macOS 全站顶栏独立 AI 头像球升级为对标 iPhone 占比的 `36×36pt` 液态玻璃球 / `30×30pt` 头像（`.sharedBackgroundVisibility(.hidden)` 去系统多余内边距，`MacInColumnGlassActionBar` 自动切紧凑 `24pt`）；主机 928/928、iOS 15/15、macOS 定向单测/快照与 `cua-driver` 6 张真实联网终图实看全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-27 | `AI-SYNC-001` | `verified` | 落地三端 AI 分层跨端同步与可选自建服务器 API Key 同步（ADR-306）：SyncServer v4 新增 7 项 AI 同步 kind（删除即擦除 `payload_json`），覆盖非敏感 AI 偏好、契约人设（头像 ≤128 KB 压缩）、长期羁绊记忆、日文资料译文缓存（500 条）、主时间线对话与清空水位线（去原图 base64/300 条窗口/流式防覆写/tvOS 默认关）、老设备升级一次性历史回填，以及默认关闭的可选 API Key 同步（按真实保存时间裁决、云端优先导入横幅自动显隐、换服自动关闭、清除云端绝不误删各端本机钥匙串），同步升级本地备份 v3；SyncServer 14/14、主机 927/927、macOS 6/6、iOS 1/1、tvOS 7/7 与三端浅/深色快照实看全绿 | [WORK_LOG](WORK_LOG.md) |

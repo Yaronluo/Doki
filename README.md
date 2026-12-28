@@ -67,14 +67,14 @@
 
 不想自己对照文档一步步折腾？直接复制下方提示词交给你的 AI（支持 **Claude Code / Codex / Antigravity / Cursor / Gemini CLI** 等本地编程工具，也支持 **ChatGPT / DeepSeek / Claude / 豆包** 等对话 AI）：
 
-- **已有安装包**：发给任意 AI，它会按你的设备一步步带你拿齐各项免费密钥与配置并逐项确认生效。
-- **想要「全自动满血私享版」**：本机 `git clone https://github.com/Yaronluo/Doki.git` 后用本地 AI 编程工具打开仓库并粘贴下方提示词，AI 会自动生成 `0600` 私密配置、部署免费 **Cloudflare Worker Relay** / 可选 **`SyncServer` v4**，并编译打包内置你私人配置的本机 App，打开即零手填满血版。
+- **已有安装包 / 只有 Windows（无需 Mac、无需编译）**：下载 GitHub Releases 预编译包（iPhone / Apple TV 可在 Windows 用 Sideloadly / AltStore / SideStore 侧载），把下方提示词发给任意 AI，即可带你完成 100% 完整功能配置（所有密钥、自建 TMDB/Bangumi Relay 与 `SyncServer` v4 均可直接在 App 设置中填入，Windows 本地 AI 也可直接运行仓库 Python 脚本部署免费 Cloudflare Relay 与 `SyncServer`）。
+- **有 Mac 且想要「编译期内置满血私享版」**：本机 `git clone https://github.com/Yaronluo/Doki.git` 后用本地 AI 编程工具打开仓库并粘贴下方提示词，AI 除自动部署免费 **Cloudflare Worker Relay** / 可选 **`SyncServer` v4** 外，还能直接将私人配置混淆打进本机 Mac App（或准备好 Xcode 一键真机装入 iPhone / Apple TV），打开即零手填满血版。
 
 ```text
 请帮我把开源追番客户端 Doki（https://github.com/Yaronluo/Doki）的完整版全部配好。如果你在本地仓库目录中，请先阅读 README.md、CONTRIBUTING.md、docs/SETUP.md、docs/build-config.example.json 和 SyncServer/README.md；如果你是纯聊天 AI，直接按下方内置的准确路径与链接带我一步步完成即可。
 
 开始前请先问我 3 个简短问题，再按我的选择全程带我 / 帮我自动完成：
-1. 我是「已经装好 App，只需带我配齐片源 + TMDB + 弹弹play + Bangumi + AI 密钥」，还是「希望你自动帮我部署免费 Cloudflare Relay / 可选 SyncServer v4，并直接从源码编译打包内置我私人配置的满血版 App」？
+1. 我是「下载预编译包直接使用（含仅 Windows 侧载 iPhone / Apple TV，无需编译源码）——带我配齐 App 内全部配置并按需用 Python 脚本部署 Cloudflare Relay / SyncServer v4」，还是「在 Mac 上从源码编译打包内置我私人配置的零手填满血版 App」？
 2. 我会在哪些设备上使用（Apple Silicon Mac / iPhone / Apple TV）？
 3. 我是否已有 Cloudflare 账号（用于免费 Relay 加速）、VPS（用于可选跨端同步 SyncServer）以及想接入的 AI 模型（DeepSeek / OpenAI / Claude / Gemini / Ollama）？
 
@@ -122,7 +122,7 @@ https://raw.githubusercontent.com/Yaronluo/doki-sources/main/doki-sources.json
 
 - **系统要求**：全系 **iPhone（`iOS 26.0+`）**、**Apple Silicon Mac（`macOS 26.0+`，M 系列芯片）**、**Apple TV（`tvOS 26.0+`）**；暂未适配 iPad 专属多栏布局、Intel Mac 与非 Retina 屏。
 - **维护优先级：`iPhone > Mac >> Apple TV`** — **iPhone** 与 **Mac** 为主力开发方向，Bug 较少、体验稳定；**Apple TV** 非现阶段主力，Bug 可能较多但会慢慢修复（急用欢迎拉源码自修或提 PR）。
-- **安装方式**：**目前仅 Mac 端可直接安装即用**；**iPhone 与 Apple TV 端**未上架 App Store，需自行使用侧载工具自签或通过 Xcode 编译安装。
+- **安装方式**：**目前仅 Mac 端可直接安装即用**；**iPhone 与 Apple TV 端**未上架 App Store，需使用侧载工具自签（Windows 可用 Sideloadly / AltStore / SideStore，无需 Mac）或通过 Xcode 编译安装。**没有 Mac 也能 100% 完成全部完整功能配置**——所有凭据、自建 Relay 与同步服均支持在 App 内直接填写，无需编译源码。
 - **三端 AI 覆盖**：**iPhone 与 Mac 均已拥有 100% 对等的完整 AI 看板娘套件**；**Apple TV** 提供面向遥控器优化的 **客厅 10-foot AI 套件**（扫码推密钥、AI 联想搜索、日文翻译、播放器微吐槽与「AI 导览」）。
 
 ---

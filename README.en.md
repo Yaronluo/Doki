@@ -67,14 +67,14 @@ Opening **Doki** feels like stepping into a private anime theater built for your
 
 Don't want to configure everything manually? Hand the entire setup to your AI coding agent (**Claude Code, Codex, Antigravity, Cursor, Gemini CLI**) or everyday chat AI (**ChatGPT, DeepSeek, Claude**):
 
-- **Already installed a Release build?** Paste the prompt below into any AI and it will walk you step-by-step through every free key and setting, verifying each service along the way.
-- **Want a fully automated personal build:** Clone the repo (`git clone https://github.com/Yaronluo/Doki.git`), open it with your local AI coding agent, and paste the prompt below. Your agent can create private `0600` configs, deploy your free **Cloudflare Worker Relay** / optional **`SyncServer` v4**, and build/install a personal app with your private relay pre-bundled — zero manual typing inside the app.
+- **Prebuilt Release / Windows-only (No Mac, No Compiling Needed):** Download the prebuilt Release (sideload iPhone/Apple TV IPAs from Windows via Sideloadly / AltStore / SideStore) and paste the prompt below to any AI for 100% full-feature setup — every key, custom TMDB/Bangumi Relay, and `SyncServer` v4 can be entered directly in-app, and a local Windows AI agent can also run the repo's Python scripts directly to deploy Cloudflare Relay & `SyncServer`.
+- **On Mac & want a zero-typing pre-bundled build:** Clone the repo (`git clone https://github.com/Yaronluo/Doki.git`), open it with your local AI coding agent, and paste the prompt below to deploy your free **Cloudflare Worker Relay** / optional **`SyncServer` v4** and compile a personal Mac app (or prep Xcode for iPhone/Apple TV) with your private config pre-embedded.
 
 ```text
 Please help me configure the full experience for Doki (https://github.com/Yaronluo/Doki). If you have access to the local repo, read README.en.md, CONTRIBUTING.md, docs/SETUP.md, docs/build-config.example.json, and SyncServer/README.md first; if you are a chat-only AI, use the exact URLs and menu paths below to guide me step by step.
 
 Before doing anything, ask me 3 quick questions, then handle or guide the rest end to end:
-1. Do I want guided in-app setup for an already-installed build (sources + TMDB + DanDanPlay + Bangumi + AI key), OR full local automation (deploy my own free Cloudflare Worker Relay / optional SyncServer v4 and build a personal app with my private config embedded)?
+1. Am I using a prebuilt Release (including Windows-only sideloading for iPhone/Apple TV with zero Xcode build — guide in-app setup and optionally deploy Cloudflare Relay / SyncServer v4 via Python), OR building on a Mac from source with my private config pre-embedded?
 2. Which devices will I use (Apple Silicon Mac / iPhone / Apple TV)?
 3. Do I already have a Cloudflare account (for the free Relay), a VPS (for optional SyncServer cross-device sync), and which AI provider do I want to use (DeepSeek / OpenAI / Claude / Gemini / local Ollama)?
 
@@ -122,7 +122,7 @@ https://raw.githubusercontent.com/Yaronluo/doki-sources/main/doki-sources.json
 
 - **Requirements**: iPhone (`iOS 26.0+`), Apple Silicon Mac (`macOS 26.0+`, `arm64`), and Apple TV (`tvOS 26.0+`). Dedicated iPad multi-column layout, Intel Macs, and non-Retina 1x displays are not targeted.
 - **Maintenance Priority: `iPhone > Mac >> Apple TV`** — **iPhone** and **Mac** are the primary focus with fewer bugs and polished stability; **Apple TV** is lower priority and may currently have more bugs (gradual fixes planned; PRs welcome).
-- **Installation**: **Only macOS can be installed and used directly.** Both **iPhone** and **Apple TV** are not on the App Store and require sideloading or signing/building yourself with Xcode.
+- **Installation**: **Only macOS can be installed and used directly.** Both **iPhone** and **Apple TV** are not on the App Store and require sideloading (works on Windows via Sideloadly / AltStore / SideStore — no Mac required) or signing/building with Xcode. **You do not need a Mac to unlock 100% of Doki's features** — all credentials, custom Relay hosts, and `SyncServer` can be configured right inside the app without compiling from source.
 - **Three-Platform AI**: **iPhone and Mac share 100% parity for the full AI Companion suite**; **Apple TV** ships a remote-friendly **10-foot AI suite** (QR phone key push, AI associative search, Japanese translation, micro-banter, and the in-player *AI Guide* tab).
 
 ---

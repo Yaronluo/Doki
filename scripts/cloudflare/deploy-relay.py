@@ -35,13 +35,17 @@ WORKER_FILE = ROOT / "scripts" / "cloudflare" / "doki-relay-worker.js"
 API = "https://api.cloudflare.com/client/v4"
 
 
+def _check_private_mode(path: Path, label: str) -> None:
+    if os.name != "nt" and (path.stat().st_mode & 0o077):
+        raise SystemExit(f"{label} must be private (mode 0600): {path}")
+
+
 def parse_env_file(path: Path) -> dict[str, str]:
     if not path.is_file():
         raise SystemExit(f"Missing env file: {path}")
-    if path.stat().st_mode & 0o077:
-        raise SystemExit(f"Env file must be private (mode 0600): {path}")
+    _check_private_mode(path, "Env file")
     values: dict[str, str] = {}
-    for raw in path.read_text().splitlines():
+    for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if line and not line.startswith("#") and "=" in line:
             name, value = line.removeprefix("export ").split("=", 1)
@@ -52,9 +56,8 @@ def parse_env_file(path: Path) -> dict[str, str]:
 def load_relay(path: Path) -> dict[str, object]:
     if not path.is_file():
         raise SystemExit(f"Missing relay file: {path}")
-    if path.stat().st_mode & 0o077:
-        raise SystemExit(f"Relay file must be private (mode 0600): {path}")
-    return json.loads(path.read_text())
+    _check_private_mode(path, "Relay file")
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def request_json(url: str, token: str, method: str = "GET", data: bytes | None = None,
