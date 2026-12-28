@@ -51,6 +51,8 @@ struct IOSAIChatView: View {
     /// a new chat or picking another conversation) without erasing the previous
     /// conversation's remembered work association.
     var onClearStagedContext: (() -> Void)? = nil
+    /// Root hook when the user manually attaches or switches context from the picker.
+    var onSelectPageContext: ((AIPageContext) -> Void)? = nil
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiPureBlackDark) private var pureBlack
@@ -66,6 +68,7 @@ struct IOSAIChatView: View {
     @State private var highlightedMessageID: String?
     @State private var highlightClearTask: Task<Void, Never>?
     @State private var showPersonaSheet = false
+    @State private var showContextPickerSheet = false
     @State private var personaSheetZoomSource = "ai-sheet-header-menu"
     @State private var showModelPickerSheet = false
     @State private var showInlineSettings = false
@@ -117,7 +120,8 @@ struct IOSAIChatView: View {
         onNavigateRoute: ((AppRoute) -> Void)? = nil,
         onExpandFullScreen: (() -> Void)? = nil,
         onClearPageContext: (() -> Void)? = nil,
-        onClearStagedContext: (() -> Void)? = nil
+        onClearStagedContext: (() -> Void)? = nil,
+        onSelectPageContext: ((AIPageContext) -> Void)? = nil
     ) {
         self._model = Bindable(model)
         self.initialPageContext = initialPageContext
@@ -136,6 +140,7 @@ struct IOSAIChatView: View {
         self.onExpandFullScreen = onExpandFullScreen
         self.onClearPageContext = onClearPageContext
         self.onClearStagedContext = onClearStagedContext
+        self.onSelectPageContext = onSelectPageContext
         self._showSearchOverlay = State(initialValue: initiallyOpenSearchOverlay)
         let streamInitiallyReady = !deferInitialStream || !model.ai.hasSubstantiveMessages
         self._isMessageStreamReady = State(initialValue: streamInitiallyReady)
@@ -286,6 +291,31 @@ struct IOSAIChatView: View {
                 in: aiSheetZoom,
                 reduceMotion: reduceMotion
             )
+        }
+        .sheet(isPresented: $showContextPickerSheet) {
+            IOSAIContextPickerSheet(
+                model: model,
+                currentContext: currentContext,
+                onSelect: { context in
+                    ai.stagePageContext(context)
+                    onSelectPageContext?(context)
+                    showContextPickerSheet = false
+                },
+                onClear: {
+                    if let onClearPageContext {
+                        onClearPageContext()
+                    } else {
+                        ai.clearPageContext()
+                    }
+                    showContextPickerSheet = false
+                },
+                onDismiss: {
+                    showContextPickerSheet = false
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .presentationBackground(.clear)
         }
         .sheet(isPresented: $showModelPickerSheet) {
             IOSAIModelPickerSheet(ai: ai) {
@@ -609,28 +639,136 @@ struct IOSAIChatView: View {
         .padding(.bottom, 6)
     }
 
-    // MARK: - Context Banner (Detail / Studio / Broadcast)
+    // MARK: - Context Banner (Floating Liquid Glass Pill)
 
     private func contextBanner(_ ctx: AIPageContext) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "sparkles")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(IOSPalette.accent)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(ctx.badgeTitle(allowingProgress: ai.allowProgressContext))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                if let subtitle = ctx.badgeSubtitle(allowingProgress: ai.allowProgressContext) {
-                    Text(subtitle)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
+        let linkedSubject: Subject? = {
+            if case .subject(let subjectID, _, _, _, _, _, _, _, _) = ctx {
+                return model.subject(id: subjectID)
             }
+            return nil
+        }()
+        let studioLogoURL: URL? = {
+            if case .studio(let curatedID, _, _, _) = ctx {
+                return CuratedStudioLogo.url(for: curatedID)
+            }
+            return nil
+        }()
+        let titleText: String = {
+            switch ctx {
+            case .subject(_, let title, _, _, _, _, _, _, _): return title
+            case .studio(_, _, let name, _): return name
+            case .broadcast(_, let dateLabel, _): return "\(dateLabel)放送日程"
+            case .player(_, let subjectTitle, _, let episodeLabel, _, _, _):
+                return "\(subjectTitle) · \(episodeLabel)"
+            }
+        }()
+        let kindLabel: String = {
+            switch ctx {
+            case .subject: "当前作品"
+            case .studio: "当前厂牌"
+            case .broadcast: "当前放送"
+            case .player: "正在播放"
+            }
+        }()
+        let iconName: String = {
+            switch ctx {
+            case .subject: "tv"
+            case .studio: "building.2.fill"
+            case .broadcast: "calendar.badge.clock"
+            case .player: "play.rectangle.fill"
+            }
+        }()
+        let subtitle = ctx.badgeSubtitle(allowingProgress: ai.allowProgressContext)
 
-            Spacer(minLength: 4)
+        return HStack(spacing: 9) {
+            Button {
+                isInputFocused = false
+                showContextPickerSheet = true
+            } label: {
+                HStack(spacing: 9) {
+                    if let linkedSubject,
+                       (linkedSubject.preferredCardPosterURL != nil || linkedSubject.posterAsset != nil) {
+                        DokiArtworkView(
+                            assetName: linkedSubject.posterAsset,
+                            title: linkedSubject.title,
+                            accentHex: linkedSubject.accentHex,
+                            contentMode: .fill,
+                            remoteURL: linkedSubject.preferredCardPosterURL,
+                            pixelLimit: 120,
+                            placeholderStyle: .poster
+                        )
+                        .frame(width: 26, height: 36)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                        }
+                    } else if let studioLogoURL {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(IOSPalette.accent.opacity(scheme == .dark ? 0.20 : 0.11))
+                            DokiArtworkView(
+                                assetName: nil,
+                                title: titleText,
+                                accentHex: "EC4899",
+                                contentMode: .fit,
+                                remoteURL: studioLogoURL,
+                                pixelLimit: 120,
+                                placeholderStyle: .poster
+                            )
+                            .padding(4)
+                        }
+                        .frame(width: 30, height: 30)
+                    } else {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(IOSPalette.accent.opacity(scheme == .dark ? 0.22 : 0.12))
+                            Image(systemName: iconName)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(IOSPalette.accent)
+                        }
+                        .frame(width: 30, height: 30)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(titleText)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        HStack(spacing: 4) {
+                            Text(kindLabel)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(IOSPalette.accent)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(
+                                    IOSPalette.accent.opacity(scheme == .dark ? 0.22 : 0.11),
+                                    in: Capsule()
+                                )
+                            if let subtitle, !subtitle.isEmpty {
+                                Text(subtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .padding(.leading, 2)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("切换关联上下文")
+            .accessibilityIdentifier("ios-ai-switch-context-button")
+
+            Rectangle()
+                .fill(Color.primary.opacity(scheme == .dark ? 0.14 : 0.08))
+                .frame(width: 0.75, height: 18)
 
             Button {
                 withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
@@ -641,22 +779,25 @@ struct IOSAIChatView: View {
                     }
                 }
             } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.subheadline)
-                    .foregroundStyle(.tertiary)
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+                    .background(Color.primary.opacity(scheme == .dark ? 0.10 : 0.06), in: Circle())
             }
             .buttonStyle(IOSAIPressableStyle(pressedScale: 0.90))
             .accessibilityLabel("清除页面上下文")
             .accessibilityIdentifier("ios-ai-clear-context-button")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.leading, 10)
+        .padding(.trailing, 8)
+        .padding(.vertical, 7)
         .background(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(
                     scheme == .dark
-                        ? Color(white: 0.16).opacity(reduceTransparency ? 1.0 : 0.92)
-                        : Color.white.opacity(reduceTransparency ? 1.0 : 0.90)
+                        ? Color(white: 0.15).opacity(reduceTransparency ? 1.0 : 0.94)
+                        : Color.white.opacity(reduceTransparency ? 1.0 : 0.95)
                 )
         )
         .iosDetailGlassSurface(
@@ -665,8 +806,13 @@ struct IOSAIChatView: View {
             reduceTransparency: reduceTransparency,
             scheme: scheme
         )
+        .shadow(
+            color: Color.black.opacity(scheme == .dark ? 0.28 : 0.08),
+            radius: 10,
+            y: 2
+        )
         .padding(.horizontal, IOSMetrics.horizontalPadding)
-        .padding(.top, 6)
+        .padding(.top, 2)
         .padding(.bottom, 4)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ios-ai-context-banner")
@@ -1835,6 +1981,29 @@ struct IOSAIChatView: View {
     private var composerLeadingMenu: some View {
         if ai.isActiveProviderReady {
             Menu {
+                Button {
+                    isInputFocused = false
+                    showContextPickerSheet = true
+                } label: {
+                    Label(
+                        currentContext == nil ? "关联作品或厂牌…" : "切换关联上下文…",
+                        systemImage: "link.badge.plus"
+                    )
+                }
+                if currentContext != nil {
+                    Button(role: .destructive) {
+                        if let onClearPageContext {
+                            onClearPageContext()
+                        } else {
+                            ai.clearPageContext()
+                        }
+                    } label: {
+                        Label("解除当前关联", systemImage: "link.badge.minus")
+                    }
+                }
+
+                Divider()
+
                 Button {
                     isInputFocused = false
                     showPhotoPicker = true

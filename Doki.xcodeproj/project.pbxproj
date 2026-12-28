@@ -59,6 +59,7 @@
 		21EC8BEB6B1F2A6CFF6DB387 /* SharedPlaybackPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 248B8A770D6D1CF6BEA7CC77 /* SharedPlaybackPresentation.swift */; };
 		23358C3770E12BE39D2D40B3 /* IOSBroadcastConsoleComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3575B874F69C7C05F2A037B /* IOSBroadcastConsoleComponents.swift */; };
 		23659F992CFFFBBED24738A5 /* doki-demo-24min.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 4977CC1BA3061AC37218E3F0 /* doki-demo-24min.mp4 */; };
+		248E03A38CBBCC9F12974626 /* IOSAIContextPickerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8512EED387DA3E159965C5E /* IOSAIContextPickerSheet.swift */; };
 		260B4B85A1F8C6D995B44190 /* ShelfFocusUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF1E8441B320CB48D0260FFD /* ShelfFocusUITests.swift */; };
 		264F32C3EB1E52ADB90DAD71 /* SwiftSoup-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = 9FA4935E67F0AA9D1268007D /* SwiftSoup-LICENSE.txt */; };
 		270B24ECC382E5B9E516AB93 /* IOSAIChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A59F6171FE2D9416A7E9AF8 /* IOSAIChatView.swift */; };
@@ -194,6 +195,7 @@
 		7CA33FBCA455FA9B417D1EF3 /* PlayerFlowUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7412F81304A4A588E726B16E /* PlayerFlowUITests.swift */; };
 		7CB23BB36F626B8C7ECD0801 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 086EA8673417DEE0C787A2E8 /* SettingsView.swift */; };
 		7D805A4A793EFB85AF36163C /* DokiUI in Frameworks */ = {isa = PBXBuildFile; productRef = D2B53353141BADECD1CB4098 /* DokiUI */; };
+		7E4E8893F6EB3567720F5D2F /* MacAIContextPickerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED310288DF1D943E3967B774 /* MacAIContextPickerSheet.swift */; };
 		7FD3D67C42917B7234417E27 /* DetailAboutView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A86AE6B521D39DDAF160839 /* DetailAboutView.swift */; };
 		804A02BDEF3EF7E880CEE7B2 /* DirectSourceSelectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C35B988BB03C74BBF4EFB5AB /* DirectSourceSelectionView.swift */; };
 		8087B77EFD2F80B47B730631 /* ConnectModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E551EBD312A6B42D20B436B /* ConnectModelTests.swift */; };
@@ -687,6 +689,7 @@
 		B7A3BCE42C4CC7DFF84F476A /* PhoneMacPlatformSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneMacPlatformSupport.swift; sourceTree = "<group>"; };
 		B7BA4696F6A694015A7226B5 /* DokiTVUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = DokiTVUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B81CF52FFAA7A25E3B2ABB34 /* VideoEnhanceCompareOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoEnhanceCompareOverlay.swift; sourceTree = "<group>"; };
+		B8512EED387DA3E159965C5E /* IOSAIContextPickerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSAIContextPickerSheet.swift; sourceTree = "<group>"; };
 		B88F21DCB658164621C2B6F1 /* IOSCinemaSeekBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSCinemaSeekBar.swift; sourceTree = "<group>"; };
 		B9744288106D00249A1C50FA /* IOSPlayerEpisodesSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSPlayerEpisodesSheet.swift; sourceTree = "<group>"; };
 		B9F14650EC25C95C560C74A9 /* SharedSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedSettingsView.swift; sourceTree = "<group>"; };
@@ -753,6 +756,7 @@
 		EAF2A883FA0D0BB45E11502B /* ExclusiveModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExclusiveModelTests.swift; sourceTree = "<group>"; };
 		EC3B16F03A3605A488CE768A /* TVDesignTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVDesignTokens.swift; sourceTree = "<group>"; };
 		EC79AA48E4AEA9F4160C7F7B /* MacSubjectDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacSubjectDetailView.swift; sourceTree = "<group>"; };
+		ED310288DF1D943E3967B774 /* MacAIContextPickerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacAIContextPickerSheet.swift; sourceTree = "<group>"; };
 		EF60AE74584E7FA0E961AB6C /* SharedAIRichCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedAIRichCards.swift; sourceTree = "<group>"; };
 		F056D1695135C7C8D090EFBE /* SmokeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmokeUITests.swift; sourceTree = "<group>"; };
 		F1F9568F2049F9B8B1185327 /* SharedAuthViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedAuthViews.swift; sourceTree = "<group>"; };
@@ -1158,6 +1162,7 @@
 			children = (
 				5A59F6171FE2D9416A7E9AF8 /* IOSAIChatView.swift */,
 				52FD31C5DF567AA0878FE612 /* IOSAIComponents.swift */,
+				B8512EED387DA3E159965C5E /* IOSAIContextPickerSheet.swift */,
 				DA6317367CA81464099F2289 /* IOSAIMarkdownView.swift */,
 				35A131997EDA084BE68D3205 /* IOSAIPersonaSheet.swift */,
 				C53F451EF4E64A488B9E5239 /* IOSAIRichCards.swift */,
@@ -1389,6 +1394,7 @@
 			children = (
 				65587A6EC2A679D7444870BC /* MacAccountView.swift */,
 				B6B0B2C98BD8A9BE503F874A /* MacAIChatView.swift */,
+				ED310288DF1D943E3967B774 /* MacAIContextPickerSheet.swift */,
 				1535EBDE5CBCCD6740C0C892 /* MacAIPersonaSheet.swift */,
 				694A2DA80A361F365FB4AF8F /* MacBroadcastDeskComponents.swift */,
 				0A1E6B5C0175277294915E80 /* MacCalendarView.swift */,
@@ -2056,6 +2062,7 @@
 				CF466F408B64ACA692AAC3C2 /* ExternalSubtitleOverlayView.swift in Sources */,
 				B5C09DB9C51B9702FA4E3301 /* MacAIChatView.swift in Sources */,
 				1FA97B8502332895E9B95F5C /* MacAIComponents.swift in Sources */,
+				7E4E8893F6EB3567720F5D2F /* MacAIContextPickerSheet.swift in Sources */,
 				B3B7965AD3930A8235BB028C /* MacAIPersonaSheet.swift in Sources */,
 				EAE065A0363F2813F1AC874C /* MacAccountView.swift in Sources */,
 				6A1914CD1ADA1FDB1BD360E0 /* MacBroadcastDeskComponents.swift in Sources */,
@@ -2227,6 +2234,7 @@
 				D99E6837272A07046C99D3E9 /* ExternalSubtitleOverlayView.swift in Sources */,
 				270B24ECC382E5B9E516AB93 /* IOSAIChatView.swift in Sources */,
 				C93B9D18765BD46EB22F7739 /* IOSAIComponents.swift in Sources */,
+				248E03A38CBBCC9F12974626 /* IOSAIContextPickerSheet.swift in Sources */,
 				C6D7B9980BF5F3E3E3642A0B /* IOSAIMarkdownView.swift in Sources */,
 				0516CD685CE5613DD534020B /* IOSAIPersonaSheet.swift in Sources */,
 				C9802A92DA33C24DF8278D1D /* IOSAIRichCards.swift in Sources */,

@@ -57,6 +57,15 @@ final class AICompanionMacTests: XCTestCase {
         XCTAssertNil(host.contextDrawerContext)
         XCTAssertFalse(host.isContextDrawerVisible)
 
+        // Detaching context inside an open drawer clears contextDrawerContext while keeping drawer open.
+        host.openContextDrawer(ctx)
+        XCTAssertTrue(host.isContextDrawerVisible)
+        host.clearContextDrawerBinding()
+        XCTAssertNil(host.contextDrawerContext)
+        XCTAssertTrue(host.isContextDrawerVisible)
+        host.closeContextDrawer()
+        XCTAssertFalse(host.isContextDrawerVisible)
+
         // Floating glass drawer width stays clamped within 336...384pt across window sizes.
         XCTAssertEqual(MacAICompanionHostState.floatingDrawerWidth(forWindowWidth: 960), 336)
         XCTAssertEqual(MacAICompanionHostState.floatingDrawerWidth(forWindowWidth: 1120), 370)
@@ -106,6 +115,14 @@ final class AICompanionMacTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(350))
         hosting.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
+        // Closing drawer must clear activePageContext (no sticky stale context).
+        XCTAssertNil(model.ai.activePageContext)
+
+        // Opening main chat directly must also clear any stale page context.
+        model.ai.stagePageContext(ctx)
+        NotificationCenter.default.post(name: .dokiMacOpenAIChat, object: nil)
+        try await Task.sleep(for: .milliseconds(160))
+        XCTAssertNil(model.ai.activePageContext)
     }
 
     func testSharedAIImageCodecEncodesCGImageAndSquareAvatar() throws {
@@ -397,6 +414,75 @@ final class AICompanionMacTests: XCTestCase {
             size: NSSize(width: 680, height: 1060),
             scheme: .dark,
             name: "mac-sync-settings-ai-dark"
+        )
+    }
+
+    @MainActor
+    func testMacAIContextPickerSheetSnapshots() async throws {
+        let (model, defaults, suite) = try makeFixtureModel()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let subject = try XCTUnwrap(model.library.subjects.first)
+        let activeCtx = model.aiPageContext(for: subject)
+
+        let artifactDir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["DOKI_AI_CONTEXT_SNAPSHOT_DIR"]
+            ?? NSTemporaryDirectory())
+        try? FileManager.default.createDirectory(at: artifactDir, withIntermediateDirectories: true)
+
+        func snapshot<V: View>(_ view: V, size: NSSize, scheme: ColorScheme, name: String) async throws {
+            let window = NSWindow(
+                contentRect: NSRect(origin: .zero, size: size),
+                styleMask: [.titled, .closable],
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+            let hosting = NSHostingView(
+                rootView: view
+                    .frame(width: size.width, height: size.height)
+                    .environment(\.colorScheme, scheme)
+            )
+            window.contentView = hosting
+            window.orderBack(nil)
+            defer { window.close() }
+            try await Task.sleep(for: .milliseconds(300))
+            hosting.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            let bitmap = try XCTUnwrap(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+            hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
+            let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            XCTAssertGreaterThan(png.count, 5_000)
+            try? png.write(to: artifactDir.appendingPathComponent("\(name).png"))
+            let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        try await snapshot(
+            MacAIContextPickerSheet(
+                model: model,
+                currentContext: activeCtx,
+                onSelect: { _ in },
+                onClear: {},
+                onDismiss: {}
+            ),
+            size: NSSize(width: 560, height: 600),
+            scheme: .light,
+            name: "mac-ai-context-picker-light"
+        )
+        try await snapshot(
+            MacAIContextPickerSheet(
+                model: model,
+                currentContext: activeCtx,
+                onSelect: { _ in },
+                onClear: {},
+                onDismiss: {}
+            ),
+            size: NSSize(width: 560, height: 600),
+            scheme: .dark,
+            name: "mac-ai-context-picker-dark"
         )
     }
 }

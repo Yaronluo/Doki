@@ -1,6 +1,65 @@
-# 工作日志历史归档（2026-10 至 2026-12-21）
+# 工作日志历史归档（2026-10 至 2026-12-22）
 
 > 本文件为只读历史归档，近期活跃批次见 [WORK_LOG.md](../handoff/WORK_LOG.md)。
+
+
+## 2026-12-22 · MAC-PLAYER-POLISH-001 · macOS 播放器《影院浮岛 · 零遮字幕版》样式排版美化
+
+- 需求与背景：紧接 `MAC-PLAYER-BUGFIX-001`（已提交推送 `f1a36de`），按用户确认落地 macOS 播放器样式排版美化方案（方案 A：影院浮岛 · 零遮字幕版），解决顶栏与交通灯错位压画面、底部居中弹幕胶囊直接遮挡硬字幕及底栏表面语言割裂问题。
+- 核心改动（[ADR-296](../architecture/DECISIONS.md)）：
+  1. **统一暗玻浮岛组件（[`MacPlayerChrome.swift`](../../App/macOS/Player/MacPlayerChrome.swift)）**：新增 `MacCinemaGlassGroup`、`MacCinemaGroupDivider`、`MacCinemaIslandButtonStyle`、`MacCinemaIslandMenuLabel`；`macCinemaGlass` 增加顶部至底部微高光渐变内描边；`MacAirPlayRoutePicker` 补齐统一圆形悬停态；`MacCinemaSeekBar` 精修为 `3.5pt→6pt` 细轨与柔和发光；`MacDanmakuInlineCapsule` 适配嵌入右浮岛并支持窄窗折叠文字；新增 `danmakuTopSafeInset(isFullScreen:)`（窗口 28pt / 全屏 0pt）并将窗口 `trafficLightLeadingInset` 调至 88pt。
+  2. **顶栏单行共基线、双侧对称浮岛底栏与 4 段缓动 Scrim（[`MacPlayerScreen.swift`](../../App/macOS/Player/MacPlayerScreen.swift)、[`MacPlayerSupportViews.swift`](../../App/macOS/Player/MacPlayerSupportViews.swift)、[`MacPlaybackWaitOverlay.swift`](../../App/macOS/Player/MacPlaybackWaitOverlay.swift)）**：顶栏与等待页右上按钮均收拢为 `32pt` 单行 `.padding(.top, 2)`，严格与系统红黄绿交通灯共水平基线；底栏移除居中弹幕胶囊，改为左右等高 `36pt` 对称玻璃浮岛，正中 100% 留白给硬字幕；分级时间读数（当前 94% 白 / 斜杠 38% / 总时长 58%）；窗口模式弹幕增加 28pt 安全顶距；顶部 88pt / 底部 132pt 改用 4 段平滑黑幕 Scrim；窗口标题 `syncWindowTitle` 同步接入电影副标去重。
+  3. **悬浮小窗与回归快照（[`MacFloatingPlayerController.swift`](../../App/macOS/Player/MacFloatingPlayerController.swift)、[`PlayModelTests.swift`](../../App/macOSTests/PlayModelTests.swift)）**：悬浮小窗顶部/底部悬浮条统一升级为 `MacCinemaGlassGroup` 胶囊；新增 `testMacPlayerFloatingIslandHUDRenderSnapshots` 离屏渲染标准 `1160×654`、最小窄窗 `760×460` 与减少透明度 3 组快照。
+- 验证结果：
+  - `scripts/mac-lane.sh --task MAC-PLAYER-POLISH-001 verify --skip-opt-in -- -only-testing:DokiMacTests/PlayModelTests`：**15/15** 全部通过（含 3 组离屏 HUD 快照）。
+  - 真实桌面实播终图验收（`cua-driver` 后台无抢鼠标启动真实联网 Debug `Doki.app`）：从首页继续观看起播《你的名字。》正片（稀饭动漫 Next，`1:33:47` → `1:34:19`，`.local/artifacts/MAC-PLAYER-POLISH-001/live/live-yourname-playing*.png`），实图确认单行顶栏与红黄绿灯绝对共基线、顶部真实弹幕避开标题栏、底部原片硬字幕「哦 在找工作啊」零遮挡、缓冲期暂停图标与紧凑缓冲胶囊正常，首轮巡检同步顺手修正等待页顶栏高度与窗口标题去重并复测全绿。
+  - `acceptance.py check MAC-PLAYER-POLISH-001`、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`scripts/local-cleanup.sh --check` 全绿；已按用户确认构建安装 `Personal` 增量 `-O` 包至 `~/Applications/Doki.app` 并交付实看。
+
+## 2026-12-22 · MAC-PLAYER-BUGFIX-001 · macOS 播放器性能、状态机与交互 Bug 审计修复
+
+- 需求与背景：用户附上 macOS 播放器截图，询问排版美化方案并要求检测修复播放器中的 Bug 与逻辑问题。本批先行修复 9 类确认的逻辑/性能/交互缺陷，样式大改方案待用户确认后单批推进。
+- 核心改动：
+  1. **性能隔离（[`MacPlayerSupportViews.swift`](../../App/macOS/Player/MacPlayerSupportViews.swift)、[`MacPlayerScreen.swift`](../../App/macOS/Player/MacPlayerScreen.swift)）**：新增 `MacExternalSubtitleObserver` 隔离外挂字幕对 `PlaybackClock.currentTime` 的 4Hz 订阅（防止 3655 行播放器根视图每秒全树重绘 4 次），并将 `DanmakuEnergyCurve.compute(...)` 缓存至 `@State` 按时间轴/时长键惰性重算。
+  2. **键盘与窗口归属（[`MacPlayerScreen.swift`](../../App/macOS/Player/MacPlayerScreen.swift)）**：`keyMonitor` 增加 `event.window === playerWindow` 与 `!isFloatingMiniPlayer` 校验，消除主窗口/悬浮窗模式下劫持 `Space`/`→`/`V`/`Enter` 问题；监听 `NSWindow.didResignKeyNotification` 与打开抽屉时自动释放长按 2× 快进和 `V` 原画对比。
+  3. **播放意图、缓冲与倍速同步（[`MacPlayerChrome.swift`](../../App/macOS/Player/MacPlayerChrome.swift)、[`MacPlayerScreen.swift`](../../App/macOS/Player/MacPlayerScreen.swift)）**：新增 `MacPlayerCinemaLogic.shouldShowPauseControl`（缓冲期 `playWhenReady == true` 显示暂停图标且可直接暂停）与 `shouldForceChromeVisible`（短暂缓冲不再强行弹出顶底完整 HUD 遮挡字幕）；`togglePlayPause` / `applySpeed` / `loadMedia` 统一走 `playerModel.applyPlaybackRate(...)`。
+  4. **HUD 悬停、菜单锚点与进度条修正（[`MacPlayerChrome.swift`](../../App/macOS/Player/MacPlayerChrome.swift)、[`MacPlayerScreen.swift`](../../App/macOS/Player/MacPlayerScreen.swift)）**：拆分 `isHoveringTopBar`/`isHoveringBottomBar` 并在开抽屉/离窗时清零防止 HUD 永久不隐藏；`MacNativeMenuAnchor` 增加 `.below`/`.above` 修正非翻转坐标系下菜单遮挡按钮；`MacCinemaSeekBar` 补充 `duration > 0` 守卫、动态气泡半宽夹紧与圆点边界防溢出，并补接 `playerModel.setUserScrubbing` 及全渠道 `skipCoordinator.noteManualSeek`。
+  5. **标题与悬浮窗同步（[`MacPlayerChrome.swift`](../../App/macOS/Player/MacPlayerChrome.swift)、[`MacPlayerWindowController.swift`](../../App/macOS/Player/MacPlayerWindowController.swift)、[`MacFloatingPlayerController.swift`](../../App/macOS/Player/MacFloatingPlayerController.swift)）**：剧场版副标去重（`你的名字。` + `正片 · 你的名字` → `正片`）；窗口/悬浮窗标题补传 `isMovie`；退出悬浮窗同步音量/静音状态；悬浮窗按钮改读响应式 `isFloatingMiniPlayer`；退出全屏同步交通灯可见性。
+  6. **回归单测（[`PlayModelTests.swift`](../../App/macOSTests/PlayModelTests.swift)）**：补充 `shouldShowPauseControl`、`shouldForceChromeVisible`、`playerSubtitleLine`、`seekBarPreviewCenterX` 与 `seekBarThumbOffsetX` 断言。
+- 验证结果：
+  - `scripts/mac-lane.sh --task MAC-PLAYER-BUGFIX-001 verify --skip-opt-in -- -only-testing:DokiMacTests/PlayModelTests`：**14/14** 全部通过（含离屏快照与新增回归断言）。
+  - `acceptance.py check MAC-PLAYER-BUGFIX-001`、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`scripts/local-cleanup.sh --check` 全绿；未覆盖安装 `~/Applications/Doki.app`，未执行 Git 提交。
+
+## 2026-12-22 · CATALOG-POLISH-001 · 三端番剧库/片库原骨架零增高视觉精修
+
+- 需求与背景：用户确认保留原版番剧库/片库「标题 → 单行筛选条 → 直达海量海报墙」的高效扫番骨架，在其基础上做克制的视觉去噪、材质精修与零打扰快检优化。
+- 核心改动（[ADR-295](../architecture/DECISIONS.md)）：
+  1. **共享动态副标（[`CatalogScopeCaption.swift`](../../Packages/DokiCore/Sources/DokiCore/CatalogScopeCaption.swift)、[`CatalogScopeCaptionTests.swift`](../../Packages/DokiCore/Tests/DokiCoreTests/CatalogScopeCaptionTests.swift)）**：按筛选条件与 Bangumi 有界窗口输出单行同行副标（如 `热度排序 · 收录 1,000+ 部`）。
+  2. **macOS 洁净海报墙与隐形快检（[`MacCatalogInspector.swift`](../../App/macOS/Screens/MacCatalogInspector.swift)、[`MacCatalogView.swift`](../../App/macOS/Screens/MacCatalogView.swift)）**：移除海报右上黑底评分贴片，图下统一 `★ 评分 · 年份 · 题材` 等宽数字排版 + `0.5pt` 镜面内描边与柔影；筛选条升级为微图标原生栏（自然随页头滚动，避免在透明标题栏下吸顶横切海报）；新增默认隐藏的原生 `.inspector` 快速预览（`Space`/悬停/右键触发）。
+  3. **iOS 柔和顶光、液态玻璃筛选条与密度切换（[`IOSCatalogView.swift`](../../App/iOS/Screens/IOSCatalogView.swift)、[`IOSComponents.swift`](../../App/iOS/DesignSystem/IOSComponents.swift)、[`IOSRootView.swift`](../../App/iOS/IOSRootView.swift)）**：替换顶部厚重灰蓝底为轻盈径向 `IOSCatalogAmbientWash`；液态玻璃微图标筛选条（`.fixedSize` 防截断，自然随页头滚动）；`IOSCleanPosterCard` 增强 `0.5pt` 内描边、柔影与 `topTrailingBadge`；更多菜单支持 `3 列标准 / 2 列大海报` 切换。
+  4. **tvOS 焦点柔和顶光与动态副标（[`CatalogView.swift`](../../App/tvOS/Screens/Catalog/CatalogView.swift)）**：保持原版清爽 6 列墙与点选共享预览，新增随焦点海报微变色的 `TVAmbientHeaderBackdrop`、动态页头副标与遥控器 `Play/Pause` 对焦直播。
+- 验证结果：
+  - 共享包主机单测（`acceptance.py test CATALOG-POLISH-001 --host`）：`DokiCore` **560/560**（含 `CatalogScopeCaptionTests` 3/3）、`DokiAppCore` **227/227**、`DokiPlayback` **59/59**、`DokiUI` **8/8**，共 **854/854** 全绿。
+  - macOS：`DokiMacTests` 单元与 4 组离屏快照全过；经 `cua-driver` 后台截取真实联网 5 列海报墙与 `.inspector` 快速预览，首轮收紧标题顶距（`56→20pt`）后复拍通过并完成 `record-cua` 入账。
+  - iOS：`DokiiOSTests` + `BrowseSmokeUITests` **3/3** 全过；首轮实图定位并修复首颗排序胶囊 `↑↓ 热度` 省略截断问题，复拍真网深/浅色实图全项通过。
+  - tvOS：`CatalogLibraryModelTests` + `CatalogLibraryUITests` **16/16** 全过；真实联网 Apple TV 4K 深/浅色实图全项通过。已安装至本机 iOS/tvOS 模拟器，未覆盖 `~/Applications/Doki.app`、未重装实体设备、未执行 Git 提交。
+
+## 2026-12-22 · BANGUMI-RESILIENCE-001 · Bangumi 去单点容灾全链路架构（阶段一至三一次性落地）
+
+- 需求与背景：用户指出软件过度依赖 Bangumi，一旦 Bangumi 故障几乎所有功能受影响；要求一次性落地「全局熔断 + 边缘缓存 + 独立放送表 + 主键解耦与 TMDB 全链路兜底 + 片源直搜逃生 + SyncServer 独立追番同步与延迟归并」全套方案并充分测试。
+- 核心改动（[ADR-294](../architecture/DECISIONS.md)）：
+  1. **阶段一 · 全局熔断、Relay POST 缓存与 `bgmlist` 独立放送表（[`BangumiRoute.swift`](../../Packages/DokiCore/Sources/DokiCore/BangumiRoute.swift)、[`CatalogClient.swift`](../../Packages/DokiCore/Sources/DokiCore/CatalogClient.swift)、[`BgmlistSchedule.swift`](../../Packages/DokiCore/Sources/DokiCore/BgmlistSchedule.swift)、[`doki-relay-worker.js`](../../scripts/cloudflare/doki-relay-worker.js)）**：在 `BangumiRoutePolicy` 内置 `closed`/`open`/`halfOpen` 全局熔断器（连续 2 次全线路失败自动熔断 60s→180s，熔断期公共读 0ms 抛出 `BangumiRouteError.circuitOpen` 跳过网络，支持 `bypassCircuit` 手动探测复位）；`doki-relay-worker.js` 为无凭据 `POST /v0/search/subjects` 计算规范化 JSON SHA-256 合成 GET 键纳入 30 分钟新鲜期 + 7 天 `stale-if-error` SWR 缓存，并放行 TMDB `credits`/`aggregate_credits`；`BgmlistSchedule` 扩展解析完整中/日标题、别名与首播日期，Bangumi `/calendar` 失败或熔断时自动由 `bgmlist` 独立建表。
+  2. **阶段二 · 多命名空间一等主键、TMDB 全链路兜底与片源直搜逃生（[`Subject.swift`](../../Packages/DokiCore/Sources/DokiCore/Subject.swift)、[`DirectTMDB.swift`](../../Packages/DokiCore/Sources/DokiCore/DirectTMDB.swift)、[`BangumiResilienceModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/BangumiResilienceModel.swift)、[`CatalogModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/CatalogModel.swift)、[`CatalogLibraryModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/CatalogLibraryModel.swift)、[`EpisodeResilienceModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/EpisodeResilienceModel.swift)、[`AppModelDanmaku.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AppModelDanmaku.swift)、[`AppModelPlayback.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AppModelPlayback.swift)）**：拆出 `Subject.isCatalogSubjectID`（覆盖 `bgm-*`/`tmdb-tv-*`/`tmdb-movie-*`/`direct-*`）、`tmdbIdentity`、`isDirectSourceOnly` 与 `isBangumiBacked`；TMDB 搜索与热门不再因反查不到 `bgmID` 而丢弃条目；`DirectTMDBClient` 新增 `discoverAnime(query:page:)`、直连 `fallbackDetail(mediaType:mediaID:)` 与 `detailSecondaryFallback`；片库筛选与详情/分集/剧照/弹幕/播放全链路兼容 `tmdb-*` 并在熔断时 0ms 直切 TMDB；新增 `searchDirectSources` / `loadDirectSourceEpisodes` / `openDirectSourceSearchResult` 与三端搜索页（[`IOSSearchView.swift`](../../App/iOS/Screens/IOSSearchView.swift)、[`MacSearchView.swift`](../../App/macOS/Screens/MacSearchView.swift)、[`SearchView.swift`](../../App/tvOS/Screens/Search/SearchView.swift)）的「直搜已订阅片源」与熔断态「重试 Bangumi」入口。
+  3. **阶段三 · `SyncServer` 独立追番同步、延迟归并与详情二级降级（[`PreferenceSync.swift`](../../Packages/DokiCore/Sources/DokiCore/PreferenceSync.swift)、[`AccountSync.swift`](../../Packages/DokiCore/Sources/DokiCore/AccountSync.swift)、[`PreferenceSyncModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/PreferenceSyncModel.swift)、[`AppModelActions.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AppModelActions.swift)、[`AccountSyncModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AccountSyncModel.swift)、[`SubjectRelatedModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/SubjectRelatedModel.swift)、[`SyncServer/server.py`](../../SyncServer/server.py)）**：`SyncServer` v4 与客户端新增 `collection_state` 与 `watched_episode` 独立跨端同步，Bangumi 远端写回降级为仅对 `isBangumiBacked` 条目异步补写；新增 `reconcileTMDBSubjectToBangumi` 在映射补齐后无缝迁移进度、追番、已看与源绑定；详情页制作公司/演职员/相似推荐在 Bangumi 不可用时自动降级 TMDB。
+  4. **新增测试套件**：[`BangumiResilienceCoreTests.swift`](../../Packages/DokiCore/Tests/DokiCoreTests/BangumiResilienceCoreTests.swift)、[`BangumiResilienceModelTests.swift`](../../Packages/DokiAppCore/Tests/DokiAppCoreTests/BangumiResilienceModelTests.swift)、[`test_tmdb_relay.py`](../../scripts/tests/test_tmdb_relay.py)（POST 规范化缓存与 502 stale-if-error + TMDB credits 路由）与 [`SyncServer/test_server.py`](../../SyncServer/test_server.py)（`collection_state`/`watched_episode` v2 同步）。
+- 验证结果：
+  - 共享包全量主机单测（`acceptance.py test BANGUMI-RESILIENCE-001 --host`）：`DokiCore` **557/557**、`DokiAppCore` **227/227**、`DokiPlayback` **59/59**、`DokiDanmaku` **91/91**、`DokiUI` **8/8**，共 **942/942** 全部通过。
+  - Relay 与 SyncServer：`scripts/tests/test_tmdb_relay.py` **10/10**、`SyncServer/test_server.py` **13/13** 全部通过。
+  - 三端编译与定向单测：`DokiMacTests` **60/60**（含离屏快照）、`DokiiOSTests` **70/70**、`DokiTVTests` 定向 7 套件（`BangumiAccessTests`/`CalendarTimesModelTests`/`CatalogLibraryModelTests`/`DanmakuModelTests`/`DiscoveryBrowseTests`/`ProgressSyncAppModelTests`/`TVPagesModelTests`）**71/71** 全绿；注：`DokiTVTests/AppModelTests` 全量中有 4 条旧用例因既有去内置片源与 `DiscoverFreshnessPolicy` 基线前置失败，与本批改动无关。
+  - **零缓存冷启 Bangumi 断网实测与缺陷闭环**：在 `AppModel.swift` 新增 `#if DEBUG` 启动参数 `--debug-simulate-bangumi-down`（`DOKI_SIMULATE_BANGUMI_DOWN=1`）注入 `DebugUnavailableBangumiTransport`，对 iPhone 17 模拟器卸载清库后以真实线上 TMDB Relay + `bgmlist.com` 实跑首页/放送/片库/搜索四屏（`.local/artifacts/BANGUMI-RESILIENCE-001/ios-cold-outage-*.png` 与热缓存 `.local/artifacts/BANGUMI-RESILIENCE-001/ios-outage-*.png`）：
+    1. 首轮冷启断网实图暴露两处真实 UI 缺陷：① `bgmlist` 冷启建表仅填充剧照/Logo，导致放送时间轴行卡与首页「今日放送时刻」竖版海报全黑占位；② `PublicArtworkMap` 一对多多季映射使冷启 TMDB 搜索对同一作品渲染 2 张完全重复卡片。
+    2. 随即新增 `DirectTMDBClient.cardMetadata(mediaType:mediaID:)` 与 `hydrateMissingCardMetadataBatch` / `hydrateMissingCardMetadataFromTMDB` 为缺海报的 `bgmlist` 放送条目按 TMDB 补齐竖版海报、中文简介与评分，并修正 `searchCatalogTMDBFallback` 在冷启无缓存时每条 TMDB 命中仅出主映射防重（保留有缓存时的分季展示），补齐 `coldStartSearchDedupAndBgmlistPosterHydration` 单测并重编清库复拍，四屏终图全部无黑占位、无重复卡、降级提示与「重试 Bangumi」/「片源直搜」渲染完整。
+  - 正常网络视觉实看：已实看 iOS（`.local/artifacts/BANGUMI-RESILIENCE-001/ios-search-live.png`）与 tvOS（`.local/artifacts/BANGUMI-RESILIENCE-001/tv-search-live.png`）真实联网搜索页终图及 macOS 离屏渲染快照（`DokiMacTests/BrowseRenderingSnapshotTests`）。
+  - 线上部署与实网验证（用户确认）：已将 `doki-relay-worker.js` 部署至 Cloudflare Worker 并验证 `POST /v0/search/subjects` 键序无关规范化边缘缓存（`MISS` → 重排键序 `HIT`，`max-age=1800`）与 TMDB `/3/tv/209867/aggregate_credits`（HTTP 200）；已备份并升级重启自建 `SyncServer`，公网 `/healthz` 返回 HTTP 200（`version=4`）。暂未重装实体设备、未执行 Git 提交。
 
 
 ## 2026-12-21 · TV-BROADCAST-CINEMA-001 · tvOS 放送页重构为《4K 客厅放映大厅》（T1）

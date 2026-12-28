@@ -35,7 +35,104 @@ public struct AISearchResultItem: Identifiable, Hashable, Sendable {
     }
 }
 
+public struct AIContextAISearchOutcome: Sendable, Equatable {
+    public let items: [AISearchResultItem]
+    public let summary: String?
+    public let error: String?
+
+    public init(items: [AISearchResultItem], summary: String? = nil, error: String? = nil) {
+        self.items = items
+        self.summary = summary
+        self.error = error
+    }
+}
+
 public extension AppModel {
+    /// Runs AI aggregate semantic search + Bangumi grounding specifically for the
+    /// manual AI context picker (subjects & studios only), without mutating the
+    /// Search tab's `searchQuery` or `aiSearchResults` state.
+    func searchAIContextWithAI(
+        query rawQuery: String,
+        force: Bool = false
+    ) async -> AIContextAISearchOutcome {
+        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else {
+            return AIContextAISearchOutcome(items: [])
+        }
+        if !usesFixtures && !ai.isActiveProviderReady && ai.searchExpanderOverride == nil {
+            return AIContextAISearchOutcome(
+                items: [],
+                error: "配置 AI 模型后可自动开启语义联想搜索。"
+            )
+        }
+        do {
+            try Task.checkCancellation()
+            let expansion: AISearchExpansion
+            if usesFixtures && ai.searchExpanderOverride == nil {
+                expansion = Self.fixtureAIExpansion(for: query, scope: .all)
+            } else {
+                expansion = try await ai.expandSearchQuery(
+                    query,
+                    scope: .all,
+                    force: force,
+                    preferThinking: false
+                )
+            }
+            try Task.checkCancellation()
+            let grounded = await groundAIExpansion(
+                expansion,
+                scope: .all,
+                originalQuery: query,
+                force: force
+            )
+            try Task.checkCancellation()
+
+            var attachable: [AISearchResultItem] = []
+            var studioEntities: [SearchEntityResult] = []
+            for item in grounded.items {
+                switch item.payload {
+                case .subject(let subject):
+                    catalogSubjects[subject.id] = catalogSubjects[subject.id] ?? subject
+                    attachable.append(
+                        AISearchResultItem(
+                            subject: catalogSubjects[subject.id] ?? subject,
+                            reason: item.reason
+                        )
+                    )
+                case .entity(let entity) where entity.isStudio:
+                    let enriched = enrichEntityArtworkForAI(entity)
+                    studioEntities.append(enriched)
+                    attachable.append(AISearchResultItem(entity: enriched, reason: item.reason))
+                case .entity:
+                    continue
+                }
+            }
+            if !studioEntities.isEmpty {
+                resolveStudioLogos(for: studioEntities)
+            }
+            if attachable.isEmpty,
+               grounded.attemptedRemoteLookups > 0,
+               grounded.failedRemoteLookups == grounded.attemptedRemoteLookups {
+                return AIContextAISearchOutcome(
+                    items: [],
+                    summary: expansion.summary,
+                    error: "AI 联想目录核验暂时失败，可点击重试。"
+                )
+            }
+            return AIContextAISearchOutcome(
+                items: attachable,
+                summary: expansion.summary,
+                error: nil
+            )
+        } catch is CancellationError {
+            return AIContextAISearchOutcome(items: [])
+        } catch {
+            return AIContextAISearchOutcome(
+                items: [],
+                error: Self.friendlyAISearchError(error)
+            )
+        }
+    }
     static func aiSearchKey(scope: SearchScope, query: String) -> String {
         "ai|\(scope.rawValue)|\(query.trimmingCharacters(in: .whitespacesAndNewlines))"
     }

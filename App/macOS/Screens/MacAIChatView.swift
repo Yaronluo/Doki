@@ -46,9 +46,11 @@ struct MacAIChatView: View {
     @State private var highlightClearTask: Task<Void, Never>?
 
     @State private var showPersonaSheet = false
+    @State private var showContextPickerSheet = false
     @State private var showModelPickerSheet = false
     @State private var showFileImporter = false
     @State private var isDropTargeted = false
+    @State private var didApplyInitialContext = false
 
     @State private var stagedAttachment: AIImageAttachment?
     @State private var stagedThumbnail: NSImage?
@@ -155,7 +157,7 @@ struct MacAIChatView: View {
 
     private var topScrollInset: CGFloat {
         let headerHeight: CGFloat = isContextDrawer ? 80 : 92
-        let contextHeight: CGFloat = currentContext != nil ? 68 : 0
+        let contextHeight: CGFloat = currentContext != nil ? 62 : 0
         return headerHeight + contextHeight
     }
 
@@ -225,7 +227,7 @@ struct MacAIChatView: View {
                 enabled: !isContextDrawer,
                 hasSubstantiveMessages: ai.hasSubstantiveMessages,
                 onSearch: toggleSearchOverlay,
-                onNewTopic: { _ = ai.startNewTopic(context: currentContext) },
+                onNewTopic: { _ = ai.startNewTopic(context: nil) },
                 onPersonas: { showPersonaSheet = true },
                 onSettings: {
                     MacSettingsRouter.shared.select(.ai)
@@ -234,8 +236,11 @@ struct MacAIChatView: View {
             )
         )
         .onAppear {
-            if let initialPageContext, ai.activePageContext != initialPageContext {
-                ai.stagePageContext(initialPageContext)
+            if !didApplyInitialContext {
+                didApplyInitialContext = true
+                if let initialPageContext, ai.activePageContext != initialPageContext {
+                    ai.stagePageContext(initialPageContext)
+                }
             }
             if !isContextDrawer {
                 ai.restoreActiveConversationContextIfNeeded()
@@ -266,6 +271,22 @@ struct MacAIChatView: View {
         }
         .sheet(isPresented: $showPersonaSheet) {
             MacAIPersonaSheet(model: model) { showPersonaSheet = false }
+        }
+        .sheet(isPresented: $showContextPickerSheet) {
+            MacAIContextPickerSheet(
+                model: model,
+                currentContext: currentContext,
+                onSelect: { context in
+                    ai.stagePageContext(context)
+                    showContextPickerSheet = false
+                },
+                onClear: {
+                    ai.clearPageContext()
+                    onClearPageContext?()
+                    showContextPickerSheet = false
+                },
+                onDismiss: { showContextPickerSheet = false }
+            )
         }
         .sheet(isPresented: $showModelPickerSheet) {
             MacAIModelPickerSheet(ai: ai) { showModelPickerSheet = false }
@@ -380,6 +401,19 @@ struct MacAIChatView: View {
                                         Label("开启新话题", systemImage: "plus.bubble")
                                     }
                                     Divider()
+                                }
+                                Button {
+                                    showContextPickerSheet = true
+                                } label: {
+                                    Label(
+                                        currentContext == nil ? "关联作品或厂牌…" : "切换关联上下文…",
+                                        systemImage: "link.badge.plus"
+                                    )
+                                }
+                                Menu {
+                                    creativePlayButtons
+                                } label: {
+                                    Label("快捷玩法", systemImage: "sparkles")
                                 }
                                 Button {
                                     showPersonaSheet = true
@@ -563,13 +597,20 @@ struct MacAIChatView: View {
         }
     }
 
-    // MARK: - Page Context Banner
+    // MARK: - Page Context Floating Liquid Glass Pill
 
     private func contextBanner(_ ctx: AIPageContext) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let accent = MacDesignTokens.accent(for: scheme)
         let linkedSubject: Subject? = {
             if case .subject(let subjectID, _, _, _, _, _, _, _, _) = ctx {
                 return model.subject(id: subjectID)
+            }
+            return nil
+        }()
+        let studioLogoURL: URL? = {
+            if case .studio(let curatedID, _, _, _) = ctx {
+                return CuratedStudioLogo.url(for: curatedID)
             }
             return nil
         }()
@@ -585,55 +626,100 @@ struct MacAIChatView: View {
         let subtitleText = ctx.badgeSubtitle(allowingProgress: ai.allowProgressContext)
 
         return HStack(spacing: 10) {
-            if let linkedSubject,
-               (linkedSubject.preferredCardPosterURL != nil || linkedSubject.posterAsset != nil) {
-                DokiArtworkView(
-                    assetName: linkedSubject.posterAsset,
-                    title: linkedSubject.title,
-                    accentHex: linkedSubject.accentHex,
-                    contentMode: .fill,
-                    remoteURL: linkedSubject.preferredCardPosterURL,
-                    pixelLimit: 120,
-                    placeholderStyle: .poster
-                )
-                .frame(width: 28, height: 38)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
-                }
-            } else {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(MacDesignTokens.accent(for: scheme).opacity(scheme == .dark ? 0.20 : 0.11))
-                    Image(systemName: contextIcon(ctx))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(MacDesignTokens.accent(for: scheme))
-                }
-                .frame(width: 30, height: 30)
-            }
+            Button {
+                showContextPickerSheet = true
+            } label: {
+                HStack(spacing: 10) {
+                    if let linkedSubject,
+                       (linkedSubject.preferredCardPosterURL != nil || linkedSubject.posterAsset != nil) {
+                        DokiArtworkView(
+                            assetName: linkedSubject.posterAsset,
+                            title: linkedSubject.title,
+                            accentHex: linkedSubject.accentHex,
+                            contentMode: .fill,
+                            remoteURL: linkedSubject.preferredCardPosterURL,
+                            pixelLimit: 120,
+                            placeholderStyle: .poster
+                        )
+                        .frame(width: 26, height: 36)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                        }
+                        .shadow(color: Color.black.opacity(scheme == .dark ? 0.30 : 0.12), radius: 3, y: 1)
+                    } else if let studioLogoURL {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(accent.opacity(scheme == .dark ? 0.18 : 0.10))
+                            DokiArtworkView(
+                                assetName: nil,
+                                title: titleText,
+                                accentHex: "EC4899",
+                                contentMode: .fit,
+                                remoteURL: studioLogoURL,
+                                pixelLimit: 120,
+                                placeholderStyle: .poster
+                            )
+                            .padding(4)
+                        }
+                        .frame(width: 30, height: 30)
+                    } else {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(accent.opacity(scheme == .dark ? 0.22 : 0.12))
+                            Image(systemName: contextIcon(ctx))
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(accent)
+                        }
+                        .frame(width: 30, height: 30)
+                    }
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(titleText)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                HStack(spacing: 4) {
-                    Text(contextKindLabel(ctx))
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(MacDesignTokens.accent(for: scheme))
-                    if let subtitleText, !subtitleText.isEmpty {
-                        Text("· \(subtitleText)")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        Text(titleText)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(.primary)
                             .lineLimit(1)
                             .truncationMode(.tail)
+
+                        HStack(spacing: 5) {
+                            Text(contextKindLabel(ctx))
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(accent)
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 1)
+                                .background(
+                                    accent.opacity(scheme == .dark ? 0.22 : 0.11),
+                                    in: Capsule()
+                                )
+                            if let subtitleText, !subtitleText.isEmpty {
+                                Text(subtitleText)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                        }
                     }
+
+                    if isContextDrawer {
+                        Spacer(minLength: 4)
+                    }
+
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .padding(.leading, 2)
                 }
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .buttonStyle(.plain)
+            .help("点击切换关联的作品、厂牌或放送日程")
+            .accessibilityIdentifier("mac-ai-context-switch")
+
+            Rectangle()
+                .fill(Color.primary.opacity(scheme == .dark ? 0.14 : 0.08))
+                .frame(width: 0.75, height: 18)
 
             MacAIHoverCircleButton(
                 systemImage: "xmark",
@@ -645,21 +731,30 @@ struct MacAIChatView: View {
                 ai.clearPageContext()
                 onClearPageContext?()
             }
+            .accessibilityIdentifier("mac-ai-clear-context")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.leading, 10)
+        .padding(.trailing, 8)
+        .padding(.vertical, 7)
         .background(
-            MacAIStyle.cardFill(for: scheme, hovering: false, reduceTransparency: reduceTransparency),
+            MacAIStyle.floatingPillFill(for: scheme, reduceTransparency: reduceTransparency),
             in: shape
         )
         .overlay {
-            shape.strokeBorder(MacAIStyle.cardBorder(for: scheme), lineWidth: 0.7)
+            shape.strokeBorder(
+                MacAIStyle.floatingPillBorder(for: scheme, focused: false),
+                lineWidth: 0.8
+            )
         }
-        .shadow(color: MacAIStyle.cardShadow(for: scheme), radius: 4, y: 1)
+        .shadow(
+            color: MacAIStyle.floatingPillShadow(for: scheme, focused: false),
+            radius: 12,
+            y: 3
+        )
+        .frame(maxWidth: isContextDrawer ? .infinity : 440)
         .padding(.horizontal, isContextDrawer ? 12 : 24)
         .padding(.top, 8)
         .padding(.bottom, 4)
-        .frame(maxWidth: contentMaxWidth)
         .accessibilityIdentifier("mac-ai-context-banner")
     }
 
@@ -1282,6 +1377,23 @@ struct MacAIChatView: View {
             accessibilityIdentifier: "mac-ai-attach-image"
         ) {
             Button {
+                showContextPickerSheet = true
+            } label: {
+                Label(
+                    currentContext == nil ? "关联作品或厂牌…" : "切换关联上下文…",
+                    systemImage: "link.badge.plus"
+                )
+            }
+            if currentContext != nil {
+                Button(role: .destructive) {
+                    ai.clearPageContext()
+                    onClearPageContext?()
+                } label: {
+                    Label("解除当前关联", systemImage: "link.badge.minus")
+                }
+            }
+            Divider()
+            Button {
                 showFileImporter = true
             } label: {
                 Label("选择本地图片…", systemImage: "photo.on.rectangle")
@@ -1304,7 +1416,48 @@ struct MacAIChatView: View {
             } label: {
                 Label("角色契约与茶话会…", systemImage: "person.crop.circle.badge.plus")
             }
+            Section("快捷玩法") {
+                creativePlayButtons
+            }
         }
+    }
+
+    @ViewBuilder
+    private var creativePlayButtons: some View {
+        Button {
+            send("给我播报一份今天的追更早报吧，看看今晚我追的番和热门新番更新！")
+        } label: {
+            Label("今日追更早报", systemImage: "newspaper")
+        }
+        .disabled(!ai.isActiveProviderReady)
+
+        Button {
+            send("帮我生成一份我的月度宅力报告，统计已看、在追与口味基因！")
+        } label: {
+            Label("月度宅力报告", systemImage: "chart.bar.xaxis")
+        }
+        .disabled(!ai.isActiveProviderReady)
+
+        Button {
+            send("按我的追番口味画像，帮我推荐几部还没看过的电子榨菜下饭番！")
+        } label: {
+            Label("电子榨菜片单", systemImage: "wand.and.stars")
+        }
+        .disabled(!ai.isActiveProviderReady)
+
+        Button {
+            send("我们来玩「片荒猜番小游戏」吧！你先从站内选一部高分番剧给出 3 条不剧透的线索让我猜！")
+        } label: {
+            Label("片荒猜番", systemImage: "gamecontroller")
+        }
+        .disabled(!ai.isActiveProviderReady)
+
+        Button {
+            send("我想用模糊记忆找一部很久以前看过的番，请先问我 3 个最关键的记忆线索，帮我锁定番名！")
+        } label: {
+            Label("记忆寻番", systemImage: "magnifyingglass.circle")
+        }
+        .disabled(!ai.isActiveProviderReady)
     }
 
     @ViewBuilder

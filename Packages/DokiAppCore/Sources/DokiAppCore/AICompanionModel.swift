@@ -1617,6 +1617,9 @@ public final class AICompanionModel {
         }
         lastChatError = nil
         activePageContext = context
+        if context == nil, let id = activeConversationID {
+            conversationPageContexts.removeValue(forKey: id)
+        }
         let scope = currentScope()
         let conversationID = ensureActiveTimelineConversationID(scope: scope, now: .now)
         hydratePendingMessageLoadIfNeeded(conversationID: conversationID, scope: scope)
@@ -2033,6 +2036,20 @@ public final class AICompanionModel {
         episodeSort: Double,
         fallbackContext: AIPageContext? = nil
     ) {
+        if unifiedTimelineEnabled {
+            if let ctx = activePageContext,
+               case .player(let id, _, _, _, _, _, _) = ctx,
+               id == subjectID {
+                activePageContext = nil
+            }
+            if let activeConversationID,
+               case .player(let id, _, _, _, _, _, _) = conversationPageContexts[activeConversationID],
+               id == subjectID {
+                conversationPageContexts.removeValue(forKey: activeConversationID)
+            }
+            return
+        }
+
         let watchedBeforeCurrent = max(0, Int(episodeSort.rounded(.down)) - 1)
         func downgraded(for title: String) -> AIPageContext {
             if let fallbackContext {
@@ -2066,7 +2083,10 @@ public final class AICompanionModel {
     }
 
     /// Restores the active conversation's remembered page context after transient UI clears.
+    /// In unified timeline mode, there is a single lifelong timeline so historical page contexts
+    /// must never auto-resurrect after closing a contextual drawer/sheet or switching views.
     public func restoreActiveConversationContextIfNeeded() {
+        guard !unifiedTimelineEnabled else { return }
         guard activePageContext == nil, let id = activeConversationID else { return }
         if let ctx = conversationPageContexts[id] {
             activePageContext = ctx
@@ -2221,7 +2241,7 @@ public final class AICompanionModel {
             persistConversation(newConv, scope: scope)
             conversationID = newConv.id
         }
-        if let activePageContext {
+        if !unifiedTimelineEnabled, let activePageContext {
             conversationPageContexts[conversationID] = activePageContext
         }
 

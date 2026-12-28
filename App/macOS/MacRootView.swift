@@ -30,13 +30,14 @@ extension EnvironmentValues {
 final class MacAICompanionHostState {
     var isShowingMainChat = false
     var mainChatPath: [AppRoute] = []
+    var isContextDrawerOpen = false
     var contextDrawerContext: AIPageContext? = nil
     /// Tracks the currently visible Subject / Studio / Broadcast page so `⌘J`
     /// can open the contextual AI floating drawer directly for the page on screen.
     var activeVisibleContext: AIPageContext? = nil
 
     var isContextDrawerVisible: Bool {
-        contextDrawerContext != nil && (!isShowingMainChat || !mainChatPath.isEmpty)
+        isContextDrawerOpen && (!isShowingMainChat || !mainChatPath.isEmpty)
     }
 
     static func floatingDrawerWidth(forWindowWidth windowWidth: CGFloat) -> CGFloat {
@@ -44,6 +45,7 @@ final class MacAICompanionHostState {
     }
 
     func openMainChat(preservingContext context: AIPageContext? = nil) {
+        isContextDrawerOpen = false
         contextDrawerContext = nil
         mainChatPath.removeAll()
         isShowingMainChat = true
@@ -55,9 +57,15 @@ final class MacAICompanionHostState {
             isShowingMainChat = false
         }
         contextDrawerContext = context
+        isContextDrawerOpen = true
     }
 
     func closeContextDrawer() {
+        isContextDrawerOpen = false
+        contextDrawerContext = nil
+    }
+
+    func clearContextDrawerBinding() {
         contextDrawerContext = nil
     }
 }
@@ -196,12 +204,30 @@ struct MacRootView: View {
         aiHost.openContextDrawer(context)
     }
 
-    private func closeAIContextDrawer() {
+    private func closeAIContextDrawer(clearingContext: Bool = true) {
         aiHost.closeContextDrawer()
+        if clearingContext {
+            model.ai.clearPageContext()
+        }
     }
 
     private func openAIMainChat(preservingContext context: AIPageContext? = nil) {
+        if let context {
+            model.ai.stagePageContext(context)
+        } else {
+            model.ai.clearPageContext()
+        }
         aiHost.openMainChat(preservingContext: context)
+    }
+
+    private func leaveAIToBrowse() {
+        if aiHost.isContextDrawerOpen {
+            aiHost.closeContextDrawer()
+        }
+        if aiHost.isShowingMainChat {
+            aiHost.isShowingMainChat = false
+        }
+        model.ai.clearPageContext()
     }
 
     private func toggleAIContextDrawer(for context: AIPageContext) {
@@ -221,7 +247,8 @@ struct MacRootView: View {
             MacSidebarColumn(
                 model: model,
                 aiHost: aiHost,
-                onCloseDrawer: { closeAIContextDrawer() }
+                onOpenMainChat: { openAIMainChat() },
+                onLeaveAI: { leaveAIToBrowse() }
             )
         } detail: {
             MacDetailPane(
@@ -266,7 +293,7 @@ struct MacRootView: View {
             } else if let visibleCtx = aiHost.activeVisibleContext {
                 openAIContextDrawer(visibleCtx)
             } else if aiHost.isShowingMainChat && aiHost.mainChatPath.isEmpty {
-                aiHost.isShowingMainChat = false
+                leaveAIToBrowse()
             } else {
                 openAIMainChat()
             }
@@ -319,7 +346,8 @@ private enum MacDebugLaunch {
 private struct MacSidebarColumn: View {
     let model: AppModel
     @Bindable var aiHost: MacAICompanionHostState
-    let onCloseDrawer: () -> Void
+    let onOpenMainChat: () -> Void
+    let onLeaveAI: () -> Void
     @Environment(\.openSettings) private var openSettings
 
     private var footerSnapshot: MacSidebarFooterSnapshot {
@@ -359,32 +387,20 @@ private struct MacSidebarColumn: View {
             aiPersona: model.ai.activePersona,
             isAIStreaming: model.ai.isStreaming,
             onSelect: { tab in
-                if aiHost.isContextDrawerVisible {
-                    onCloseDrawer()
-                }
-                aiHost.isShowingMainChat = false
+                onLeaveAI()
                 model.selectedTab = tab
             },
             onSelectAIChat: {
-                if aiHost.isContextDrawerVisible {
-                    onCloseDrawer()
-                }
-                aiHost.openMainChat()
+                onOpenMainChat()
             },
             schedule: sidebarSchedule,
             onOpenSubject: { subjectID in
-                if aiHost.isContextDrawerVisible {
-                    onCloseDrawer()
-                }
-                aiHost.isShowingMainChat = false
+                onLeaveAI()
                 model.openSubjectFromAnyTab(subjectID)
             },
             footer: footerSnapshot,
             onTapAccount: {
-                if aiHost.isContextDrawerVisible {
-                    onCloseDrawer()
-                }
-                aiHost.isShowingMainChat = false
+                onLeaveAI()
                 if MacRootView.normalizedSidebarTab(model.selectedTab) == .profile {
                     model.profilePath.append(.bangumiAuth)
                 } else {
@@ -951,7 +967,7 @@ private struct MacAIFloatingDrawerOverlay: View {
     @Bindable var model: AppModel
     @Bindable var aiHost: MacAICompanionHostState
     let onCloseDrawer: () -> Void
-    let onExpandMainChat: (AIPageContext) -> Void
+    let onExpandMainChat: (AIPageContext?) -> Void
 
     @Environment(\.openSettings) private var openSettings
     @Environment(\.colorScheme) private var scheme
@@ -1022,19 +1038,18 @@ private struct MacAIFloatingDrawerOverlay: View {
         let drawerWidth = MacAICompanionHostState.floatingDrawerWidth(forWindowWidth: containerWidth)
 
         ZStack(alignment: .trailing) {
-            if isVisible, let drawerContext = aiHost.contextDrawerContext {
+            if isVisible {
                 MacAIChatView(
                     model: model,
-                    initialPageContext: drawerContext,
+                    initialPageContext: aiHost.contextDrawerContext,
                     isContextDrawer: true,
                     onClose: onCloseDrawer,
                     onExpandFullScreen: {
-                        model.ai.stagePageContext(drawerContext)
-                        onExpandMainChat(drawerContext)
+                        onExpandMainChat(model.ai.activePageContext)
                     },
                     onNavigateRoute: routeFromContextDrawer,
                     onClearPageContext: {
-                        onCloseDrawer()
+                        aiHost.clearContextDrawerBinding()
                     }
                 )
                 .frame(width: drawerWidth)

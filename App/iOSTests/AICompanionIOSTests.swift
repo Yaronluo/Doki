@@ -2717,6 +2717,41 @@ final class AICompanionIOSTests: XCTestCase {
             size: CGSize(width: 393, height: 1460)
         )
     }
+
+    @MainActor
+    func testIOSAIContextPickerSheetSnapshots() async throws {
+        let suite = "doki.ios.ai.context-picker.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let model = AppModel(defaults: defaults, environment: .testing(credentials: InMemoryCredentialStore()))
+        model.usesFixtures = true
+        let subject = try XCTUnwrap(model.library.subjects.first)
+        let activeCtx = model.aiPageContext(for: subject)
+
+        try await attachSnapshot(
+            of: IOSAIContextPickerSheet(
+                model: model,
+                currentContext: activeCtx,
+                onSelect: { _ in },
+                onClear: {},
+                onDismiss: {}
+            ),
+            name: "ios-ai-context-picker-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: IOSAIContextPickerSheet(
+                model: model,
+                currentContext: activeCtx,
+                onSelect: { _ in },
+                onClear: {},
+                onDismiss: {}
+            ),
+            name: "ios-ai-context-picker-dark",
+            scheme: .dark
+        )
+    }
 }
 
 private struct PlayerVideoSnapshotBackdrop: View {

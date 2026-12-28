@@ -3312,10 +3312,35 @@ struct AICompanionModelTests {
         #expect(railgunSlice.filter { $0.isTopicDivider }.count == 2)
         #expect(model.playerMessages(forSubjectID: "bgm-other").isEmpty)
 
-        // Leaving player keeps messages on main timeline so user can continue chatting seamlessly.
+        // Leaving player keeps messages on main timeline so user can continue chatting seamlessly,
+        // and clears the live player page context so no zombie subject banner sticks to main chat.
         model.leavePlayerConversation(subjectID: "bgm-railgun", episodeSort: 15)
         #expect(model.messages.last?.role == .assistant)
         #expect(model.messages.last?.contextSubjectID == "bgm-railgun")
+        #expect(model.activePageContext == nil)
+
+        // Unified timeline must never resurrect a stale page context from conversationPageContexts.
+        let subjectCtx = AIPageContext.subject(
+            id: "bgm-railgun",
+            title: "某科学的超电磁炮",
+            year: 2009,
+            rating: 8.1,
+            watchedEpisodes: 15,
+            totalEpisodes: 24
+        )
+        model.stagePageContext(subjectCtx)
+        model.sendMessage("聊聊炮姐", pageContext: subjectCtx)
+        for _ in 0..<80 where model.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        model.activePageContext = nil
+        model.restoreActiveConversationContextIfNeeded()
+        #expect(model.activePageContext == nil)
+
+        // Starting a new topic without context clears any active context banner.
+        model.stagePageContext(subjectCtx)
+        _ = model.startNewTopic(context: nil)
+        #expect(model.activePageContext == nil)
 
         // 4. Full-text search locates both migrated legacy messages and recent player messages.
         #expect(model.searchMessages(query: "御坂美琴").map(\.id) == ["lm-1"])
@@ -3324,5 +3349,54 @@ struct AICompanionModelTests {
         // 5. Deleting a single message removes it cleanly without corrupting timeline.
         model.deleteMessage("lm-1")
         #expect(!model.messages.contains(where: { $0.id == "lm-1" }))
+    }
+
+    @Test("Manual AI context picker helpers return quick subjects, curated studios, broadcast, and isolated search results")
+    func manualAIContextPickerHelpers() async throws {
+        let app = AppModel(
+            defaults: UserDefaults(suiteName: "doki.ai.ctxpicker.\(UUID().uuidString)")!,
+            environment: .testing(credentials: InMemoryCredentialStore())
+        )
+        app.usesFixtures = true
+        app.searchQuery = "保留搜索栏原状态"
+
+        let quickSubjects = app.aiContextQuickSubjects(limit: 8)
+        #expect(!quickSubjects.isEmpty)
+        let quickStudios = app.aiContextQuickStudios(limit: 8)
+        #expect(quickStudios.count == 8)
+
+        let studioCtx = app.aiPageContext(for: quickStudios[0])
+        if case .studio(let curatedID, _, let name, _) = studioCtx {
+            #expect(curatedID == quickStudios[0].id)
+            #expect(name == quickStudios[0].name)
+        } else {
+            Issue.record("Expected .studio page context")
+        }
+
+        let broadcastCtx = app.aiTodayBroadcastContext()
+        if case .broadcast(let weekday, let dateLabel, _) = broadcastCtx {
+            #expect((1...7).contains(weekday))
+            #expect(dateLabel.contains("今天"))
+        } else {
+            Issue.record("Expected .broadcast page context")
+        }
+
+        let firstTitle = try #require(quickSubjects.first?.title)
+        let searchResult = await app.searchAIContextTargets(query: firstTitle, limit: 8)
+        #expect(searchResult.error == nil)
+        #expect(searchResult.subjects.contains(where: { $0.id == quickSubjects[0].id }))
+        // AI aggregate search in context picker resolves attachable subjects/studios without mutating Search tab.
+        let aiOutcome = await app.searchAIContextWithAI(query: firstTitle)
+        #expect(aiOutcome.error == nil)
+        #expect(!aiOutcome.items.isEmpty)
+        #expect(aiOutcome.items.allSatisfy { item in
+            switch item.payload {
+            case .subject: return true
+            case .entity(let entity): return entity.isStudio
+            }
+        })
+        // Must not mutate the Search tab's state.
+        #expect(app.searchQuery == "保留搜索栏原状态")
+        #expect(app.aiSearchResults.isEmpty)
     }
 }

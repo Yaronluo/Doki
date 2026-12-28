@@ -508,6 +508,9 @@ private struct IOSAIChatOverlayHost: View {
                         },
                         onClearStagedContext: {
                             overlay.stagedContext = nil
+                        },
+                        onSelectPageContext: { context in
+                            overlay.stagedContext = context
                         }
                     )
                     .background(IOSAIClearNavigationBackground())
@@ -572,6 +575,9 @@ private struct IOSAIChatOverlayHost: View {
                     },
                     onClearStagedContext: {
                         overlay.stagedContext = nil
+                    },
+                    onSelectPageContext: { context in
+                        overlay.stagedContext = context
                     }
                 )
                 .background(IOSAIClearNavigationBackground())

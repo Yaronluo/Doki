@@ -3644,6 +3644,203 @@ public extension AppModel {
         )
     }
 
+    func aiPageContext(for studio: DiscoveryStudio) -> AIPageContext {
+        .studio(
+            curatedID: studio.id,
+            personID: studio.bangumiPersonID,
+            name: studio.name,
+            workCount: 0
+        )
+    }
+
+    func aiPageContext(forStudioEntity entity: SearchEntityResult) -> AIPageContext {
+        .studio(
+            curatedID: entity.curatedStudioID,
+            personID: entity.bangumiID > 0 ? entity.bangumiID : nil,
+            name: entity.displayName,
+            workCount: 0
+        )
+    }
+
+    func aiTodayBroadcastContext(now: Date = .now) -> AIPageContext {
+        let appleWeekday = Calendar.current.component(.weekday, from: now)
+        let isoWeekday = appleWeekday == 1 ? 7 : appleWeekday - 1
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "M月d日 EEEE"
+        let dateLabel = "今天 · \(formatter.string(from: now))"
+        let watchingTodayCount = discoverSchedule.items.filter {
+            $0.dayLabel == "今天" && $0.isFollowed
+        }.count
+        return .broadcast(
+            weekday: isoWeekday,
+            dateLabel: dateLabel,
+            watchingCount: watchingTodayCount
+        )
+    }
+
+    /// Zero-latency subject suggestions for manual AI context attachment
+    /// (continue watching -> watching library -> recent library -> local catalog).
+    func aiContextQuickSubjects(limit: Int = 12) -> [Subject] {
+        guard limit > 0 else { return [] }
+        var seen = Set<String>()
+        var result: [Subject] = []
+        func append(_ subject: Subject) {
+            guard result.count < limit, seen.insert(subject.id).inserted else { return }
+            result.append(subject)
+        }
+        for item in continueWatching {
+            append(item.subject)
+        }
+        for entry in libraryEntries(filter: .watching, sort: .activity) {
+            append(entry.subject)
+        }
+        for entry in libraryEntries(filter: .all, sort: .activity) {
+            append(entry.subject)
+        }
+        if result.count < limit {
+            let fallback: [Subject] = usesFixtures
+                ? library.subjects
+                : catalogSubjects.values.sorted { ($0.rating ?? 0) > ($1.rating ?? 0) }
+            for subject in fallback {
+                append(subject)
+            }
+        }
+        return result
+    }
+
+    func aiContextQuickStudios(limit: Int = 12) -> [DiscoveryStudio] {
+        Array(DiscoveryCuration.studios.prefix(max(0, limit)))
+    }
+
+    struct AIContextPickerSearchResult: Sendable, Equatable {
+        public let subjects: [Subject]
+        public let studios: [SearchEntityResult]
+        public let error: String?
+
+        public init(subjects: [Subject], studios: [SearchEntityResult], error: String? = nil) {
+            self.subjects = subjects
+            self.studios = studios
+            self.error = error
+        }
+    }
+
+    /// Searches subjects and animation studios for manual AI context attachment
+    /// without mutating the Search tab's state.
+    func searchAIContextTargets(
+        query rawQuery: String,
+        limit: Int = 12
+    ) async -> AIContextPickerSearchResult {
+        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else {
+            return AIContextPickerSearchResult(subjects: [], studios: [], error: nil)
+        }
+        let cappedLimit = max(1, limit)
+        if usesFixtures {
+            let subjects = Array(library.search(query).prefix(cappedLimit))
+            let studios = Array(library.searchEntities(query, scope: .studios).prefix(cappedLimit))
+            return AIContextPickerSearchResult(subjects: subjects, studios: studios, error: nil)
+        }
+
+        let localStudios = EntitySearchMatcher.localCuratedMatches(
+            for: query,
+            scope: .studios,
+            limit: cappedLimit
+        )
+        var localSubjectPool: [Subject] = []
+        var seenLocalIDs = Set<String>()
+        for entry in libraryEntries(filter: .all, sort: .activity) where seenLocalIDs.insert(entry.subject.id).inserted {
+            localSubjectPool.append(entry.subject)
+        }
+        for subject in catalogSubjects.values where seenLocalIDs.insert(subject.id).inserted {
+            localSubjectPool.append(subject)
+        }
+        let localSubjects = localSubjectPool.filter {
+            SubjectSearch.tier(query: query, subject: $0) > .none
+        }
+
+        async let remoteSubjectsResult: Result<[Subject], any Error> = {
+            do {
+                let page = try await self.catalogClient.search(query, offset: 0, force: false)
+                return .success(page.data.prefix(cappedLimit).map { $0.subject() })
+            } catch {
+                return .failure(error)
+            }
+        }()
+
+        async let remoteStudiosResult: Result<[SearchEntityResult], any Error> = {
+            do {
+                let page = try await self.catalogClient.searchPersons(
+                    query,
+                    careers: ["producer"],
+                    limit: cappedLimit,
+                    offset: 0,
+                    force: false
+                )
+                let resolveImage: @Sendable (String?) -> URL? = { raw in
+                    CatalogCredit.approvedCreditImage(raw)
+                }
+                let mapped = page.data.compactMap {
+                    EntitySearchMatcher.makeResult(from: $0, query: query, resolveImage: resolveImage)
+                }
+                return .success(mapped)
+            } catch {
+                return .failure(error)
+            }
+        }()
+
+        let (subjectsOutcome, studiosOutcome) = await (remoteSubjectsResult, remoteStudiosResult)
+        var remoteSubjects: [Subject] = []
+        var subjectFailed = false
+        switch subjectsOutcome {
+        case .success(let items):
+            remoteSubjects = items
+            for item in items {
+                catalogSubjects[item.id] = catalogSubjects[item.id] ?? item
+            }
+        case .failure:
+            subjectFailed = true
+        }
+
+        var remoteStudios: [SearchEntityResult] = []
+        var studioFailed = false
+        switch studiosOutcome {
+        case .success(let items):
+            remoteStudios = items
+        case .failure:
+            studioFailed = true
+        }
+
+        var mergedSubjects: [Subject] = []
+        var seenSubjectIDs = Set<String>()
+        for subject in remoteSubjects + localSubjects where seenSubjectIDs.insert(subject.id).inserted {
+            mergedSubjects.append(subject)
+        }
+        let rankedSubjects = mergedSubjects
+            .enumerated()
+            .map { idx, subject in (idx, subject, SubjectSearch.tier(query: query, subject: subject)) }
+            .sorted { lhs, rhs in
+                if lhs.2 != rhs.2 { return lhs.2 > rhs.2 }
+                return lhs.0 < rhs.0
+            }
+            .prefix(cappedLimit)
+            .map(\.1)
+
+        let mergedStudios = Array(
+            EntitySearchMatcher.merge(local: localStudios, remote: remoteStudios, scope: .studios)
+                .prefix(cappedLimit)
+        )
+
+        let errorMessage: String? = (subjectFailed && studioFailed && rankedSubjects.isEmpty && mergedStudios.isEmpty)
+            ? "搜索服务暂时不可用，请检查网络后重试。"
+            : nil
+        return AIContextPickerSearchResult(
+            subjects: Array(rankedSubjects),
+            studios: mergedStudios,
+            error: errorMessage
+        )
+    }
+
     /// Loads a subject by ID into `catalogSubjects` if not yet hydrated in memory (e.g. after app restart).
     func ensureSubjectLoadedForAI(_ subjectID: String) async -> Subject? {
         if let existing = subject(id: subjectID) {
