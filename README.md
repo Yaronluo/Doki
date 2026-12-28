@@ -138,6 +138,7 @@ https://raw.githubusercontent.com/Yaronluo/doki-sources/main/doki-sources.json
 
 - **系统要求**：全系 **iPhone（`iOS 26.0+`）**、**Apple Silicon Mac（`macOS 26.0+`，M 系列芯片）**、**Apple TV（`tvOS 26.0+`）**；暂未适配 iPad 专属多栏布局、Intel Mac 与非 Retina 屏。
 - **维护优先级：`iPhone > Mac >> Apple TV`** — **iPhone** 与 **Mac** 为主力开发方向，Bug 较少、体验稳定；**Apple TV** 非现阶段主力，Bug 可能较多但会慢慢修复（急用欢迎拉源码自修或提 PR）。
+- **后续开发方向**：**Android 端**与 **Windows 端**已列入后续开发方向，未来计划把 Doki 的追番体验拓展到更多平台。
 - **安装方式**：**目前仅 Mac 端可直接安装即用**；**iPhone 与 Apple TV 端**未上架 App Store，需使用侧载工具自签（Windows 可用 Sideloadly / AltStore / SideStore，无需 Mac）或通过 Xcode 编译安装。**没有 Mac 也能 100% 完成全部完整功能配置**——所有凭据、自建 Relay 与同步服均支持在 App 内直接填写，无需编译源码。
 - **三端 AI 覆盖**：**iPhone 与 Mac 均已拥有 100% 对等的完整 AI 看板娘套件**；**Apple TV** 提供面向遥控器优化的 **客厅 10-foot AI 套件**（扫码推密钥、AI 联想搜索、日文翻译、播放器微吐槽与「AI 导览」）。
 - **遇到 Bug 或有建议**：欢迎直接前往 [Issues](https://github.com/Yaronluo/Doki/issues/new/choose) 反馈，配置求助与日常交流请前往 [Discussions](https://github.com/Yaronluo/Doki/discussions)。
