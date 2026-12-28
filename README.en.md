@@ -57,6 +57,21 @@ Opening **Doki** feels like stepping into a private anime theater built for your
 | **Cross-Device & AI Sync** | ⚠️ **Isolated devices**: progress, subscriptions, danmaku filters, and AI personas/memories stay local | ✅ **`SyncServer` v4 millisecond handoff**: sync playback seconds, history, subscriptions, danmaku filters, AI personas/memories/translations/chat timeline & opt-in API keys | Step 6 |
 | **Upscaling & Speed** | ⚠️ Source builds without feeds can only test upscaling on Mac local files; direct upstream requests may occasionally slow down | ✅ **ArtCNN 2× real-time super-resolution** & HDR boost for online and local videos; optional **Cloudflare Relay** edge caching for fast artwork & search | Step 1 + Relay |
 
+### Cost & Prerequisites at a Glance (Free vs. Paid & What You Need)
+
+Core streaming, 4K stills, live danmaku, and Bangumi watchlist sync are **100% free**. Only **cloud AI APIs**, **optional cloud self-hosting** (domain / VPS), or **year-round iOS/tvOS signing** involve optional costs:
+
+| Feature / Service | Cost | What You Need Ready |
+|---|---|---|
+| **Online Source Subscriptions** | 🆓 **Free** | Nothing required (prebuilt Releases pre-configure the public feed; source builds just paste one URL) |
+| **TMDB (4K Stills & Logos)** | 🆓 **Free** | A free [TMDB](https://www.themoviedb.org) account with a free personal developer API Read Access Token |
+| **DanDanPlay (Live Danmaku)** | 🆓 **Free** | A free personal `AppId` & `AppSecret` from the [DanDanPlay Open Platform](https://doc.dandanplay.com/open/) |
+| **Bangumi (Watchlist Sync)** | 🆓 **Free** | A free [Bangumi](https://bgm.tv) account |
+| **AI Companion / Search / Translation** | 💰 **Pay-as-you-go**<br/>*(🆓 free options exist)* | ① **Cloud API (Recommended)**: An API account with DeepSeek, OpenAI, Claude, or Gemini (pay per token — a couple of dollars lasts a long time for personal use);<br/>② **Free option**: Provider free tiers, or **local Ollama** running on your Mac / LAN machine |
+| **Cloudflare Relay (Optional Speedup)** | 🆓 **Free Worker**<br/>💰 **Requires a domain** | ① A free Cloudflare account (100k free Worker requests/day);<br/>② **A custom domain** managed on Cloudflare (e.g., `tmdb.example.com`) |
+| **SyncServer v4 (Optional Sync)** | 💰 **VPS + domain for remote**<br/>*(🆓 free on home LAN)* | ① **Anywhere sync**: A lightweight Linux VPS + a Cloudflare-managed domain (exposed over HTTPS via free Cloudflare Tunnel);<br/>② **Home LAN only**: Free — just run Python 3 on any home Mac / PC / NAS |
+| **iPhone / Apple TV Sideloading** | 🆓 **Free (7-day refresh)**<br/>💰 **Paid for 1-year signing** | ① **Free**: Any standard Apple ID + a Windows or Mac computer (via AltStore / SideStore / Sideloadly / Xcode; SideStore supports wireless auto-refresh on-device);<br/>② **No 7-day refresh**: Paid Apple Developer Program ($99/yr) or third-party signing certificate *(macOS installs free directly with no signing needed)* |
+
 ### Why Doesn't Doki Bundle Everything Out of the Box?
 
 - **Compliance & instant updates (external source feeds)**: Keeps the open-source codebase clean without hosting or hardcoding third-party sites. When a site changes, a single in-app refresh updates rules with no app rebuild required (prebuilt Releases pre-configure the public feed for convenience).
