@@ -1,6 +1,6 @@
 # 当前状态（唯一实时事实摘要）
 
-> 最后更新：2026-12-28（`MAC-INSPECTOR-SYNOPSIS-TRANS-001` 移除 macOS 放送页「放送快检」与番剧库「快速预览」侧边 `.inspector` 抽屉及入口（保留看板娘 AI 抽屉与播放器抽屉，一周矩卡片改为单击直达详情）；`SubjectEnrichmentModel` 补齐无 TMDB 映射或未配置 TMDB 时的 Bangumi `/v0/subjects/{id}` 简介/话数兜底补齐；`AppModel` 拆分 `rawDisplay*` 与 `display*` 打通全站外部列表/放送/搜索/播放器对 AI 已译简介、标语与分集的自动回显，三端详情页胶囊切至 `rawDisplay*` 保持原文切换有效；主机 `DokiAppCore` 296/296、macOS 30/30、iOS 37/37、tvOS 7/7 与 `cua-driver` macOS 真实联网实图全绿）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
+> 最后更新：2026-12-28（`MAC-AI-DRAWER-ANIM-LAYOUT-001` 将 macOS 右侧看板娘随页抽屉由 `.inspector` 分栏升级为纯 GPU 悬浮液态玻璃抽屉 `MacAIFloatingDrawerOverlay`（停靠原生工具栏下方、宽 `336–384pt`、零分栏挤压与零工具栏拆装重排、60/120fps 弹簧滑入/滑出，同步根治 `AppKitToolbarStrategy` 约束循环闪退）；AI 抽屉 `180ms` 延迟水合 + 首屏 20 条消息，全站引入 `macDebouncedWidth`；精修放送页居中竖排防折行 7 天日期卡/两行页头、番剧详情页 `148×222` 紧凑海报对齐两行轻量按钮组与一体分栏口碑/档案卡片及片库 3/2 列窄宽兜底；`DokiMacTests` 23/23 与 `cua-driver` 真实联网实图全绿并重装 `~/Applications/Doki.app`）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
 
 ## 1. 三端与共享模块状态
 
@@ -23,6 +23,7 @@
 
 | 日期 | 任务 ID | 状态 | 一句话摘要 | 详情 |
 |---|---|---|---|---|
+| 2026-12-28 | `MAC-AI-DRAWER-ANIM-LAYOUT-001` | `verified` | 将 macOS 随页 AI 抽屉升级为纯 GPU 悬浮液态玻璃抽屉（零分栏挤压、零工具栏拆装、根治 `AppKitToolbarStrategy` 约束循环闪退、60/120fps 丝滑动画与 `180ms` 延迟水合）；引入 `macDebouncedWidth` 并精修放送页 7 天日期卡/两行页头、详情页 `148×222` 紧凑海报+两行轻量按钮组+一体分栏口碑/档案卡与片库 3/2 列窄宽兜底；`DokiMacTests` 23/23 与 `cua-driver` 真实联网实图全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-28 | `MAC-INSPECTOR-SYNOPSIS-TRANS-001` | `verified` | 移除 macOS「放送快检」与「快速预览」侧边抽屉及入口（保留看板娘 AI 与播放器抽屉，一周矩卡片单击直达详情）；`SubjectEnrichmentModel` 补齐无 TMDB 映射/未配 TMDB 时的 Bangumi `/v0/subjects/{id}` 简介与话数兜底；`AppModel` 拆分 `rawDisplay*`/`display*` 实现三端全站外部卡片与播放器自动回显 AI 已译简介/标语/分集；主机 `DokiAppCore` 296/296、macOS 30/30、iOS 37/37、tvOS 7/7 与 `cua-driver` macOS 真实联网实图全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-28 | `WIN-AI-SETUP-COMPAT-001` | `verified` | 修复 Cloudflare Relay 部署脚本在 Windows 原生 Python 下的 POSIX `0600` 权限硬拦截与 UTF-8 读写并新增单测 `test_cloudflare_scripts.py`；重排中英文 README 信息层级并明确无 Mac（仅 Windows）也可通过 AI 100% 完成完整配置；脚本单测与文档门禁全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-28 | `DOCS-README-FULL-SETUP-001` | `verified` | 更新 GitHub 中英文 `README.md` / `README.en.md`：将解锁完整功能与最佳体验的 6 步配置清单和「开箱默认缺失版 vs 完整配置版」对照表置顶，明确告知未配置仅可体验功能残缺版，并同步三端 AI（iPhone/Mac 100% 对等 + TV 10-foot AI）与 `SyncServer` v4 AI 分层同步现状；文档门禁全绿 | [WORK_LOG](WORK_LOG.md) |

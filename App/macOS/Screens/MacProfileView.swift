@@ -144,12 +144,8 @@ struct MacProfileView: View {
         }
         .macPreserveScrollOffset()
         .dokiScrollActivity()
-        .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.size.width
-        } action: { newWidth in
-            if newWidth > 100, abs(newWidth - (measuredWidth ?? 0)) > 1 {
-                measuredWidth = newWidth
-            }
+        .macDebouncedWidth(debounceMilliseconds: 120, threshold: 12) { newWidth in
+            measuredWidth = newWidth
         }
         .background {
             MacCatalogAmbientBackdrop(subject: spotlight)

@@ -2,6 +2,21 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-21）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2026-12-28 · MAC-AI-DRAWER-ANIM-LAYOUT-001 · macOS 随页 AI 抽屉升级纯 GPU 悬浮液态玻璃抽屉与窄宽详情/放送排版精修
+
+- 问题与根因：
+  1. 原生 `.inspector` + `NavigationSplitView` 在 macOS 上开关时会逐帧触发 AppKit 分栏重排与窗口 `NSToolbar` 拆装，导致打开掉帧不丝滑、极端情况下触发 `AppKitToolbarStrategy` 无限约束循环闪退，且三栏并开将默认 `1200pt` 窗口主内容区挤压至 `598pt`。
+  2. 窄宽下放送页 7 天日期卡数字竖折成 3 行且高低不齐；详情页紧凑态按钮散乱且海报下方留白空洞、口碑与档案硬并排失衡；片库 4 列溢出。
+- 核心改动（纯 GPU 悬浮液态玻璃抽屉 + 全站防抖 + 详情/放送/片库精修）：
+  - **纯 GPU 悬浮液态玻璃抽屉（[`MacRootView.swift`](../../App/macOS/MacRootView.swift)、[`MacAIChatView.swift`](../../App/macOS/Screens/MacAIChatView.swift)、[`MacSubjectDetailComponents.swift`](../../App/macOS/Screens/MacSubjectDetailComponents.swift)、[`MacCalendarView.swift`](../../App/macOS/Screens/MacCalendarView.swift)、[`MacStudioProfileView.swift`](../../App/macOS/Screens/MacStudioProfileView.swift)）**：移除 `.inspector` 分栏挤压与各页 `isAIDrawerVisible` 工具栏拆装切换，在 `MacRootView` 顶层独立观测叶子视图 `MacAIFloatingDrawerOverlay` 渲染停靠于原生工具栏下方（`top: 54pt`, `trailing/bottom: 12pt`, `336–384pt` 宽、20pt 圆角 `.ultraThinMaterial` + 渐变高光描边 + 柔阴影）的悬浮抽屉；纯 GPU `move + opacity + scale` 弹簧动画且背后主内容与原生顶栏 0px 重排；`MacAIChatView` 上下文抽屉模式零 `.toolbar`/`.toolbarBackground` 输出、`180ms` 延迟水合 + 首屏 20 条消息；各页 `onScrollGeometryChange` 异步更新顶栏态。
+  - **防抖尺寸统一（[`MacDesignTokens.swift`](../../App/macOS/DesignSystem/MacDesignTokens.swift)、[`MacCatalogView.swift`](../../App/macOS/Screens/MacCatalogView.swift)、[`MacProfileView.swift`](../../App/macOS/Screens/MacProfileView.swift)、[`MacStudioProfileView.swift`](../../App/macOS/Screens/MacStudioProfileView.swift)）**：新增 `macDebouncedWidth`（首帧同步落位，后续 `120ms` 防抖），`MacDetailPane` 改用 `220ms` 防抖 `onGeometryChange`。
+  - **放送/详情/片库窄宽排版精修（[`MacBroadcastDeskComponents.swift`](../../App/macOS/Screens/MacBroadcastDeskComponents.swift)、[`MacCalendarView.swift`](../../App/macOS/Screens/MacCalendarView.swift)、[`MacSubjectDetailLogic.swift`](../../App/macOS/Screens/MacSubjectDetailLogic.swift)、[`MacSubjectDetailView.swift`](../../App/macOS/Screens/MacSubjectDetailView.swift)、[`MacCatalogView.swift`](../../App/macOS/Screens/MacCatalogView.swift)）**：放送页 7 天日期卡加 `.lineLimit(1)` 与等高约束（`< 820pt` 居中竖排紧凑卡、`< 560pt` 横滑轨、`< 780pt` 两行页头、监视器 Logo 自适应）；详情页双栏阈值下调至 `820pt`，紧凑态海报升至 `148×222` 与右侧等高对齐，按钮重构为「第 1 行 播放+追番 / 第 2 行 我的评价·选源·弹幕库 轻量同行条」，口碑与作品档案合并进一张带细分割线的统一磨砂卡片（`< 620pt` 单卡内上下分割），分集头部 `< 540pt` 两行排布；片库补齐 `< 720pt → 3 列`、`< 540pt → 2 列`。
+  - **单测补齐（[`BrowseModelTests.swift`](../../App/macOSTests/BrowseModelTests.swift)、[`AICompanionMacTests.swift`](../../App/macOSTests/AICompanionMacTests.swift)）**：覆盖悬浮抽屉宽幅裁剪、真窗口 6 轮连续开关压测、放送/详情/片库窄宽阈值。
+- 验证：
+  - macOS 单元与离线快照：`scripts/mac-lane.sh --task MAC-AI-DRAWER-ANIM-LAYOUT-001 verify --skip-opt-in -- -only-testing:DokiMacTests/AICompanionMacTests -only-testing:DokiMacTests/BrowseModelTests -only-testing:DokiMacTests/DetailAndStudioSnapshotTests/testMacSubjectDetailViewRendersLightDarkCompactAndList -only-testing:DokiMacTests/BrowseRenderingSnapshotTests/testMacCalendarViewRendersLightDarkCompactAndList` **23/23** 全绿。
+  - `cua-driver` 后台真实联网实图（Debug `Doki.app`，非 fixture）：实看 `cua-10-floating-calendar.png`（放送页原生顶栏完整 + 右侧悬浮玻璃 AI 抽屉零挤压）、`cua-11-floating-detail-wide.png`（《命运石之门》完整双栏蓝光画廊 + 悬浮玻璃 AI 抽屉）与 `cua-12-detail-compact-refined.png`（`960pt` 窄窗紧凑详情页 `148×222` 海报与两行按钮等高对齐 + 一体分栏口碑/档案卡片）。
+  - 收口门禁与安装：`record-cua`、`review visual`、`acceptance.py check MAC-AI-DRAWER-ANIM-LAYOUT-001`、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check` 全绿，并重打安装 `Personal` 包至 `~/Applications/Doki.app`。
+
 ## 2026-12-28 · MAC-INSPECTOR-SYNOPSIS-TRANS-001 · 移除 macOS 侧边快检/快速预览、补齐放送卡片 Bangumi 简介兜底与全站 AI 译文回显
 
 - 需求与根因：

@@ -818,12 +818,7 @@ struct MacSubjectDetailScrollChromeModifier<Trailing: View, StandaloneAI: View>:
     @ViewBuilder let trailingItems: () -> Trailing
 
     @Environment(\.dokiReduceMotion) private var reduceMotion
-    @Environment(MacAICompanionHostState.self) private var aiHost: MacAICompanionHostState?
     @State private var isScrolledPastHeader = false
-
-    private var isAIDrawerVisible: Bool {
-        aiHost?.isContextDrawerVisible ?? false
-    }
 
     func body(content: Content) -> some View {
         content
@@ -831,47 +826,30 @@ struct MacSubjectDetailScrollChromeModifier<Trailing: View, StandaloneAI: View>:
                 (geo.contentOffset.y + geo.contentInsets.top) > threshold
             } action: { _, scrolled in
                 guard isScrolledPastHeader != scrolled else { return }
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.20)) {
-                    isScrolledPastHeader = scrolled
+                DispatchQueue.main.async {
+                    guard isScrolledPastHeader != scrolled else { return }
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.20)) {
+                        isScrolledPastHeader = scrolled
+                    }
                 }
             }
             .navigationTitle(isScrolledPastHeader ? title : "")
             .toolbarBackground(isScrolledPastHeader ? .visible : .hidden, for: .windowToolbar)
             .scrollEdgeEffectHidden(!isScrolledPastHeader, for: .top)
             .toolbar {
-                if !isAIDrawerVisible {
-                    ToolbarSpacer(.flexible)
-                    ToolbarItemGroup(placement: .primaryAction) {
-                        if isScrolledPastHeader, let quickPlayLabel, let onQuickPlay {
-                            Button(action: onQuickPlay) {
-                                Label(quickPlayLabel, systemImage: "play.fill")
-                            }
+                ToolbarSpacer(.flexible)
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if isScrolledPastHeader, let quickPlayLabel, let onQuickPlay {
+                        Button(action: onQuickPlay) {
+                            Label(quickPlayLabel, systemImage: "play.fill")
                         }
-                        trailingItems()
                     }
-                    ToolbarItem(placement: .primaryAction) {
-                        aiButton()
-                    }
-                    .sharedBackgroundVisibility(.hidden)
+                    trailingItems()
                 }
-            }
-            .overlay(alignment: .topTrailing) {
-                if isAIDrawerVisible {
-                    MacInColumnGlassActionBar {
-                        if isScrolledPastHeader, let quickPlayLabel, let onQuickPlay {
-                            Button(action: onQuickPlay) {
-                                Label(quickPlayLabel, systemImage: "play.fill")
-                            }
-                            .labelStyle(.titleAndIcon)
-                            .font(.caption.weight(.semibold))
-                        }
-                        trailingItems()
-                        aiButton()
-                    }
-                    .padding(.top, 10)
-                    .padding(.trailing, 14)
-                    .ignoresSafeArea(.container, edges: .top)
+                ToolbarItem(placement: .primaryAction) {
+                    aiButton()
                 }
+                .sharedBackgroundVisibility(.hidden)
             }
     }
 }

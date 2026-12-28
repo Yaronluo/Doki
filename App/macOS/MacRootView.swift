@@ -32,11 +32,15 @@ final class MacAICompanionHostState {
     var mainChatPath: [AppRoute] = []
     var contextDrawerContext: AIPageContext? = nil
     /// Tracks the currently visible Subject / Studio / Broadcast page so `⌘J`
-    /// can open the contextual AI inspector directly for the page on screen.
+    /// can open the contextual AI floating drawer directly for the page on screen.
     var activeVisibleContext: AIPageContext? = nil
 
     var isContextDrawerVisible: Bool {
         contextDrawerContext != nil && (!isShowingMainChat || !mainChatPath.isEmpty)
+    }
+
+    static func floatingDrawerWidth(forWindowWidth windowWidth: CGFloat) -> CGFloat {
+        min(384, max(336, (windowWidth * 0.33).rounded()))
     }
 
     func openMainChat(preservingContext context: AIPageContext? = nil) {
@@ -187,29 +191,53 @@ struct MacRootView: View {
         return rawTime
     }
 
+    private func openAIContextDrawer(_ context: AIPageContext) {
+        model.ai.stagePageContext(context)
+        aiHost.openContextDrawer(context)
+    }
+
+    private func closeAIContextDrawer() {
+        aiHost.closeContextDrawer()
+    }
+
+    private func openAIMainChat(preservingContext context: AIPageContext? = nil) {
+        aiHost.openMainChat(preservingContext: context)
+    }
+
+    private func toggleAIContextDrawer(for context: AIPageContext) {
+        if aiHost.isContextDrawerVisible && aiHost.contextDrawerContext == context {
+            closeAIContextDrawer()
+        } else {
+            openAIContextDrawer(context)
+        }
+    }
+
     var body: some View {
-        // Keep catalog/follow/sync observation inside `MacSidebarColumn`.
-        // Reading those broad AppModel collections here rebuilt the whole
-        // split view (including the active detail page) on every background
-        // refresh; the sidebar now owns its snapshots so browse scrolling is
-        // insulated from unrelated model updates.
+        // Keep catalog/follow/sync observation inside `MacSidebarColumn`, and
+        // keep AI floating drawer observation isolated inside
+        // `MacAIFloatingDrawerOverlay` so opening/closing the drawer runs as a
+        // pure GPU compositor animation with zero split-view or toolbar relayout.
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            MacSidebarColumn(model: model, aiHost: aiHost)
+            MacSidebarColumn(
+                model: model,
+                aiHost: aiHost,
+                onCloseDrawer: { closeAIContextDrawer() }
+            )
         } detail: {
-            MacDetailPane(model: model, aiHost: aiHost)
+            MacDetailPane(
+                model: model,
+                aiHost: aiHost,
+                onToggleAIContext: toggleAIContextDrawer(for:)
+            )
         }
         .navigationSplitViewStyle(.balanced)
-        .inspector(isPresented: Binding(
-            get: { aiHost.isContextDrawerVisible },
-            set: { presented in
-                if !presented {
-                    aiHost.closeContextDrawer()
-                }
-            }
-        )) {
-            MacAIInspectorColumn(model: model, aiHost: aiHost)
-                .inspectorColumnWidth(min: 344, ideal: 396, max: 468)
-                .ignoresSafeArea(.container, edges: .top)
+        .overlay(alignment: .trailing) {
+            MacAIFloatingDrawerOverlay(
+                model: model,
+                aiHost: aiHost,
+                onCloseDrawer: { closeAIContextDrawer() },
+                onExpandMainChat: { ctx in openAIMainChat(preservingContext: ctx) }
+            )
         }
         .environment(aiHost)
         .background(Color(nsColor: .windowBackgroundColor))
@@ -217,37 +245,30 @@ struct MacRootView: View {
             MacLifecycleObserver(model: model)
         }
         .environment(\.dokiOpenAIContext) { @MainActor context in
-            if aiHost.isContextDrawerVisible && aiHost.contextDrawerContext == context {
-                aiHost.closeContextDrawer()
-            } else {
-                model.ai.stagePageContext(context)
-                aiHost.openContextDrawer(context)
-            }
+            toggleAIContextDrawer(for: context)
         }
         .onReceive(NotificationCenter.default.publisher(for: .dokiMacOpenAIChat)) { _ in
-            aiHost.openMainChat()
+            openAIMainChat()
         }
         .onReceive(NotificationCenter.default.publisher(for: .dokiMacOpenAIContext)) { note in
             guard let ctx = note.object as? AIPageContext else { return }
-            model.ai.stagePageContext(ctx)
-            aiHost.openContextDrawer(ctx)
+            openAIContextDrawer(ctx)
         }
         .onReceive(NotificationCenter.default.publisher(for: .dokiMacCloseAIContextDrawer)) { _ in
-            aiHost.closeContextDrawer()
+            closeAIContextDrawer()
         }
         .onReceive(NotificationCenter.default.publisher(for: .dokiMacSetVisibleAIContext)) { note in
             aiHost.activeVisibleContext = note.object as? AIPageContext
         }
         .onReceive(NotificationCenter.default.publisher(for: .dokiMacToggleAIContextDrawer)) { _ in
             if aiHost.isContextDrawerVisible {
-                aiHost.closeContextDrawer()
+                closeAIContextDrawer()
             } else if let visibleCtx = aiHost.activeVisibleContext {
-                model.ai.stagePageContext(visibleCtx)
-                aiHost.openContextDrawer(visibleCtx)
+                openAIContextDrawer(visibleCtx)
             } else if aiHost.isShowingMainChat && aiHost.mainChatPath.isEmpty {
                 aiHost.isShowingMainChat = false
             } else {
-                aiHost.openMainChat()
+                openAIMainChat()
             }
         }
         .macPlaybackPresentation(model: model)
@@ -298,6 +319,7 @@ private enum MacDebugLaunch {
 private struct MacSidebarColumn: View {
     let model: AppModel
     @Bindable var aiHost: MacAICompanionHostState
+    let onCloseDrawer: () -> Void
     @Environment(\.openSettings) private var openSettings
 
     private var footerSnapshot: MacSidebarFooterSnapshot {
@@ -337,22 +359,31 @@ private struct MacSidebarColumn: View {
             aiPersona: model.ai.activePersona,
             isAIStreaming: model.ai.isStreaming,
             onSelect: { tab in
-                aiHost.closeContextDrawer()
+                if aiHost.isContextDrawerVisible {
+                    onCloseDrawer()
+                }
                 aiHost.isShowingMainChat = false
                 model.selectedTab = tab
             },
             onSelectAIChat: {
+                if aiHost.isContextDrawerVisible {
+                    onCloseDrawer()
+                }
                 aiHost.openMainChat()
             },
             schedule: sidebarSchedule,
             onOpenSubject: { subjectID in
-                aiHost.closeContextDrawer()
+                if aiHost.isContextDrawerVisible {
+                    onCloseDrawer()
+                }
                 aiHost.isShowingMainChat = false
                 model.openSubjectFromAnyTab(subjectID)
             },
             footer: footerSnapshot,
             onTapAccount: {
-                aiHost.closeContextDrawer()
+                if aiHost.isContextDrawerVisible {
+                    onCloseDrawer()
+                }
                 aiHost.isShowingMainChat = false
                 if MacRootView.normalizedSidebarTab(model.selectedTab) == .profile {
                     model.profilePath.append(.bangumiAuth)
@@ -789,6 +820,7 @@ private struct MacLifecycleObserver: View {
 private struct MacDetailPane: View {
     @Bindable var model: AppModel
     @Bindable var aiHost: MacAICompanionHostState
+    let onToggleAIContext: @MainActor (AIPageContext) -> Void
     @Environment(\.openSettings) private var openSettings
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
@@ -876,12 +908,7 @@ private struct MacDetailPane: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.dokiOpenAIContext) { @MainActor context in
-            if aiHost.isContextDrawerVisible && aiHost.contextDrawerContext == context {
-                aiHost.closeContextDrawer()
-            } else {
-                model.ai.stagePageContext(context)
-                aiHost.openContextDrawer(context)
-            }
+            onToggleAIContext(context)
         }
         .onChange(of: model.selectedTab) { _, newTab in
             guard newTab == .settings else { return }
@@ -895,20 +922,16 @@ private struct MacDetailPane: View {
         // Keep the window backdrop stable while the detail column swaps pages
         // so the glass sidebar toggle does not flash white.
         .background(Color(nsColor: .windowBackgroundColor))
-        .background(
-            GeometryReader { proxy in
-                Color.clear
-                    .preference(key: MacDetailSizeKey.self, value: proxy.size)
-            }
-        )
-        .onPreferenceChange(MacDetailSizeKey.self) { newSize in
+        .onGeometryChange(for: CGSize.self) { proxy in
+            proxy.size
+        } action: { newSize in
             guard newSize.width > 100, newSize.height > 100 else { return }
             let deltaW = abs(detailSize.width - newSize.width)
             let deltaH = abs(detailSize.height - newSize.height)
-            guard deltaW >= 24 || deltaH >= 24 else { return }
+            guard deltaW >= 40 || deltaH >= 40 else { return }
             detailSizeDebounceTask?.cancel()
             detailSizeDebounceTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(150))
+                try? await Task.sleep(for: .milliseconds(220))
                 guard !Task.isCancelled else { return }
                 detailSize = newSize
             }
@@ -920,18 +943,21 @@ private struct MacDetailPane: View {
     }
 }
 
-private struct MacDetailSizeKey: PreferenceKey {
-    static let defaultValue = CGSize(width: 1200, height: 780)
-    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
-        value = nextValue()
-    }
-}
-
-private struct MacAIInspectorColumn: View {
+/// Pure-GPU floating Liquid Glass AI drawer docked cleanly below the native
+/// window toolbar on the trailing edge. Slides in/out via compositor transform
+/// without resizing `NavigationSplitView` or mutating `NSToolbar`, keeping the
+/// underlying detail/browse page completely stationary and 60/120fps smooth.
+private struct MacAIFloatingDrawerOverlay: View {
     @Bindable var model: AppModel
     @Bindable var aiHost: MacAICompanionHostState
+    let onCloseDrawer: () -> Void
+    let onExpandMainChat: (AIPageContext) -> Void
+
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiReduceMotion) private var reduceMotion
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
+    @State private var containerWidth: CGFloat = 1200
 
     private var activeTab: AppTab {
         switch model.selectedTab {
@@ -947,7 +973,7 @@ private struct MacAIInspectorColumn: View {
             openSettings()
             return
         }
-        aiHost.closeContextDrawer()
+        onCloseDrawer()
         if aiHost.isShowingMainChat {
             aiHost.mainChatPath.append(route)
             return
@@ -962,26 +988,89 @@ private struct MacAIInspectorColumn: View {
         }
     }
 
+    private var drawerShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: 20, style: .continuous)
+    }
+
+    private var drawerBorder: LinearGradient {
+        LinearGradient(
+            colors: [
+                Color.white.opacity(scheme == .dark ? 0.22 : 0.80),
+                Color.primary.opacity(scheme == .dark ? 0.10 : 0.08)
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+
+    private var drawerTransition: AnyTransition {
+        if reduceMotion {
+            return .opacity
+        }
+        return .asymmetric(
+            insertion: .move(edge: .trailing)
+                .combined(with: .opacity)
+                .combined(with: .scale(scale: 0.985, anchor: .trailing)),
+            removal: .move(edge: .trailing)
+                .combined(with: .opacity)
+                .combined(with: .scale(scale: 0.985, anchor: .trailing))
+        )
+    }
+
     var body: some View {
-        if let drawerContext = aiHost.contextDrawerContext {
-            MacAIChatView(
-                model: model,
-                initialPageContext: drawerContext,
-                isContextDrawer: true,
-                onClose: {
-                    withAnimation(reduceMotion ? nil : MacMotion.snappy) {
-                        aiHost.closeContextDrawer()
+        let isVisible = aiHost.isContextDrawerVisible
+        let drawerWidth = MacAICompanionHostState.floatingDrawerWidth(forWindowWidth: containerWidth)
+
+        ZStack(alignment: .trailing) {
+            if isVisible, let drawerContext = aiHost.contextDrawerContext {
+                MacAIChatView(
+                    model: model,
+                    initialPageContext: drawerContext,
+                    isContextDrawer: true,
+                    onClose: onCloseDrawer,
+                    onExpandFullScreen: {
+                        model.ai.stagePageContext(drawerContext)
+                        onExpandMainChat(drawerContext)
+                    },
+                    onNavigateRoute: routeFromContextDrawer,
+                    onClearPageContext: {
+                        onCloseDrawer()
                     }
-                },
-                onExpandFullScreen: {
-                    model.ai.stagePageContext(drawerContext)
-                    aiHost.openMainChat(preservingContext: drawerContext)
-                },
-                onNavigateRoute: routeFromContextDrawer,
-                onClearPageContext: {
-                    aiHost.contextDrawerContext = nil
+                )
+                .frame(width: drawerWidth)
+                .frame(maxHeight: .infinity)
+                .background {
+                    if !reduceTransparency {
+                        drawerShape.fill(.ultraThinMaterial)
+                    }
                 }
-            )
+                .clipShape(drawerShape)
+                .overlay {
+                    drawerShape.strokeBorder(drawerBorder, lineWidth: 0.9)
+                }
+                .shadow(
+                    color: Color.black.opacity(scheme == .dark ? 0.48 : 0.16),
+                    radius: 26,
+                    x: -4,
+                    y: 10
+                )
+                .shadow(
+                    color: Color.black.opacity(scheme == .dark ? 0.22 : 0.06),
+                    radius: 6,
+                    y: 2
+                )
+                .padding(.top, 54)
+                .padding(.trailing, 12)
+                .padding(.bottom, 12)
+                .transition(drawerTransition)
+                .zIndex(1)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+        .ignoresSafeArea(.container, edges: .top)
+        .animation(reduceMotion ? nil : MacMotion.drawer, value: isVisible)
+        .macDebouncedWidth(debounceMilliseconds: 150, threshold: 24) { newWidth in
+            containerWidth = newWidth
         }
     }
 }

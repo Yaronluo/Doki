@@ -155,11 +155,6 @@ struct MacCalendarView: View {
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @Environment(\.dokiReduceMotion) private var reduceMotion
     @Environment(\.dokiOpenAIContext) private var openAIContext
-    @Environment(MacAICompanionHostState.self) private var aiHost: MacAICompanionHostState?
-
-    private var isAIDrawerVisible: Bool {
-        aiHost?.isContextDrawerVisible ?? false
-    }
 
     @State private var filter: MacBroadcastFilter = .all
     @State private var measuredWidth: CGFloat?
@@ -274,6 +269,7 @@ struct MacCalendarView: View {
                             markers: horizonMarkers,
                             isSelectedToday: isSelectedToday,
                             activeSubjectID: activeMonitorSubject?.id,
+                            effectiveWidth: effectiveWidth,
                             dayRailNamespace: dayRailNamespace,
                             onSelectDay: { day in
                                 selectDay(day)
@@ -328,12 +324,8 @@ struct MacCalendarView: View {
             .macPreserveScrollOffset()
             .dokiScrollActivity()
         }
-        .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.size.width
-        } action: { newWidth in
-            if newWidth > 100, abs(newWidth - (measuredWidth ?? 0)) > 1 {
-                measuredWidth = newWidth
-            }
+        .macDebouncedWidth(debounceMilliseconds: 120, threshold: 12) { newWidth in
+            measuredWidth = newWidth
         }
         .background {
             MacAmbientHeaderBackdrop(
@@ -346,94 +338,30 @@ struct MacCalendarView: View {
             )
         }
         .macImmersiveScrollChrome(title: "放送")
-        .toolbar {
-            if !isAIDrawerVisible {
-                ToolbarSpacer(.flexible)
-                ToolbarItemGroup(placement: .primaryAction) {
-                    if !isSelectedToday {
-                        Button {
-                            selectDay(referenceToday)
-                        } label: {
-                            Label("回到今天", systemImage: "arrow.uturn.backward")
-                        }
-                        .help("回到今天 (T)")
-                        .accessibilityIdentifier("calendar-back-today")
+        .modifier(
+            MacCalendarToolbarChromeModifier(
+                isSelectedToday: isSelectedToday,
+                isFollowedFilter: filter == .followed,
+                persona: model.ai.activePersona,
+                isAIStreaming: model.ai.isStreaming,
+                onBackToday: { selectDay(referenceToday) },
+                onToggleFollowed: {
+                    withAnimation(reduceMotion ? nil : MacMotion.snappy) {
+                        filter = (filter == .followed) ? .all : .followed
                     }
-
-                    Button {
-                        withAnimation(reduceMotion ? nil : MacMotion.snappy) {
-                            filter = (filter == .followed) ? .all : .followed
-                        }
-                    } label: {
-                        Label {
-                            Text("只看在追")
-                        } icon: {
-                            Image(systemName: filter == .followed ? "heart.fill" : "heart")
-                                .contentTransition(.symbolEffect(.replace))
-                        }
-                        .foregroundStyle(filter == .followed ? DokiTheme.accent : .primary)
+                },
+                onAskAI: {
+                    let ctx = broadcastAIContext()
+                    if let openAIContext {
+                        openAIContext(ctx)
+                    } else {
+                        NotificationCenter.default.post(name: .dokiMacOpenAIContext, object: ctx)
                     }
-                    .help(filter == .followed ? "显示当日全部放送" : "只看我在追的番剧")
-                    .accessibilityIdentifier("calendar-followed-only")
-
-                    viewModePicker
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    MacAIToolbarButton(
-                        persona: model.ai.activePersona,
-                        isStreaming: model.ai.isStreaming,
-                        helpText: "结合当前放送日程向 \(model.ai.activePersona.name) 提问 (⌘J)",
-                        accessibilityIdentifier: "calendar-ask-ai"
-                    ) {
-                        let ctx = broadcastAIContext()
-                        if let openAIContext {
-                            openAIContext(ctx)
-                        } else {
-                            NotificationCenter.default.post(name: .dokiMacOpenAIContext, object: ctx)
-                        }
-                    }
-                }
-                .sharedBackgroundVisibility(.hidden)
-                ToolbarItemGroup(placement: .primaryAction) {
-                    moreMenu
-                }
-            }
-        }
-        .overlay(alignment: .topTrailing) {
-            if isAIDrawerVisible {
-                MacInColumnGlassActionBar {
-                    Button {
-                        withAnimation(reduceMotion ? nil : MacMotion.snappy) {
-                            filter = (filter == .followed) ? .all : .followed
-                        }
-                    } label: {
-                        Image(systemName: filter == .followed ? "heart.fill" : "heart")
-                            .foregroundStyle(filter == .followed ? DokiTheme.accent : .primary)
-                    }
-                    .help(filter == .followed ? "显示当日全部放送" : "只看我在追的番剧")
-                    .accessibilityIdentifier("calendar-followed-only")
-
-                    MacAIToolbarButton(
-                        persona: model.ai.activePersona,
-                        isStreaming: model.ai.isStreaming,
-                        helpText: "结合当前放送日程向 \(model.ai.activePersona.name) 提问 (⌘J)",
-                        accessibilityIdentifier: "calendar-ask-ai"
-                    ) {
-                        let ctx = broadcastAIContext()
-                        if let openAIContext {
-                            openAIContext(ctx)
-                        } else {
-                            NotificationCenter.default.post(name: .dokiMacOpenAIContext, object: ctx)
-                        }
-                    }
-
-                    moreMenu
-                }
-                .padding(.top, 10)
-                .padding(.trailing, 14)
-                .ignoresSafeArea(.container, edges: .top)
-            }
-        }
+                },
+                viewModePicker: { viewModePicker },
+                moreMenu: { moreMenu }
+            )
+        )
         .onKeyPress(.leftArrow) {
             stepSelectedDay(by: -1)
         }
@@ -495,62 +423,106 @@ struct MacCalendarView: View {
 
     // MARK: - Header & Filter Chips
 
+    @ViewBuilder
     private var headerRow: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Text("放送")
-                .font(.system(size: 30, weight: .bold))
-                .tracking(-0.4)
-                .foregroundStyle(.primary)
+        let stacked = MacBroadcastDeskLogic.usesStackedHeader(for: effectiveWidth)
+        if stacked {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text("放送")
+                        .font(.system(size: 30, weight: .bold))
+                        .tracking(-0.4)
+                        .foregroundStyle(.primary)
 
-            HStack(spacing: 6) {
-                filterChip(.all, count: allDaySubjects.count, identifier: "calendar-filter-all")
-                filterChip(.followed, count: followedSubjects.count, identifier: "calendar-filter-followed")
-                if isSelectedToday {
-                    filterChip(.upcoming, count: upcomingCount, identifier: "calendar-filter-upcoming")
-                }
-            }
+                    Spacer(minLength: 8)
 
-            HStack(spacing: 6) {
-                Text("\(model.calendarRelativePrefix(for: selectedDay)) · \(allDaySubjects.count) 部放送")
-                    .foregroundStyle(.secondary)
-                    .contentTransition(.numericText())
-                Text("·")
-                    .foregroundStyle(.tertiary)
-                Text("已追 \(followedSubjects.count) 部")
-                    .foregroundStyle(followedSubjects.isEmpty ? Color.secondary : DokiTheme.accent)
-                    .fontWeight(.semibold)
-                    .contentTransition(.numericText())
-            }
-            .font(.caption.weight(.medium))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(pillInactiveFill, in: Capsule())
-            .overlay {
-                Capsule().strokeBorder(pillBorderColor, lineWidth: 0.75)
-            }
-            .accessibilityIdentifier("calendar-day-summary")
-
-            if model.isRefreshing || model.isLoadingCalendarTimes {
-                HStack(spacing: 6) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("更新时刻中…")
+                    Label("北京时间", systemImage: "clock")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(pillInactiveFill, in: Capsule())
-                .overlay {
-                    Capsule().strokeBorder(pillBorderColor, lineWidth: 0.75)
+
+                HStack(alignment: .center, spacing: 8) {
+                    filterChipsGroup
+                    daySummaryPill
+                    if model.isRefreshing || model.isLoadingCalendarTimes {
+                        refreshingPill
+                    }
+                    Spacer(minLength: 0)
                 }
             }
+        } else {
+            HStack(alignment: .center, spacing: 12) {
+                Text("放送")
+                    .font(.system(size: 30, weight: .bold))
+                    .tracking(-0.4)
+                    .foregroundStyle(.primary)
 
-            Spacer(minLength: 8)
+                filterChipsGroup
+                daySummaryPill
 
-            Label("北京时间", systemImage: "clock")
+                if model.isRefreshing || model.isLoadingCalendarTimes {
+                    refreshingPill
+                }
+
+                Spacer(minLength: 8)
+
+                Label("北京时间", systemImage: "clock")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private var filterChipsGroup: some View {
+        HStack(spacing: 6) {
+            filterChip(.all, count: allDaySubjects.count, identifier: "calendar-filter-all")
+            filterChip(.followed, count: followedSubjects.count, identifier: "calendar-filter-followed")
+            if isSelectedToday {
+                filterChip(.upcoming, count: upcomingCount, identifier: "calendar-filter-upcoming")
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var daySummaryPill: some View {
+        HStack(spacing: 6) {
+            Text("\(model.calendarRelativePrefix(for: selectedDay)) · \(allDaySubjects.count) 部")
+                .foregroundStyle(.secondary)
+                .contentTransition(.numericText())
+            Text("·")
+                .foregroundStyle(.tertiary)
+            Text("已追 \(followedSubjects.count) 部")
+                .foregroundStyle(followedSubjects.isEmpty ? Color.secondary : DokiTheme.accent)
+                .fontWeight(.semibold)
+                .contentTransition(.numericText())
+        }
+        .font(.caption.weight(.medium))
+        .lineLimit(1)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(pillInactiveFill, in: Capsule())
+        .overlay {
+            Capsule().strokeBorder(pillBorderColor, lineWidth: 0.75)
+        }
+        .accessibilityIdentifier("calendar-day-summary")
+    }
+
+    private var refreshingPill: some View {
+        HStack(spacing: 6) {
+            ProgressView()
+                .controlSize(.small)
+            Text("更新中…")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(pillInactiveFill, in: Capsule())
+        .overlay {
+            Capsule().strokeBorder(pillBorderColor, lineWidth: 0.75)
         }
     }
 
@@ -828,5 +800,63 @@ struct MacCalendarView: View {
 
     private var pillBorderColor: Color {
         scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.09)
+    }
+}
+
+/// Isolates `MacAICompanionHostState.isContextDrawerVisible` inside a leaf
+/// modifier so toggling the trailing AI inspector never forces `MacCalendarView`
+/// to re-evaluate day sorting, cue stacks, or broadcast grids on the open frame.
+private struct MacCalendarToolbarChromeModifier<ModePicker: View, MoreMenu: View>: ViewModifier {
+    let isSelectedToday: Bool
+    let isFollowedFilter: Bool
+    let persona: AIPersona
+    let isAIStreaming: Bool
+    let onBackToday: () -> Void
+    let onToggleFollowed: () -> Void
+    let onAskAI: () -> Void
+    @ViewBuilder let viewModePicker: () -> ModePicker
+    @ViewBuilder let moreMenu: () -> MoreMenu
+
+    func body(content: Content) -> some View {
+        content
+            .toolbar {
+                ToolbarSpacer(.flexible)
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if !isSelectedToday {
+                        Button(action: onBackToday) {
+                            Label("回到今天", systemImage: "arrow.uturn.backward")
+                        }
+                        .help("回到今天 (T)")
+                        .accessibilityIdentifier("calendar-back-today")
+                    }
+
+                    Button(action: onToggleFollowed) {
+                        Label {
+                            Text("只看在追")
+                        } icon: {
+                            Image(systemName: isFollowedFilter ? "heart.fill" : "heart")
+                                .contentTransition(.symbolEffect(.replace))
+                        }
+                        .foregroundStyle(isFollowedFilter ? DokiTheme.accent : .primary)
+                    }
+                    .help(isFollowedFilter ? "显示当日全部放送" : "只看我在追的番剧")
+                    .accessibilityIdentifier("calendar-followed-only")
+
+                    viewModePicker()
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    MacAIToolbarButton(
+                        persona: persona,
+                        isStreaming: isAIStreaming,
+                        helpText: "结合当前放送日程向 \(persona.name) 提问 (⌘J)",
+                        accessibilityIdentifier: "calendar-ask-ai",
+                        action: onAskAI
+                    )
+                }
+                .sharedBackgroundVisibility(.hidden)
+                ToolbarItemGroup(placement: .primaryAction) {
+                    moreMenu()
+                }
+            }
     }
 }

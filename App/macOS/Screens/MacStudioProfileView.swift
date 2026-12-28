@@ -149,11 +149,6 @@ struct MacStudioProfileView: View {
     @Environment(\.dokiReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var displayScale
     @Environment(\.dokiOpenAIContext) private var openAIContext
-    @Environment(MacAICompanionHostState.self) private var aiHost: MacAICompanionHostState?
-
-    private var isAIDrawerVisible: Bool {
-        aiHost?.isContextDrawerVisible ?? false
-    }
 
     @State private var browser: StudioProfileBrowseModel?
     @State private var measuredWidth: CGFloat = 1040
@@ -242,82 +237,45 @@ struct MacStudioProfileView: View {
                 threshold: max(220, heroHeight - 96)
             )
         )
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-            if width > 100, abs(width - measuredWidth) > 1 {
-                measuredWidth = width
-            }
+        .macDebouncedWidth(debounceMilliseconds: 120, threshold: 12) { width in
+            measuredWidth = width
         }
         .background {
             studioPageBackdrop(themePalette: themePalette)
         }
         .ignoresSafeArea(.container, edges: .top)
-        .toolbar {
-            if let browser, !isAIDrawerVisible {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    studioFilterToolbarMenu(browser)
-
-                    Picker("视图", selection: viewModeBinding) {
-                        Label("海报墙", systemImage: "square.grid.2x2").tag(MacStudioViewMode.grid)
-                        Label("编年史", systemImage: "calendar.day.timeline.left").tag(MacStudioViewMode.timeline)
-                        Label("列表", systemImage: "list.bullet.rectangle").tag(MacStudioViewMode.list)
+        .modifier(
+            MacStudioToolbarChromeModifier(
+                hasBrowser: browser != nil,
+                viewModeBinding: viewModeBinding,
+                persona: model.ai.activePersona,
+                isAIStreaming: model.ai.isStreaming,
+                onAskAI: {
+                    guard let browser else { return }
+                    let ctx: AIPageContext = .studio(
+                        curatedID: browser.facts.curatedID,
+                        personID: browser.facts.personID,
+                        name: browser.facts.displayName,
+                        workCount: browser.pilgrimage.totalCount
+                    )
+                    if let openAIContext {
+                        openAIContext(ctx)
+                    } else {
+                        NotificationCenter.default.post(name: .dokiMacOpenAIContext, object: ctx)
                     }
-                    .pickerStyle(.segmented)
-                    .frame(width: 128)
-
-                    studioMoreToolbarMenu(browser)
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    MacAIToolbarButton(
-                        persona: model.ai.activePersona,
-                        isStreaming: model.ai.isStreaming,
-                        helpText: "结合当前厂牌向 \(model.ai.activePersona.name) 提问 (⌘J)",
-                        accessibilityIdentifier: "studio-ask-ai"
-                    ) {
-                        let ctx: AIPageContext = .studio(
-                            curatedID: browser.facts.curatedID,
-                            personID: browser.facts.personID,
-                            name: browser.facts.displayName,
-                            workCount: browser.pilgrimage.totalCount
-                        )
-                        if let openAIContext {
-                            openAIContext(ctx)
-                        } else {
-                            NotificationCenter.default.post(name: .dokiMacOpenAIContext, object: ctx)
-                        }
+                },
+                filterMenu: {
+                    if let browser {
+                        studioFilterToolbarMenu(browser)
+                    }
+                },
+                moreMenu: {
+                    if let browser {
+                        studioMoreToolbarMenu(browser)
                     }
                 }
-                .sharedBackgroundVisibility(.hidden)
-            }
-        }
-        .overlay(alignment: .topTrailing) {
-            if let browser, isAIDrawerVisible {
-                MacInColumnGlassActionBar {
-                    studioFilterToolbarMenu(browser)
-                    studioMoreToolbarMenu(browser)
-                    MacAIToolbarButton(
-                        persona: model.ai.activePersona,
-                        isStreaming: model.ai.isStreaming,
-                        helpText: "结合当前厂牌向 \(model.ai.activePersona.name) 提问 (⌘J)",
-                        accessibilityIdentifier: "studio-ask-ai"
-                    ) {
-                        let ctx: AIPageContext = .studio(
-                            curatedID: browser.facts.curatedID,
-                            personID: browser.facts.personID,
-                            name: browser.facts.displayName,
-                            workCount: browser.pilgrimage.totalCount
-                        )
-                        if let openAIContext {
-                            openAIContext(ctx)
-                        } else {
-                            NotificationCenter.default.post(name: .dokiMacOpenAIContext, object: ctx)
-                        }
-                    }
-                }
-                .padding(.top, 10)
-                .padding(.trailing, 14)
-                .ignoresSafeArea(.container, edges: .top)
-            }
-        }
+            )
+        )
         .sheet(isPresented: $showFullBio) {
             if let browser {
                 studioBioSheet(browser.facts, pilgrimage: browser.pilgrimage)
@@ -1161,8 +1119,11 @@ private struct MacStudioScrollChrome: ViewModifier {
                 return offsetY > threshold
             } action: { _, scrolled in
                 guard isScrolledPastHeader != scrolled else { return }
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                    isScrolledPastHeader = scrolled
+                DispatchQueue.main.async {
+                    guard isScrolledPastHeader != scrolled else { return }
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                        isScrolledPastHeader = scrolled
+                    }
                 }
             }
             .navigationTitle(isScrolledPastHeader ? title : "")
@@ -1732,5 +1693,49 @@ struct StudioFlowLayout: Layout {
             }
             y += rowHeight + verticalSpacing
         }
+    }
+}
+
+/// Isolates `MacAICompanionHostState.isContextDrawerVisible` inside a leaf
+/// modifier so opening/closing the trailing AI inspector never rebuilds the
+/// studio hero gallery, poster grid, or theme backdrop on the open frame.
+private struct MacStudioToolbarChromeModifier<FilterMenu: View, MoreMenu: View>: ViewModifier {
+    let hasBrowser: Bool
+    let viewModeBinding: Binding<MacStudioViewMode>
+    let persona: AIPersona
+    let isAIStreaming: Bool
+    let onAskAI: () -> Void
+    @ViewBuilder let filterMenu: () -> FilterMenu
+    @ViewBuilder let moreMenu: () -> MoreMenu
+
+    func body(content: Content) -> some View {
+        content
+            .toolbar {
+                if hasBrowser {
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        filterMenu()
+
+                        Picker("视图", selection: viewModeBinding) {
+                            Label("海报墙", systemImage: "square.grid.2x2").tag(MacStudioViewMode.grid)
+                            Label("编年史", systemImage: "calendar.day.timeline.left").tag(MacStudioViewMode.timeline)
+                            Label("列表", systemImage: "list.bullet.rectangle").tag(MacStudioViewMode.list)
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 128)
+
+                        moreMenu()
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        MacAIToolbarButton(
+                            persona: persona,
+                            isStreaming: isAIStreaming,
+                            helpText: "结合当前厂牌向 \(persona.name) 提问 (⌘J)",
+                            accessibilityIdentifier: "studio-ask-ai",
+                            action: onAskAI
+                        )
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                }
+            }
     }
 }

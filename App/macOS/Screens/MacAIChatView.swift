@@ -61,10 +61,15 @@ struct MacAIChatView: View {
 
     @State private var isAutoFollowEnabled = true
     @State private var isAwayFromBottom = false
-    @State private var visibleMessageLimit = 60
+    @State private var expandedMessageLimit: Int?
     @State private var greetingSeed = Int.random(in: 0..<100)
     @State private var copiedMessageID: String?
     @State private var isStreamReady = false
+    @State private var streamHydrationTask: Task<Void, Never>?
+
+    private var visibleMessageLimit: Int {
+        expandedMessageLimit ?? (isContextDrawer ? 20 : 60)
+    }
 
     @FocusState private var isInputFocused: Bool
     @FocusState private var isSearchFocused: Bool
@@ -171,6 +176,7 @@ struct MacAIChatView: View {
                         readyEmptyState
                     } else if isStreamReady || !isContextDrawer {
                         messageList
+                            .transition(reduceMotion ? .identity : .opacity)
                     } else {
                         Color.clear
                     }
@@ -205,7 +211,6 @@ struct MacAIChatView: View {
                     .zIndex(30)
             }
         }
-        .ignoresSafeArea(.container, edges: .top)
         .onDrop(of: [.image, .fileURL], isTargeted: $isDropTargeted) { providers in
             handleImageDrop(providers)
         }
@@ -214,49 +219,20 @@ struct MacAIChatView: View {
                 pasteClipboardImage()
             }
         }
-        .toolbarBackground(isContextDrawer ? .automatic : .hidden, for: .windowToolbar)
         .scrollEdgeEffectHidden(true, for: .top)
-        .toolbar {
-            if !isContextDrawer {
-                ToolbarSpacer(.flexible)
-                ToolbarItemGroup(placement: .primaryAction) {
-                    if ai.hasSubstantiveMessages {
-                        Button {
-                            toggleSearchOverlay()
-                        } label: {
-                            Label("搜索", systemImage: "magnifyingglass")
-                        }
-                        .help("搜索对话记录 (⌘F)")
-                        .accessibilityIdentifier("mac-ai-search-toggle")
-
-                        Button {
-                            _ = ai.startNewTopic(context: currentContext)
-                        } label: {
-                            Label("新话题", systemImage: "plus.bubble")
-                        }
-                        .help("插入新话题分隔线（截断模型上下文，保留历史记录）")
-                        .accessibilityIdentifier("mac-ai-new-topic")
-                    }
-
-                    Button {
-                        showPersonaSheet = true
-                    } label: {
-                        Label("角色契约", systemImage: "person.crop.circle.badge.plus")
-                    }
-                    .help("管理角色契约与双人茶话会")
-                    .accessibilityIdentifier("mac-ai-open-personas")
-
-                    Button {
-                        MacSettingsRouter.shared.select(.ai)
-                        openSettings()
-                    } label: {
-                        Label("设置", systemImage: "gearshape")
-                    }
-                    .help("看板娘设置 (⌘,)")
-                    .accessibilityIdentifier("mac-ai-open-settings")
+        .modifier(
+            MacAIMainChatToolbarModifier(
+                enabled: !isContextDrawer,
+                hasSubstantiveMessages: ai.hasSubstantiveMessages,
+                onSearch: toggleSearchOverlay,
+                onNewTopic: { _ = ai.startNewTopic(context: currentContext) },
+                onPersonas: { showPersonaSheet = true },
+                onSettings: {
+                    MacSettingsRouter.shared.select(.ai)
+                    openSettings()
                 }
-            }
-        }
+            )
+        )
         .onAppear {
             if let initialPageContext, ai.activePageContext != initialPageContext {
                 ai.stagePageContext(initialPageContext)
@@ -264,14 +240,24 @@ struct MacAIChatView: View {
             if !isContextDrawer {
                 ai.restoreActiveConversationContextIfNeeded()
                 isStreamReady = true
-            } else if !ai.hasSubstantiveMessages {
+            } else if !ai.hasSubstantiveMessages || reduceMotion || MacMotion.isAutomatedCapture {
                 isStreamReady = true
             } else if !isStreamReady {
-                Task { @MainActor in
-                    await Task.yield()
-                    isStreamReady = true
+                streamHydrationTask?.cancel()
+                streamHydrationTask = Task { @MainActor in
+                    // Defer heavy Markdown / rich-card tree construction until
+                    // the leading portion of the `.inspector` slide animation completes.
+                    try? await Task.sleep(for: .milliseconds(180))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        isStreamReady = true
+                    }
                 }
             }
+        }
+        .onDisappear {
+            streamHydrationTask?.cancel()
+            streamHydrationTask = nil
         }
         .onChange(of: initialPageContext) { _, newCtx in
             if let newCtx {
@@ -357,6 +343,7 @@ struct MacAIChatView: View {
             reduceTransparency: reduceTransparency,
             isCompact: isContextDrawer
         )
+        .opacity(isContextDrawer && !reduceTransparency ? (scheme == .dark ? 0.86 : 0.84) : 1.0)
     }
 
     // MARK: - Muse-Style Floating Top Chrome (Center Avatar Pill + Edge Blur Veil)
@@ -821,7 +808,7 @@ struct MacAIChatView: View {
                         HStack {
                             Spacer()
                             Button("加载更早的 \(min(50, ai.messages.count - visibleMessageLimit)) 条记录") {
-                                visibleMessageLimit += 50
+                                expandedMessageLimit = visibleMessageLimit + 50
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
@@ -1433,7 +1420,7 @@ struct MacAIChatView: View {
         if let idx = ai.messages.firstIndex(where: { $0.id == target.id }) {
             let needed = ai.messages.count - idx + 6
             if needed > visibleMessageLimit {
-                visibleMessageLimit = needed
+                expandedMessageLimit = needed
             }
         }
         pendingScrollTargetMessageID = target.id
@@ -1850,6 +1837,60 @@ private struct MacAIConditionalEscapeShortcut: ViewModifier {
     }
 }
 
+/// Attaches window-toolbar items and `.toolbarBackground(.hidden)` ONLY for
+/// the full-screen sidebar AI destination. When hosted inside `.inspector`
+/// (`isContextDrawer == true`), emitting zero toolbar preferences prevents
+/// competing `AppKitWindowController.updateToolbarBridge` updates against the
+/// active detail column during split-view animations.
+private struct MacAIMainChatToolbarModifier: ViewModifier {
+    let enabled: Bool
+    let hasSubstantiveMessages: Bool
+    let onSearch: () -> Void
+    let onNewTopic: () -> Void
+    let onPersonas: () -> Void
+    let onSettings: () -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .toolbarBackground(.hidden, for: .windowToolbar)
+                .toolbar {
+                    ToolbarSpacer(.flexible)
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        if hasSubstantiveMessages {
+                            Button(action: onSearch) {
+                                Label("搜索", systemImage: "magnifyingglass")
+                            }
+                            .help("搜索对话记录 (⌘F)")
+                            .accessibilityIdentifier("mac-ai-search-toggle")
+
+                            Button(action: onNewTopic) {
+                                Label("新话题", systemImage: "plus.bubble")
+                            }
+                            .help("插入新话题分隔线（截断模型上下文，保留历史记录）")
+                            .accessibilityIdentifier("mac-ai-new-topic")
+                        }
+
+                        Button(action: onPersonas) {
+                            Label("角色契约", systemImage: "person.crop.circle.badge.plus")
+                        }
+                        .help("管理角色契约与双人茶话会")
+                        .accessibilityIdentifier("mac-ai-open-personas")
+
+                        Button(action: onSettings) {
+                            Label("设置", systemImage: "gearshape")
+                        }
+                        .help("看板娘设置 (⌘,)")
+                        .accessibilityIdentifier("mac-ai-open-settings")
+                    }
+                }
+        } else {
+            content
+        }
+    }
+}
+
 private struct MacAIChatClippingModifier: ViewModifier {
     let isContextDrawer: Bool
 
@@ -1858,10 +1899,10 @@ private struct MacAIChatClippingModifier: ViewModifier {
         if isContextDrawer {
             content
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-                .ignoresSafeArea(.container, edges: .top)
                 .clipped()
         } else {
             content
+                .ignoresSafeArea(.container, edges: .top)
         }
     }
 }

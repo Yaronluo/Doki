@@ -366,6 +366,18 @@ enum MacBroadcastDeskLogic {
     static func usesSideBySideStage(for width: CGFloat) -> Bool {
         width >= 860
     }
+
+    static func usesCompactDayPill(for width: CGFloat) -> Bool {
+        width < 820
+    }
+
+    static func usesScrollableDayStrip(for width: CGFloat, dayCount: Int) -> Bool {
+        dayCount > 7 || width < 560
+    }
+
+    static func usesStackedHeader(for width: CGFloat) -> Bool {
+        width < 780
+    }
 }
 
 // MARK: - Integrated Control Strip (7/14-Day Cursor + 24h Interactive Optical Horizon)
@@ -378,6 +390,7 @@ struct MacBroadcastControlStrip: View {
     let markers: [MacBroadcastHorizonMarker]
     let isSelectedToday: Bool
     let activeSubjectID: String?
+    var effectiveWidth: CGFloat = 1000
     let dayRailNamespace: Namespace.ID
     let onSelectDay: (Date) -> Void
     let onFocusMarker: (Subject) -> Void
@@ -435,20 +448,21 @@ struct MacBroadcastControlStrip: View {
 
     @ViewBuilder
     private var dayStripRow: some View {
-        if model.calendarExtendedDays || days.count > 7 {
+        let compactPill = MacBroadcastDeskLogic.usesCompactDayPill(for: effectiveWidth)
+        if model.calendarExtendedDays || MacBroadcastDeskLogic.usesScrollableDayStrip(for: effectiveWidth, dayCount: days.count) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(days, id: \.self) { day in
-                        dayPill(for: day)
-                            .frame(width: 102)
+                        dayPill(for: day, compact: compactPill)
+                            .frame(width: compactPill ? 82 : 104)
                     }
                 }
             }
             .accessibilityIdentifier("calendar-rail")
         } else {
-            HStack(spacing: 8) {
+            HStack(spacing: compactPill ? 6 : 8) {
                 ForEach(days, id: \.self) { day in
-                    dayPill(for: day)
+                    dayPill(for: day, compact: compactPill)
                         .frame(maxWidth: .infinity)
                 }
             }
@@ -456,7 +470,7 @@ struct MacBroadcastControlStrip: View {
         }
     }
 
-    private func dayPill(for day: Date) -> some View {
+    private func dayPill(for day: Date, compact: Bool) -> some View {
         let calendar = Calendar.current
         let selected = calendar.isDate(day, inSameDayAs: selectedDay)
         let isToday = calendar.isDate(day, inSameDayAs: referenceToday)
@@ -470,6 +484,7 @@ struct MacBroadcastControlStrip: View {
             selected: selected,
             isToday: isToday,
             hasFollowed: hasFollowed,
+            compact: compact,
             selectionNamespace: dayRailNamespace
         ) {
             onSelectDay(day)
@@ -522,7 +537,7 @@ struct MacBroadcastControlStrip: View {
                             in: Capsule()
                         )
                         .transition(.opacity)
-                    } else {
+                    } else if effectiveWidth >= 680 {
                         Text("悬停光点预览，点击定位导播监视器")
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
@@ -661,6 +676,7 @@ private struct MacBroadcastDayPill: View {
     let selected: Bool
     let isToday: Bool
     let hasFollowed: Bool
+    let compact: Bool
     let selectionNamespace: Namespace.ID
     let action: () -> Void
 
@@ -673,35 +689,74 @@ private struct MacBroadcastDayPill: View {
         let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
         let selectedInk = MacDesignTokens.ctaText(for: scheme)
         Button(action: action) {
-            HStack(spacing: 6) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(relativeLabel)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(selected ? selectedInk.opacity(0.84) : (isToday ? MacDesignTokens.accent(for: scheme) : .secondary))
-                        .lineLimit(1)
+            Group {
+                if compact {
+                    VStack(spacing: 2.5) {
+                        HStack(spacing: 4) {
+                            Text(relativeLabel)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(selected ? selectedInk.opacity(0.84) : (isToday ? MacDesignTokens.accent(for: scheme) : .secondary))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                            if hasFollowed {
+                                Circle()
+                                    .fill(selected ? DokiTheme.accent : MacDesignTokens.accent(for: scheme))
+                                    .frame(width: 5, height: 5)
+                            }
+                        }
 
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text(day, format: .dateTime.day())
-                            .font(.system(size: 17, weight: .bold, design: .rounded).monospacedDigit())
+                            .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
                             .foregroundStyle(selected ? selectedInk : .primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
 
                         Text("\(count)部")
                             .font(.caption2.weight(.medium).monospacedDigit())
                             .foregroundStyle(selected ? selectedInk.opacity(0.75) : .secondary)
+                            .lineLimit(1)
                     }
-                }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 7)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 62)
+                } else {
+                    HStack(spacing: 6) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(relativeLabel)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(selected ? selectedInk.opacity(0.84) : (isToday ? MacDesignTokens.accent(for: scheme) : .secondary))
+                                .lineLimit(1)
 
-                Spacer(minLength: 2)
+                            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                Text(day, format: .dateTime.day())
+                                    .font(.system(size: 17, weight: .bold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(selected ? selectedInk : .primary)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
 
-                if hasFollowed {
-                    Circle()
-                        .fill(selected ? DokiTheme.accent : MacDesignTokens.accent(for: scheme))
-                        .frame(width: 6, height: 6)
+                                Text("\(count)部")
+                                    .font(.caption2.weight(.medium).monospacedDigit())
+                                    .foregroundStyle(selected ? selectedInk.opacity(0.75) : .secondary)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                        }
+
+                        Spacer(minLength: 2)
+
+                        if hasFollowed {
+                            Circle()
+                                .fill(selected ? DokiTheme.accent : MacDesignTokens.accent(for: scheme))
+                                .frame(width: 6, height: 6)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(minHeight: 50)
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .frame(maxWidth: .infinity, alignment: .leading)
             .background {
                 ZStack {
                     if hovering && !selected {
@@ -853,12 +908,14 @@ struct MacBroadcastOnAirStage: View {
                                 Text(countdown.stageCaption)
                                     .font(.caption.weight(.bold))
                                     .foregroundStyle(.white)
+                                    .lineLimit(1)
                                 if let clock = MacCalendarLogic.clockText(for: display) {
                                     Text("·")
                                         .foregroundStyle(.white.opacity(0.5))
                                     Text("\(daypart.title) \(clock)")
                                         .font(.caption.weight(.semibold).monospacedDigit())
                                         .foregroundStyle(.white.opacity(0.92))
+                                        .lineLimit(1)
                                 }
                             }
                             .padding(.horizontal, 10)
@@ -869,6 +926,7 @@ struct MacBroadcastOnAirStage: View {
                             if isSelectedToday && display != nil {
                                 Text(countdown.compactLabel)
                                     .font(.caption.weight(.bold).monospacedDigit())
+                                    .lineLimit(1)
                                     .contentTransition(.numericText())
                                     .foregroundStyle(countdown.isLiveOrImminent ? .white : .white.opacity(0.92))
                                     .padding(.horizontal, 10)
@@ -911,7 +969,7 @@ struct MacBroadcastOnAirStage: View {
                         VStack(alignment: .leading, spacing: 8) {
                             DokiTitleArtwork(
                                 subject: activeSubject,
-                                width: 340,
+                                width: min(340, max(180, effectiveWidth - 96)),
                                 height: 64,
                                 resolutionGraceMilliseconds: 0,
                                 alignment: .bottomLeading,

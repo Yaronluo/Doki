@@ -125,12 +125,18 @@ final class BrowseModelTests: XCTestCase {
 
     @MainActor
     func testMacCatalogLogicColumnsFiltersAndFormatting() {
+        XCTAssertEqual(MacCatalogLogic.columns(for: 500), 2)
+        XCTAssertEqual(MacCatalogLogic.columns(for: 620), 3)
         XCTAssertEqual(MacCatalogLogic.columns(for: 760), 4)
         XCTAssertEqual(MacCatalogLogic.columns(for: 1000), 5)
         XCTAssertEqual(MacCatalogLogic.columns(for: 1270), 6)
 
         XCTAssertEqual(MacCatalogLogic.listColumns(for: 760), 1)
         XCTAssertEqual(MacCatalogLogic.listColumns(for: 1000), 2)
+
+        let narrow = MacCatalogLogic.cardSize(for: 600)
+        XCTAssertEqual(narrow.columns, 3)
+        XCTAssertGreaterThanOrEqual(narrow.width, 128)
 
         let compact = MacCatalogLogic.cardSize(for: 760)
         XCTAssertEqual(compact.columns, 4)
@@ -268,9 +274,17 @@ final class BrowseModelTests: XCTestCase {
         XCTAssertEqual(cues.count, 3)
         XCTAssertEqual(cues.first?.id, subjects[2].id, "Followed upcoming show should lead the cue stack")
 
-        // Stage responsiveness threshold
+        // Stage & compact control strip responsiveness thresholds
         XCTAssertTrue(MacBroadcastDeskLogic.usesSideBySideStage(for: 1200))
         XCTAssertFalse(MacBroadcastDeskLogic.usesSideBySideStage(for: 800))
+        XCTAssertFalse(MacBroadcastDeskLogic.usesCompactDayPill(for: 840))
+        XCTAssertTrue(MacBroadcastDeskLogic.usesCompactDayPill(for: 760))
+        XCTAssertTrue(MacBroadcastDeskLogic.usesCompactDayPill(for: 600))
+        XCTAssertFalse(MacBroadcastDeskLogic.usesScrollableDayStrip(for: 600, dayCount: 7))
+        XCTAssertTrue(MacBroadcastDeskLogic.usesScrollableDayStrip(for: 520, dayCount: 7))
+        XCTAssertTrue(MacBroadcastDeskLogic.usesScrollableDayStrip(for: 1200, dayCount: 14))
+        XCTAssertFalse(MacBroadcastDeskLogic.usesStackedHeader(for: 820))
+        XCTAssertTrue(MacBroadcastDeskLogic.usesStackedHeader(for: 620))
 
         // Daypart grouping & Horizon markers
         let grouped = MacBroadcastDeskLogic.daypartSections(for: subjects) { displays[$0.id] }
@@ -584,9 +598,11 @@ final class BrowseModelTests: XCTestCase {
     @MainActor
     func testMacSubjectDetailLogicLayoutSegmentsAndProgress() throws {
         XCTAssertTrue(MacSubjectDetailLogic.usesGallerySidebar(for: 1000))
-        XCTAssertTrue(MacSubjectDetailLogic.usesGallerySidebar(for: 980))
-        XCTAssertFalse(MacSubjectDetailLogic.usesGallerySidebar(for: 960))
-        XCTAssertFalse(MacSubjectDetailLogic.usesGallerySidebar(for: 760))
+        XCTAssertTrue(MacSubjectDetailLogic.usesGallerySidebar(for: 820))
+        XCTAssertFalse(MacSubjectDetailLogic.usesGallerySidebar(for: 800))
+        XCTAssertFalse(MacSubjectDetailLogic.usesGallerySidebar(for: 620))
+        XCTAssertTrue(MacSubjectDetailLogic.usesSideBySideCompactArchive(for: 660))
+        XCTAssertFalse(MacSubjectDetailLogic.usesSideBySideCompactArchive(for: 600))
 
         XCTAssertEqual(MacSubjectDetailLogic.topBannerHeight(for: 1200), 360)
         XCTAssertEqual(MacSubjectDetailLogic.topBannerHeight(for: 820), 360)

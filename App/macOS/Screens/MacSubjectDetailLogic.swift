@@ -5,7 +5,11 @@ import DokiAppCore
 
 enum MacSubjectDetailLogic {
     static func usesGallerySidebar(for width: CGFloat) -> Bool {
-        width >= 980
+        width >= 820
+    }
+
+    static func usesSideBySideCompactArchive(for width: CGFloat) -> Bool {
+        width >= 620
     }
 
     static func topBannerHeight(for width: CGFloat) -> CGFloat {

@@ -7,7 +7,9 @@ enum MacCatalogLogic {
     static func columns(for width: CGFloat) -> Int {
         if width >= 1240 { return 6 }
         if width >= 940 { return 5 }
-        return 4
+        if width >= 720 { return 4 }
+        if width >= 540 { return 3 }
+        return 2
     }
 
     static func cardSize(
@@ -16,9 +18,9 @@ enum MacCatalogLogic {
         spacing: CGFloat = 18
     ) -> (columns: Int, width: CGFloat, height: CGFloat) {
         let cols = columns(for: viewportWidth)
-        let available = max(480, viewportWidth - horizontalInset * 2)
+        let available = max(320, viewportWidth - horizontalInset * 2)
         let rawWidth = floor((available - spacing * CGFloat(cols - 1)) / CGFloat(cols))
-        let cardWidth = min(max(rawWidth, 136), 220)
+        let cardWidth = min(max(rawWidth, 128), 220)
         let cardHeight = (cardWidth * 1.5).rounded()
         return (cols, cardWidth, cardHeight)
     }
@@ -244,12 +246,8 @@ struct MacCatalogView: View {
         }
         .macPreserveScrollOffset()
         .dokiScrollActivity()
-        .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.size.width
-        } action: { newWidth in
-            if newWidth > 100, abs(newWidth - (measuredWidth ?? 0)) > 1 {
-                measuredWidth = newWidth
-            }
+        .macDebouncedWidth(debounceMilliseconds: 120, threshold: 12) { newWidth in
+            measuredWidth = newWidth
         }
         .background {
             MacCatalogAmbientBackdrop(subject: browser.subjects.first)

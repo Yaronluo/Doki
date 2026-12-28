@@ -199,6 +199,67 @@ extension View {
     func macPreserveScrollOffset(resetTrigger: AnyHashable? = nil) -> some View {
         modifier(MacPreservedScrollPositionModifier(resetTrigger: resetTrigger))
     }
+
+    /// Observes container width without firing per-frame SwiftUI body rebuilds
+    /// during live split-view, inspector, or window resize animations.
+    ///
+    /// The initial non-trivial measurement commits synchronously so first paint
+    /// and offscreen snapshots render with exact geometry immediately; subsequent
+    /// changes debounce until the animation settles.
+    func macDebouncedWidth(
+        debounceMilliseconds: Int = 120,
+        threshold: CGFloat = 12,
+        onChange: @escaping (CGFloat) -> Void
+    ) -> some View {
+        modifier(
+            MacDebouncedWidthModifier(
+                debounceMilliseconds: debounceMilliseconds,
+                threshold: threshold,
+                onChange: onChange
+            )
+        )
+    }
+}
+
+private struct MacDebouncedWidthModifier: ViewModifier {
+    let debounceMilliseconds: Int
+    let threshold: CGFloat
+    let onChange: (CGFloat) -> Void
+
+    @State private var committedWidth: CGFloat?
+    @State private var debounceTask: Task<Void, Never>?
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.width
+            } action: { newWidth in
+                guard newWidth > 100 else { return }
+                if committedWidth == nil {
+                    committedWidth = newWidth
+                    onChange(newWidth)
+                    return
+                }
+                guard abs(newWidth - (committedWidth ?? 0)) >= threshold else { return }
+                debounceTask?.cancel()
+                let delay = max(0, debounceMilliseconds)
+                if delay == 0 {
+                    committedWidth = newWidth
+                    onChange(newWidth)
+                    return
+                }
+                debounceTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(delay))
+                    guard !Task.isCancelled else { return }
+                    committedWidth = newWidth
+                    onChange(newWidth)
+                }
+            }
+            .onDisappear {
+                debounceTask?.cancel()
+                debounceTask = nil
+            }
+    }
 }
 
 struct MacScrollGeometrySnapshot: Equatable {
@@ -803,14 +864,17 @@ private struct MacImmersiveScrollChromeModifier: ViewModifier {
                 (geo.contentOffset.y + geo.contentInsets.top) > threshold
             } action: { _, scrolled in
                 guard isScrolledPastHeader != scrolled else { return }
-                if reduceMotion {
-                    isScrolledPastHeader = scrolled
-                } else {
-                    withAnimation(MacMotion.smooth) {
+                DispatchQueue.main.async {
+                    guard isScrolledPastHeader != scrolled else { return }
+                    if reduceMotion {
                         isScrolledPastHeader = scrolled
+                    } else {
+                        withAnimation(MacMotion.smooth) {
+                            isScrolledPastHeader = scrolled
+                        }
                     }
+                    onChange?(scrolled)
                 }
-                onChange?(scrolled)
             }
             .navigationTitle(isScrolledPastHeader ? title : "")
             .toolbarBackground(isScrolledPastHeader ? .visible : .hidden, for: .windowToolbar)

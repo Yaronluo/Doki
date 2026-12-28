@@ -55,6 +55,57 @@ final class AICompanionMacTests: XCTestCase {
 
         host.closeContextDrawer()
         XCTAssertNil(host.contextDrawerContext)
+        XCTAssertFalse(host.isContextDrawerVisible)
+
+        // Floating glass drawer width stays clamped within 336...384pt across window sizes.
+        XCTAssertEqual(MacAICompanionHostState.floatingDrawerWidth(forWindowWidth: 960), 336)
+        XCTAssertEqual(MacAICompanionHostState.floatingDrawerWidth(forWindowWidth: 1120), 370)
+        XCTAssertEqual(MacAICompanionHostState.floatingDrawerWidth(forWindowWidth: 1440), 384)
+    }
+
+    func testSubjectDetailAIDrawerToggleStressInRealWindowDoesNotCrash() async throws {
+        let (model, defaults, suite) = try makeFixtureModel()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let subject = try XCTUnwrap(model.library.subjects.first)
+        model.selectedTab = .catalog
+        model.catalogPath = [.subject(subject.id)]
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 80, y: 80, width: 1180, height: 760),
+            styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let hosting = NSHostingView(
+            rootView: MacRootView(model: model)
+                .frame(minWidth: 960, minHeight: 620)
+        )
+        window.contentView = hosting
+        window.orderBack(nil)
+        defer { window.close() }
+
+        try await Task.sleep(for: .milliseconds(250))
+        hosting.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+
+        let ctx = model.aiPageContext(for: subject)
+        for _ in 0..<6 {
+            NotificationCenter.default.post(name: .dokiMacOpenAIContext, object: ctx)
+            try await Task.sleep(for: .milliseconds(160))
+            hosting.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+
+            NotificationCenter.default.post(name: .dokiMacCloseAIContextDrawer, object: nil)
+            try await Task.sleep(for: .milliseconds(160))
+            hosting.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+        }
+        // Final settle cycle
+        try await Task.sleep(for: .milliseconds(350))
+        hosting.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
     }
 
     func testSharedAIImageCodecEncodesCGImageAndSquareAvatar() throws {

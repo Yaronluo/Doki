@@ -30,7 +30,6 @@ struct MacSubjectDetailView: View {
 
     @State private var extractor = SubjectPosterColorExtractor.shared
     @State private var measuredWidth: CGFloat?
-    @State private var widthDebounceTask: Task<Void, Never>?
     @State private var synopsisExpanded = false
     @State private var episodesReversed = false
     @State private var selectedSegmentStart: Int?
@@ -62,14 +61,20 @@ struct MacSubjectDetailView: View {
     }
 
     private var sidebarWidth: CGFloat {
-        effectiveWidth >= 1100 ? 244 : 220
+        if effectiveWidth >= 1100 { return 244 }
+        if effectiveWidth >= 920 { return 220 }
+        return 196
+    }
+
+    private var galleryColumnSpacing: CGFloat {
+        effectiveWidth >= 960 ? 32 : 24
     }
 
     private var rightStageWidth: CGFloat {
         guard usesSidebarGallery else {
             return max(320, effectiveWidth - MacDiscoverPalette.horizontalInset * 2)
         }
-        return max(360, effectiveWidth - MacDiscoverPalette.horizontalInset * 2 - sidebarWidth - 32)
+        return max(360, effectiveWidth - MacDiscoverPalette.horizontalInset * 2 - sidebarWidth - galleryColumnSpacing)
     }
 
     private var bannerHeight: CGFloat {
@@ -210,7 +215,7 @@ struct MacSubjectDetailView: View {
                         Group {
                             if usesSidebarGallery {
                                 // Wide Desktop: Left Blu-ray Poster & Reputation Column + Right Editorial Stage
-                                HStack(alignment: .top, spacing: 32) {
+                                HStack(alignment: .top, spacing: galleryColumnSpacing) {
                                     leftGallerySidebar(
                                         subject,
                                         watchAction: watchAction,
@@ -390,25 +395,8 @@ struct MacSubjectDetailView: View {
             }
             .macPreserveScrollOffset()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onGeometryChange(for: CGFloat.self) { geo in
-                geo.size.width
-            } action: { newWidth in
-                guard newWidth > 100 else { return }
-                if measuredWidth == nil {
-                    measuredWidth = newWidth
-                    return
-                }
-                guard abs(newWidth - (measuredWidth ?? 0)) >= 16 else { return }
-                widthDebounceTask?.cancel()
-                widthDebounceTask = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(150))
-                    guard !Task.isCancelled else { return }
-                    measuredWidth = newWidth
-                }
-            }
-            .onDisappear {
-                widthDebounceTask?.cancel()
-                widthDebounceTask = nil
+            .macDebouncedWidth(debounceMilliseconds: 120, threshold: 16) { newWidth in
+                measuredWidth = newWidth
             }
             .dokiScrollActivity()
             .background {
@@ -1337,13 +1325,13 @@ struct MacSubjectDetailView: View {
     ) -> some View {
         let sequel = watchAction == .completed ? model.directSequel(for: subject) : nil
 
-        HStack(alignment: .top, spacing: 18) {
-            posterArtwork(subject, width: 136, height: 204)
+        HStack(alignment: .top, spacing: 20) {
+            posterArtwork(subject, width: 148, height: 222)
 
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 9) {
                 DokiTitleArtwork(
                     subject: subject,
-                    width: max(180, min(420, rightStageWidth - 154)),
+                    width: max(180, min(420, rightStageWidth - 168)),
                     height: 44,
                     resolutionGraceMilliseconds: subject.isRealCatalog ? 200 : 0,
                     alignment: .leading,
@@ -1383,15 +1371,17 @@ struct MacSubjectDetailView: View {
                 .lineLimit(1)
 
                 if !subject.genres.isEmpty {
-                    HStack(spacing: 6) {
-                        ForEach(subject.genres.prefix(5), id: \.self) { tag in
-                            MacDetailTagChip(
-                                tag: tag,
-                                compact: true,
-                                subtleFill: subtleFill,
-                                reduceMotion: reduceMotion
-                            ) {
-                                model.openTagSearch(tag)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(subject.genres.prefix(6), id: \.self) { tag in
+                                MacDetailTagChip(
+                                    tag: tag,
+                                    compact: true,
+                                    subtleFill: subtleFill,
+                                    reduceMotion: reduceMotion
+                                ) {
+                                    model.openTagSearch(tag)
+                                }
                             }
                         }
                     }
@@ -1400,28 +1390,24 @@ struct MacSubjectDetailView: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
-                        primaryPlayButton(subject, watchAction: watchAction, proxy: proxy, fullWidth: false, height: 38)
-
+                        primaryPlayButton(subject, watchAction: watchAction, proxy: proxy, fullWidth: false, height: 36)
+                        followMenuButton(subject, fullWidth: false, height: 36)
                         if let sequel {
-                            sequelButton(sequel, fullWidth: false, height: 38)
+                            sequelButton(sequel, fullWidth: false, height: 36)
                         }
                     }
 
-                    HStack(spacing: 8) {
-                        followMenuButton(subject, fullWidth: false, height: 34)
-                        reviewButton(subject, fullWidth: false, height: 34)
-                    }
-
-                    if let ep = primaryEpisode {
-                        HStack(spacing: 8) {
-                            sourceButton(subject, episode: ep, fullWidth: false, height: 32)
-                            danmakuButton(episode: ep, fullWidth: false, height: 32)
+                    HStack(spacing: 7) {
+                        reviewButton(subject, fullWidth: false, height: 30)
+                        if let ep = primaryEpisode {
+                            sourceButton(subject, episode: ep, fullWidth: false, height: 30)
+                            danmakuButton(episode: ep, fullWidth: false, height: 30)
                         }
                     }
                 }
                 .padding(.top, 4)
             }
-            .padding(.top, 44)
+            .padding(.top, 36)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -1431,42 +1417,81 @@ struct MacSubjectDetailView: View {
         let distribution = subject.statistics?.distribution ?? [:]
         let danmakuTitle = primaryEpisode.flatMap { model.danmakuMappings[$0.id]?.title }
         let facts = MacSubjectDetailLogic.metadataFacts(for: subject, danmakuTitle: danmakuTitle)
-        if !distribution.isEmpty || !facts.isEmpty {
-            HStack(alignment: .top, spacing: 24) {
-                if !distribution.isEmpty {
-                    reputationBlock(subject, distribution: distribution)
-                        .frame(width: 220, alignment: .leading)
-                }
-                if !facts.isEmpty || !model.subjectStudios(for: subject.id).isEmpty {
-                    let primaryStudio = model.subjectStudios(for: subject.id).first
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("作品档案")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        if let primaryStudio {
-                            if let route = model.studioRoute(for: primaryStudio) {
-                                NavigationLink(value: route) {
-                                    sidebarFactRow(label: primaryStudio.isPrimaryProduction ? "动画制作" : "出品方", value: primaryStudio.displayName, interactive: true)
-                                }
-                                .buttonStyle(.plain)
-                            } else {
-                                sidebarFactRow(label: primaryStudio.isPrimaryProduction ? "动画制作" : "出品方", value: primaryStudio.displayName, interactive: false)
-                            }
+        let primaryStudio = model.subjectStudios(for: subject.id).first
+        let hasFacts = !facts.isEmpty || primaryStudio != nil
+
+        if !distribution.isEmpty || hasFacts {
+            let sideBySide = MacSubjectDetailLogic.usesSideBySideCompactArchive(for: effectiveWidth)
+                && !distribution.isEmpty && hasFacts
+            let cardShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+            let cardFill = scheme == .dark ? Color.white.opacity(0.055) : Color.white.opacity(0.46)
+
+            Group {
+                if sideBySide {
+                    HStack(alignment: .top, spacing: 18) {
+                        reputationBlock(subject, distribution: distribution)
+                            .frame(width: min(236, max(196, (effectiveWidth - 104) * 0.42)), alignment: .leading)
+
+                        Rectangle()
+                            .fill(subtleStroke)
+                            .frame(width: 0.75)
+
+                        compactFactsBlock(primaryStudio: primaryStudio, facts: facts, primaryEpisode: primaryEpisode)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if !distribution.isEmpty {
+                            reputationBlock(subject, distribution: distribution)
                         }
-                        ForEach(facts, id: \.label) { item in
-                            if item.interactiveDanmaku, let ep = primaryEpisode {
-                                Button {
-                                    danmakuSheetEpisode = ep
-                                } label: {
-                                    sidebarFactRow(label: item.label, value: item.value, interactive: true)
-                                }
-                                .buttonStyle(.plain)
-                            } else {
-                                sidebarFactRow(label: item.label, value: item.value, interactive: false)
-                            }
+                        if !distribution.isEmpty && hasFacts {
+                            Divider().opacity(scheme == .dark ? 0.24 : 0.42)
+                        }
+                        if hasFacts {
+                            compactFactsBlock(primaryStudio: primaryStudio, facts: facts, primaryEpisode: primaryEpisode)
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(cardFill, in: cardShape)
+            .overlay {
+                cardShape.strokeBorder(subtleStroke, lineWidth: 0.65)
+            }
+        }
+    }
+
+    private func compactFactsBlock(
+        primaryStudio: SubjectStudioEntry?,
+        facts: [(label: String, value: String, interactiveDanmaku: Bool)],
+        primaryEpisode: Episode?
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("作品档案")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            if let primaryStudio {
+                if let route = model.studioRoute(for: primaryStudio) {
+                    NavigationLink(value: route) {
+                        sidebarFactRow(label: primaryStudio.isPrimaryProduction ? "动画制作" : "出品方", value: primaryStudio.displayName, interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    sidebarFactRow(label: primaryStudio.isPrimaryProduction ? "动画制作" : "出品方", value: primaryStudio.displayName, interactive: false)
+                }
+            }
+            ForEach(facts, id: \.label) { item in
+                if item.interactiveDanmaku, let ep = primaryEpisode {
+                    Button {
+                        danmakuSheetEpisode = ep
+                    } label: {
+                        sidebarFactRow(label: item.label, value: item.value, interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    sidebarFactRow(label: item.label, value: item.value, interactive: false)
                 }
             }
         }
@@ -1507,135 +1532,153 @@ struct MacSubjectDetailView: View {
         }()
         let focusEpisodeID = watchAction.episode?.id ?? model.latestPosition(for: subject.id)?.episodeID
 
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text("分集")
-                    .font(.system(size: 19, weight: .bold))
-                    .tracking(-0.2)
+        let compactEpisodeHeader = stageWidth < 540
+        let episodeLeadingInfo = HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text("分集")
+                .font(.system(size: 19, weight: .bold))
+                .tracking(-0.2)
 
-                if !allEpisodes.isEmpty {
-                    let span = SeasonNumberingSpan.from(episodes: allEpisodes, declaredTotalEpisodes: subject.totalEpisodes)
-                    let baseCount = watchedCount > 0 ? "已看 \(watchedCount) / \(allEpisodes.count) 话" : "共 \(allEpisodes.count) 话"
-                    let rangeSuffix: String = {
-                        guard span?.isContinuationSeason == true,
-                              let rangeText = EpisodeDisplayFormatter.rangeSummary(for: allEpisodes) else { return "" }
-                        return " · \(rangeText)"
-                    }()
-                    Text(baseCount + rangeSuffix)
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
+            if !allEpisodes.isEmpty {
+                let span = SeasonNumberingSpan.from(episodes: allEpisodes, declaredTotalEpisodes: subject.totalEpisodes)
+                let baseCount = watchedCount > 0 ? "已看 \(watchedCount) / \(allEpisodes.count) 话" : "共 \(allEpisodes.count) 话"
+                let rangeSuffix: String = {
+                    guard span?.isContinuationSeason == true,
+                          let rangeText = EpisodeDisplayFormatter.rangeSummary(for: allEpisodes) else { return "" }
+                    return " · \(rangeText)"
+                }()
+                Text(baseCount + rangeSuffix)
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
 
-                if seriesPresentation.showsMenu {
-                    Menu {
-                        ForEach(Array(seriesPresentation.menuSections.enumerated()), id: \.offset) { _, section in
-                            if let headerTitle = section.title {
-                                Section(headerTitle) {
-                                    macSeriesMenuItems(
-                                        for: section.items,
-                                        currentSubject: subject,
-                                        includeSubtitle: section.isExtraGroup
-                                    )
-                                }
-                            } else {
+            if seriesPresentation.showsMenu {
+                Menu {
+                    ForEach(Array(seriesPresentation.menuSections.enumerated()), id: \.offset) { _, section in
+                        if let headerTitle = section.title {
+                            Section(headerTitle) {
                                 macSeriesMenuItems(
                                     for: section.items,
                                     currentSubject: subject,
                                     includeSubtitle: section.isExtraGroup
                                 )
                             }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text("相关季")
-                            Image(systemName: "chevron.down")
-                                .font(.caption2.weight(.bold))
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(subtleFill, in: Capsule())
-                    }
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    .menuIndicator(.hidden)
-                }
-
-                Spacer(minLength: 10)
-
-                if !allEpisodes.isEmpty {
-                    SharedAISeasonEpisodesTranslatePill(
-                        ai: model.ai,
-                        subject: subject,
-                        episodes: allEpisodes,
-                        glossary: AITranslationGlossaryBuilder.forSubject(subject),
-                        episodeNumberLabel: { ep in model.episodeShortLabel(for: ep, in: subject) },
-                        localizedTitle: { ep in model.rawDisplayEpisodeTitle(for: ep, subjectID: subject.id) },
-                        localizedSynopsis: { ep in
-                            let syn = model.rawDisplayEpisodeSynopsis(for: ep, subjectID: subject.id)
-                            return syn.isEmpty ? nil : syn
-                        }
-                    )
-                }
-
-                if focusEpisodeID != nil {
-                    Button {
-                        scrollToFocusEpisode(proxy: proxy, subject: subject, in: segments, allEpisodes: allEpisodes)
-                    } label: {
-                        Label("定位当前", systemImage: "scope")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(subtleFill, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                Button {
-                    if reduceMotion {
-                        episodesReversed.toggle()
-                        selectedSegmentStart = nil
-                    } else {
-                        withAnimation(MacMotion.snappy) {
-                            episodesReversed.toggle()
-                            selectedSegmentStart = nil
+                        } else {
+                            macSeriesMenuItems(
+                                for: section.items,
+                                currentSubject: subject,
+                                includeSubtitle: section.isExtraGroup
+                            )
                         }
                     }
                 } label: {
-                    Label(episodesReversed ? "倒序" : "正序", systemImage: "arrow.up.arrow.down")
+                    HStack(spacing: 4) {
+                        Text("相关季")
+                        Image(systemName: "chevron.down")
+                            .font(.caption2.weight(.bold))
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(subtleFill, in: Capsule())
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+            }
+        }
+
+        let episodeTrailingControls = HStack(spacing: 8) {
+            if !allEpisodes.isEmpty {
+                SharedAISeasonEpisodesTranslatePill(
+                    ai: model.ai,
+                    subject: subject,
+                    episodes: allEpisodes,
+                    glossary: AITranslationGlossaryBuilder.forSubject(subject),
+                    episodeNumberLabel: { ep in model.episodeShortLabel(for: ep, in: subject) },
+                    localizedTitle: { ep in model.rawDisplayEpisodeTitle(for: ep, subjectID: subject.id) },
+                    localizedSynopsis: { ep in
+                        let syn = model.rawDisplayEpisodeSynopsis(for: ep, subjectID: subject.id)
+                        return syn.isEmpty ? nil : syn
+                    }
+                )
+            }
+
+            if focusEpisodeID != nil {
+                Button {
+                    scrollToFocusEpisode(proxy: proxy, subject: subject, in: segments, allEpisodes: allEpisodes)
+                } label: {
+                    Label("定位当前", systemImage: "scope")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
                         .background(subtleFill, in: Capsule())
                 }
-                .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.96))
+                .buttonStyle(.plain)
+            }
 
-                Picker("分集视图", selection: Binding(
-                    get: { episodeListMode },
-                    set: { newValue in
-                        if reduceMotion {
+            Button {
+                if reduceMotion {
+                    episodesReversed.toggle()
+                    selectedSegmentStart = nil
+                } else {
+                    withAnimation(MacMotion.snappy) {
+                        episodesReversed.toggle()
+                        selectedSegmentStart = nil
+                    }
+                }
+            } label: {
+                Label(episodesReversed ? "倒序" : "正序", systemImage: "arrow.up.arrow.down")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(subtleFill, in: Capsule())
+            }
+            .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.96))
+
+            Picker("分集视图", selection: Binding(
+                get: { episodeListMode },
+                set: { newValue in
+                    if reduceMotion {
+                        storedEpisodeListMode = newValue
+                    } else {
+                        withAnimation(MacMotion.snappy) {
                             storedEpisodeListMode = newValue
-                        } else {
-                            withAnimation(MacMotion.snappy) {
-                                storedEpisodeListMode = newValue
-                            }
                         }
                     }
-                )) {
-                    Image(systemName: "square.grid.2x2")
-                        .accessibilityLabel("剧照网格")
-                        .tag(false)
-                    Image(systemName: "list.bullet.below.rectangle")
-                        .accessibilityLabel("宽行列表")
-                        .tag(true)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                .help(episodeListMode ? "切换为剧照网格" : "切换为宽行列表")
+            )) {
+                Image(systemName: "square.grid.2x2")
+                    .accessibilityLabel("剧照网格")
+                    .tag(false)
+                Image(systemName: "list.bullet.below.rectangle")
+                    .accessibilityLabel("宽行列表")
+                    .tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .help(episodeListMode ? "切换为剧照网格" : "切换为宽行列表")
+        }
+
+        VStack(alignment: .leading, spacing: 14) {
+            if compactEpisodeHeader {
+                VStack(alignment: .leading, spacing: 8) {
+                    episodeLeadingInfo
+                    HStack(spacing: 0) {
+                        episodeTrailingControls
+                        Spacer(minLength: 0)
+                    }
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    episodeLeadingInfo
+                    Spacer(minLength: 10)
+                    episodeTrailingControls
+                }
             }
 
             if !segments.isEmpty {
