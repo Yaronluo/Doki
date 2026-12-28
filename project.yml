@@ -27,8 +27,8 @@ configFiles:
 settings:
   base:
     # Unified release version & build number inherited by all app/extension targets.
-    MARKETING_VERSION: "1.0.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "1.0.1"
+    CURRENT_PROJECT_VERSION: "2"
     ARCHS: arm64
     "EXCLUDED_ARCHS[sdk=*simulator*]": x86_64
     DOKI_LIVE_UI: "0"
