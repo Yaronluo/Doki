@@ -146,43 +146,31 @@ https://raw.githubusercontent.com/Yaronluo/doki-sources/main/doki-sources.json
 
 ## Screenshots
 
-> Every screenshot is captured from **fully configured live data** (**Bangumi + TMDB + DanDanPlay + AI**) and automatically adapts to your GitHub Light / Dark theme.
+> Every screenshot is captured directly from **fully configured live devices** (**Bangumi + TMDB + DanDanPlay + AI**).
 
 ### iPhone (Liquid Glass Cinema in Your Pocket)
 
 <table>
   <tr>
     <td width="25%" align="center">
-      <img src="docs/assets/screenshots/ios-detail-frieren.jpg" alt="iPhone Immersive Anime Detail" width="100%" />
+      <img src="docs/assets/screenshots/ios-discover.jpg" alt="iPhone Discover Home and Liquid Glass Tab Bar" width="100%" />
       <br />
-      <sub><b>Immersive Detail</b><br />Full-bleed art &amp; Liquid Glass chrome</sub>
+      <sub><b>Discover Home</b><br />Full-bleed hero &amp; 4+1 Liquid Glass bar</sub>
     </td>
     <td width="25%" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/ios-broadcast-dark.jpg" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/ios-broadcast-light.jpg" />
-        <img src="docs/assets/screenshots/ios-broadcast-dark.jpg" alt="iPhone ON-AIR Broadcast Console" width="100%" />
-      </picture>
+      <img src="docs/assets/screenshots/ios-detail-kon.jpg" alt="iPhone Immersive Anime Detail" width="100%" />
       <br />
-      <sub><b>ON-AIR Broadcast</b><br />Glowing timeline &amp; one-hand fan date dial</sub>
+      <sub><b>Immersive Detail</b><br />Ambient tint, title logo &amp; AI glass orb</sub>
     </td>
     <td width="25%" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/ios-catalog-dark.jpg" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/ios-catalog-light.jpg" />
-        <img src="docs/assets/screenshots/ios-catalog-dark.jpg" alt="iPhone Anime Catalog" width="100%" />
-      </picture>
+      <img src="docs/assets/screenshots/ios-ai-companion.jpg" alt="iPhone AI Companion Glass Stage" width="100%" />
       <br />
-      <sub><b>Clean Poster Wall</b><br />Distraction-free grid with 2/3-column view</sub>
+      <sub><b>AI Companion</b><br />Unified timeline with deep-thinking chat</sub>
     </td>
     <td width="25%" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/ios-ai-chat-dark.jpg" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/ios-ai-chat-light.jpg" />
-        <img src="docs/assets/screenshots/ios-ai-chat-dark.jpg" alt="iPhone AI Companion Glass Stage" width="100%" />
-      </picture>
+      <img src="docs/assets/screenshots/ios-person-va.jpg" alt="iPhone Voice Actor Chronology" width="100%" />
       <br />
-      <sub><b>AI Companion</b><br />Frosted glass overlay that knows your taste</sub>
+      <sub><b>VA Chronology</b><br />Poster collage, watched stats &amp; timeline</sub>
     </td>
   </tr>
 </table>

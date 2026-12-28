@@ -146,43 +146,31 @@ https://raw.githubusercontent.com/Yaronluo/doki-sources/main/doki-sources.json
 
 ## 界面预览
 
-> 全部截图均取自**完成完整配置后的真实联网数据**（Bangumi + TMDB + 弹弹play + AI），支持随 GitHub 浅色 / 深色主题自动切换。
+> 全部截图均取自**完成完整配置后的真实联网实机画面**（Bangumi + TMDB + 弹弹play + AI）。
 
 ### iPhone（揣进兜里的液态玻璃影院）
 
 <table>
   <tr>
     <td width="25%" align="center">
-      <img src="docs/assets/screenshots/ios-detail-frieren.jpg" alt="iPhone 深彩影院番剧详情页" width="100%" />
+      <img src="docs/assets/screenshots/ios-discover.jpg" alt="iPhone 发现首页与液态玻璃底栏" width="100%" />
       <br />
-      <sub><b>深彩影院详情</b><br />全出血艺术剧照与通透液态玻璃</sub>
+      <sub><b>发现首页</b><br />全出血热播画幕与 4+1 液态玻璃底栏</sub>
     </td>
     <td width="25%" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/ios-broadcast-dark.jpg" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/ios-broadcast-light.jpg" />
-        <img src="docs/assets/screenshots/ios-broadcast-dark.jpg" alt="iPhone ON-AIR 放映台放送页" width="100%" />
-      </picture>
+      <img src="docs/assets/screenshots/ios-detail-kon.jpg" alt="iPhone 深彩影院番剧详情页" width="100%" />
       <br />
-      <sub><b>ON-AIR 放映台</b><br />发光时间轴与单手扇形日期转盘</sub>
+      <sub><b>深彩影院详情</b><br />动态氛围溶色、透明 Logo 与 AI 玻璃球</sub>
     </td>
     <td width="25%" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/ios-catalog-dark.jpg" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/ios-catalog-light.jpg" />
-        <img src="docs/assets/screenshots/ios-catalog-dark.jpg" alt="iPhone 番剧片库" width="100%" />
-      </picture>
+      <img src="docs/assets/screenshots/ios-ai-companion.jpg" alt="iPhone AI 看板娘玻璃舞台" width="100%" />
       <br />
-      <sub><b>清爽高分片库</b><br />洁净海报墙，支持 2/3 列自由切换</sub>
+      <sub><b>AI 看板娘</b><br />磨砂透底统一时间线，深度思考聊番超懂你</sub>
     </td>
     <td width="25%" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/ios-ai-chat-dark.jpg" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/ios-ai-chat-light.jpg" />
-        <img src="docs/assets/screenshots/ios-ai-chat-dark.jpg" alt="iPhone AI 看板娘玻璃舞台" width="100%" />
-      </picture>
+      <img src="docs/assets/screenshots/ios-person-va.jpg" alt="iPhone 声优与影人编年史" width="100%" />
       <br />
-      <sub><b>AI 看板娘</b><br />磨砂透底随叫随到，聊番推番超懂你</sub>
+      <sub><b>声优编年史</b><br />柔焦海报画幕、已看统计与年份时间轴</sub>
     </td>
   </tr>
 </table>
