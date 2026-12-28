@@ -192,42 +192,26 @@ https://raw.githubusercontent.com/Yaronluo/doki-sources/main/doki-sources.json
 <table>
   <tr>
     <td width="50%" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/mac-detail-frieren-dark.jpg" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/mac-detail-frieren-light.jpg" />
-        <img src="docs/assets/screenshots/mac-detail-frieren-dark.jpg" alt="macOS Dynamic-Tint Anime Detail" width="100%" />
-      </picture>
+      <img src="docs/assets/screenshots/mac-discover.jpg" alt="macOS Discover Home and Continue Watching" width="100%" />
       <br />
-      <sub><b>A Palette for Every Story</b> · Live color extraction from artwork, episode stills &amp; auto-matched danmaku</sub>
+      <sub><b>Discover &amp; Continue Watching</b> · Full-bleed trending hero, transparent title logo &amp; 16:9 stills strip</sub>
     </td>
     <td width="50%" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/mac-studio-kyoani-dark.jpg" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/mac-studio-kyoani-light.jpg" />
-        <img src="docs/assets/screenshots/mac-studio-kyoani-dark.jpg" alt="macOS Studio Hall" width="100%" />
-      </picture>
+      <img src="docs/assets/screenshots/mac-detail-kon.jpg" alt="macOS Dynamic-Tint Anime Detail" width="100%" />
       <br />
-      <sub><b>Anime Studio Halls</b> · Ambient studio canvas, signature works showcase &amp; full chronological archive</sub>
+      <sub><b>A Palette for Every Story</b> · Live color extraction from artwork, episode stills &amp; toolbar AI glass orb</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/mac-broadcast-desk-dark.jpg" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/mac-broadcast-desk-light.jpg" />
-        <img src="docs/assets/screenshots/mac-broadcast-desk-dark.jpg" alt="macOS Broadcast Desk" width="100%" />
-      </picture>
+      <img src="docs/assets/screenshots/mac-ai-companion.jpg" alt="macOS Full AI Companion View" width="100%" />
       <br />
-      <sub><b>24-Hour Broadcast Desk</b> · Scrub the timeline rail to preview tonight's episodes or flip to a full weekly matrix</sub>
+      <sub><b>Full Desktop AI Companion</b> · Character contracts, pilgrimage guides &amp; drag or <code>⌘V</code> image paste</sub>
     </td>
     <td width="50%" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/mac-catalog-inspector-dark.jpg" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/mac-catalog-inspector-light.jpg" />
-        <img src="docs/assets/screenshots/mac-catalog-inspector-dark.jpg" alt="macOS Catalog with Native Inspector" width="100%" />
-      </picture>
+      <img src="docs/assets/screenshots/mac-person-va.jpg" alt="macOS Voice Actor &amp; Staff Profile Wall" width="100%" />
       <br />
-      <sub><b>Fast Desktop Catalog</b> · Instant multi-filters and press <code>Space</code> to open the side quick-look inspector</sub>
+      <sub><b>Voice Actor &amp; Staff Profiles</b> · Poster collage header, personal watched overlap &amp; timeline / poster wall</sub>
     </td>
   </tr>
 </table>

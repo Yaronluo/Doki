@@ -192,42 +192,26 @@ https://raw.githubusercontent.com/Yaronluo/doki-sources/main/doki-sources.json
 <table>
   <tr>
     <td width="50%" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/mac-detail-frieren-dark.jpg" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/mac-detail-frieren-light.jpg" />
-        <img src="docs/assets/screenshots/mac-detail-frieren-dark.jpg" alt="macOS 动态溶色番剧详情页" width="100%" />
-      </picture>
+      <img src="docs/assets/screenshots/mac-discover.jpg" alt="macOS 发现首页与继续观看" width="100%" />
       <br />
-      <sub><b>每一部番都有专属配色</b> · 随剧照实时晕染整页氛围色，分集剧照与弹幕库自动就位</sub>
+      <sub><b>发现首页与继续观看</b> · 全出血热播轮播、官方透明 Logo 与 16:9 剧照续播带</sub>
     </td>
     <td width="50%" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/mac-studio-kyoani-dark.jpg" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/mac-studio-kyoani-light.jpg" />
-        <img src="docs/assets/screenshots/mac-studio-kyoani-dark.jpg" alt="macOS 动态溶色动画厂牌殿堂" width="100%" />
-      </picture>
+      <img src="docs/assets/screenshots/mac-detail-kon.jpg" alt="macOS 动态溶色番剧详情页" width="100%" />
       <br />
-      <sub><b>动画厂牌殿堂</b> · 柔和品牌溶色画幕、代表作横幅与社史档案，顺藤摸瓜挖宝藏神作</sub>
+      <sub><b>每一部番都有专属配色</b> · 随剧照实时晕染整页氛围色，分集剧照与顶栏 AI 玻璃球触手可及</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/mac-broadcast-desk-dark.jpg" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/mac-broadcast-desk-light.jpg" />
-        <img src="docs/assets/screenshots/mac-broadcast-desk-dark.jpg" alt="macOS 广播导播台放送页" width="100%" />
-      </picture>
+      <img src="docs/assets/screenshots/mac-ai-companion.jpg" alt="macOS AI 看板娘主视图" width="100%" />
       <br />
-      <sub><b>24 小时放送导播台</b> · 鼠标滑过光轨实时预览新番，也可一键切换整周排片全景</sub>
+      <sub><b>桌面端完整 AI 看板娘</b> · 角色契约深度聊番与圣地巡礼，支持拖拽或 <code>⌘V</code> 粘贴图片</sub>
     </td>
     <td width="50%" align="center">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/mac-catalog-inspector-dark.jpg" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/mac-catalog-inspector-light.jpg" />
-        <img src="docs/assets/screenshots/mac-catalog-inspector-dark.jpg" alt="macOS 番剧库与原生 Inspector 快速预览" width="100%" />
-      </picture>
+      <img src="docs/assets/screenshots/mac-person-va.jpg" alt="macOS 声优与影人档案海报墙" width="100%" />
       <br />
-      <sub><b>高效率桌面番剧库</b> · 多维筛选秒出结果，按一下 <code>Space</code> 空格键即刻在右侧展开预览</sub>
+      <sub><b>声优与影人档案</b> · 海报拼接柔焦画幕、个人已看交集统计，支持编年史 / 海报墙自由切换</sub>
     </td>
   </tr>
 </table>
