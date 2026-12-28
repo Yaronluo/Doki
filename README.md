@@ -26,6 +26,7 @@
   <a href="#界面预览">界面预览</a> ·
   <a href="#特色功能一览">特色功能</a> ·
   <a href="#三端专属体验">三端体验</a> ·
+  <a href="#反馈-bug提建议与交流">反馈 Bug</a> ·
   <a href="#参与开源共建与源码构建">参与开发</a> ·
   <a href="#致谢与免责声明">致谢与声明</a>
 </p>
@@ -139,6 +140,7 @@ https://raw.githubusercontent.com/Yaronluo/doki-sources/main/doki-sources.json
 - **维护优先级：`iPhone > Mac >> Apple TV`** — **iPhone** 与 **Mac** 为主力开发方向，Bug 较少、体验稳定；**Apple TV** 非现阶段主力，Bug 可能较多但会慢慢修复（急用欢迎拉源码自修或提 PR）。
 - **安装方式**：**目前仅 Mac 端可直接安装即用**；**iPhone 与 Apple TV 端**未上架 App Store，需使用侧载工具自签（Windows 可用 Sideloadly / AltStore / SideStore，无需 Mac）或通过 Xcode 编译安装。**没有 Mac 也能 100% 完成全部完整功能配置**——所有凭据、自建 Relay 与同步服均支持在 App 内直接填写，无需编译源码。
 - **三端 AI 覆盖**：**iPhone 与 Mac 均已拥有 100% 对等的完整 AI 看板娘套件**；**Apple TV** 提供面向遥控器优化的 **客厅 10-foot AI 套件**（扫码推密钥、AI 联想搜索、日文翻译、播放器微吐槽与「AI 导览」）。
+- **遇到 Bug 或有建议**：欢迎直接前往 [Issues](https://github.com/Yaronluo/Doki/issues/new/choose) 反馈，配置求助与日常交流请前往 [Discussions](https://github.com/Yaronluo/Doki/discussions)。
 
 ---
 
@@ -351,6 +353,20 @@ Doki 从不「一套界面硬套三个平台」，而是为掌心、书桌和客
   暂不计划支持。Doki 定位是零后台的轻量原生追番客户端，全端专注纯净观影体验，不提供发送弹幕、BT/PT、做种或服务端转码功能。
 
 </details>
+
+---
+
+## 反馈 Bug、提建议与交流
+
+使用过程中遇到闪退、界面异常、播放问题或有好点子，欢迎随时反馈：
+
+| 场景 | 入口 | 说明 |
+|---|---|---|
+| **🐛 反馈 Bug** | [提交 Bug Report](https://github.com/Yaronluo/Doki/issues/new?template=bug_report.yml) | 反馈 iPhone / Mac / Apple TV 异常、闪退或界面问题；建议附上设备型号、系统版本、复现步骤与截图（App 内「设置 → 备份、缓存与诊断」可查看脱敏诊断日志；**切勿粘贴个人 Token / API Key / Cookie**） |
+| **💡 功能建议** | [提交 Feature Request](https://github.com/Yaronluo/Doki/issues/new?template=feature_request.yml) | 提出新功能想法、交互打磨或 Apple 原生体验优化建议 |
+| **💬 配置求助与交流** | [GitHub Discussions](https://github.com/Yaronluo/Doki/discussions) | 配置疑问、使用心得、自建 Relay / `SyncServer` 交流与问题互助 |
+| **🎬 片源规则反馈** | [doki-sources Issues](https://github.com/Yaronluo/doki-sources/issues) | 公开片源聚合订阅规则失效排查与反馈（主仓不讨论具体第三方视频站点） |
+| **🔒 安全漏洞上报** | [Security Advisory](https://github.com/Yaronluo/Doki/security/advisories/new) | 发现安全或凭据边界问题请通过私密通道反馈，勿公开发 Issue |
 
 ---
 

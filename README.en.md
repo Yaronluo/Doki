@@ -26,6 +26,7 @@
   <a href="#screenshots">Screenshots</a> ·
   <a href="#why-doki">Why Doki</a> ·
   <a href="#tailored-for-every-screen">Three Platforms</a> ·
+  <a href="#bug-reports-feature-requests--community">Report a Bug</a> ·
   <a href="#contributing--building-from-source">Contributing &amp; Build</a> ·
   <a href="#acknowledgements--license">License &amp; Disclaimer</a>
 </p>
@@ -139,6 +140,7 @@ https://raw.githubusercontent.com/Yaronluo/doki-sources/main/doki-sources.json
 - **Maintenance Priority: `iPhone > Mac >> Apple TV`** — **iPhone** and **Mac** are the primary focus with fewer bugs and polished stability; **Apple TV** is lower priority and may currently have more bugs (gradual fixes planned; PRs welcome).
 - **Installation**: **Only macOS can be installed and used directly.** Both **iPhone** and **Apple TV** are not on the App Store and require sideloading (works on Windows via Sideloadly / AltStore / SideStore — no Mac required) or signing/building with Xcode. **You do not need a Mac to unlock 100% of Doki's features** — all credentials, custom Relay hosts, and `SyncServer` can be configured right inside the app without compiling from source.
 - **Three-Platform AI**: **iPhone and Mac share 100% parity for the full AI Companion suite**; **Apple TV** ships a remote-friendly **10-foot AI suite** (QR phone key push, AI associative search, Japanese translation, micro-banter, and the in-player *AI Guide* tab).
+- **Found a Bug or Have an Idea?** Open an [Issue](https://github.com/Yaronluo/Doki/issues/new/choose) anytime, or join [GitHub Discussions](https://github.com/Yaronluo/Doki/discussions) for setup help and tips.
 
 ---
 
@@ -351,6 +353,20 @@ Doki never stretches one interface across three screens — every platform is cr
   No. Doki is a lightweight, zero-backend client focused purely on viewing — danmaku posting, BT/PT, seeding, and server-side transcoding are intentionally out of scope.
 
 </details>
+
+---
+
+## Bug Reports, Feature Requests & Community
+
+Run into a crash, UI glitch, playback issue, or have an idea to make Doki better? We'd love to hear from you:
+
+| Topic | Link | Notes |
+|---|---|---|
+| **🐛 Report a Bug** | [Open Bug Report](https://github.com/Yaronluo/Doki/issues/new?template=bug_report.yml) | Report crashes, playback issues, or UI bugs on iPhone / Mac / Apple TV. Please include device, OS version, repro steps & screenshots (sanitized diagnostic logs are available in *Settings → Backup, Cache & Diagnostics*; **never paste personal tokens, API keys, or cookies**) |
+| **💡 Suggest a Feature** | [Open Feature Request](https://github.com/Yaronluo/Doki/issues/new?template=feature_request.yml) | Share feature ideas, Apple-native UX improvements, or polish suggestions |
+| **💬 Q&A & Setup Help** | [GitHub Discussions](https://github.com/Yaronluo/Doki/discussions) | Ask setup questions, share tips, or discuss Cloudflare Relay & `SyncServer` |
+| **🎬 Source Feed Issues** | [doki-sources Issues](https://github.com/Yaronluo/doki-sources/issues) | Report broken rules in the public source subscription repo (please don't discuss third-party streaming sites in the main repo) |
+| **🔒 Security Reports** | [Security Advisory](https://github.com/Yaronluo/Doki/security/advisories/new) | Report security or credential boundary vulnerabilities privately instead of opening a public issue |
 
 ---
 
