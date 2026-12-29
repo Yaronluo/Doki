@@ -184,6 +184,10 @@ struct CalendarView: View {
         .task {
             model.normalizeCalendarSelection()
             await model.loadCalendarTimes()
+            await model.verifyCalendarDayCompletion(on: selectedDate)
+        }
+        .task(id: selectedDate) {
+            await model.verifyCalendarDayCompletion(on: selectedDate)
         }
         .task(id: "\(model.hubURLString)|\(focusedPosterSubjectID ?? "")") {
             await model.scheduleFocusArtworkPreheat(centerID: focusedPosterSubjectID, wall: daySubjects)

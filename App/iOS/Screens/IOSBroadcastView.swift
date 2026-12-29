@@ -168,6 +168,7 @@ struct IOSBroadcastView: View {
                                     Task {
                                         await model.refreshResource(.calendar, force: true)
                                         await model.loadCalendarTimes(force: true)
+                                        await model.verifyCalendarDayCompletion(on: selectedDay, force: true)
                                     }
                                 }
                             )
@@ -210,6 +211,7 @@ struct IOSBroadcastView: View {
                 .refreshable {
                     await model.refreshResource(.calendar, force: true)
                     await model.loadCalendarTimes(force: true)
+                    await model.verifyCalendarDayCompletion(on: selectedDay, force: true)
                 }
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 36)
@@ -353,6 +355,10 @@ struct IOSBroadcastView: View {
             model.normalizeCalendarSelection()
             await model.refreshResource(.calendar, force: false)
             await model.loadCalendarTimes(force: false)
+            await model.verifyCalendarDayCompletion(on: selectedDay)
+        }
+        .task(id: selectedDay) {
+            await model.verifyCalendarDayCompletion(on: selectedDay)
         }
     }
 

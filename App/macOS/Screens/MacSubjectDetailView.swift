@@ -1177,7 +1177,7 @@ struct MacSubjectDetailView: View {
                     }
                 }
 
-                if let airing = model.calendarAirings[subject.bgmSubjectId], !airing.isEnded {
+                if let airing = model.activeCalendarAiring(for: subject) {
                     Text("·")
                         .foregroundStyle(.tertiary)
                     Label("\(airing.weekdayName) \(airing.clockTime)", systemImage: "calendar.badge.clock")

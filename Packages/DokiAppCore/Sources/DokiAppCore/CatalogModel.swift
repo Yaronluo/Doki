@@ -125,8 +125,10 @@ public extension AppModel {
         return popularIsProvisional ? [] : Array(popularSubjects.prefix(CatalogClient.popularShelfLimit))
     }
     var todayCatalog: [Subject] { calendarSubjects(on: .now) }
-    func calendarSubjects(on day: Date) -> [Subject] {
-        (catalogDays[Calendar.current.component(.weekday, from: day)] ?? []).compactMap { catalogSubjects[$0] }
+    func calendarSubjects(on day: Date, calendar: Calendar = .current) -> [Subject] {
+        (catalogDays[calendar.component(.weekday, from: day)] ?? [])
+            .compactMap { catalogSubjects[$0] }
+            .filter { !isCalendarSubjectEnded($0, on: day, calendar: calendar) }
     }
     func restoreCatalog() {
         if let choices = defaults.data(forKey: "doki.artwork.choices.v1"), let decoded = try? JSONDecoder().decode([String: ArtworkCandidate].self, from: choices) { artworkChoices = decoded }
@@ -451,6 +453,9 @@ public extension AppModel {
             syncBangumiCircuitState()
             updateDiscoveryToday(); persistCatalog()
             await loadCalendarTimes()
+            Task(priority: .utility) { [weak self] in
+                await self?.verifyFollowedCalendarCompletion()
+            }
         } catch is CancellationError {} catch {
             syncBangumiCircuitState()
             if source == catalogReadIdentity {
@@ -1204,7 +1209,11 @@ public extension AppModel {
         }
     }
     private func persistEpisodeStillRecord(_ record: EpisodeStillRecord, subjectID: String) {
+        let airingChanged = episodeStillRecords[subjectID]?.airing != record.airing
         episodeStillRecords[subjectID] = record
+        if airingChanged {
+            calendarCompletionRevision &+= 1
+        }
         if let encoded = try? JSONEncoder().encode(record) {
             catalogDB.saveEpisodeStillData(encoded, for: subjectID, isPinned: pinnedCatalogSubjectIDs.contains(subjectID))
         }
@@ -1326,7 +1335,11 @@ public extension AppModel {
         }
         let origin = URL(string: "https://image.tmdb.org")!
         if let record = try? JSONDecoder().decode(EpisodeStillRecord.self, from: data) {
+            let airingChanged = episodeStillRecords[id]?.airing != record.airing
             episodeStillRecords[id] = record
+            if airingChanged {
+                calendarCompletionRevision &+= 1
+            }
             publishTMDBOverview(from: record, subjectID: id)
             let images = record.urlMap
             // Overview-only records still help Bangumi-empty synopsis fallback.

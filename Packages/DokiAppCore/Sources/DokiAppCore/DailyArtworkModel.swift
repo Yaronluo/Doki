@@ -7,8 +7,7 @@ public extension AppModel {
         guard !usesFixtures else { return }
         guard hubURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || configuredHubURL != nil else { return }
         let day = DiscoveryPolicy.day(.now)
-        let weekday = DiscoveryPolicy.calendar.component(.weekday, from: .now)
-        let ids = catalogDays[weekday] ?? []
+        let ids = calendarSubjects(on: .now, calendar: DiscoveryPolicy.calendar).map(\.id)
         guard !ids.isEmpty else { return }
         let address = hubURLString
         let key = "\(address)|\(day)|\(ids.joined(separator: ","))"
@@ -27,7 +26,7 @@ public extension AppModel {
                 return result
             }
             guard !Task.isCancelled, generation == dailyArtworkGeneration, address == hubURLString,
-                  day == DiscoveryPolicy.day(.now), ids == (catalogDays[weekday] ?? []) else { return }
+                  day == DiscoveryPolicy.day(.now), ids == calendarSubjects(on: .now, calendar: DiscoveryPolicy.calendar).map(\.id) else { return }
             for (id, proof) in results {
                 guard let proof, let subject = catalogSubjects[id], proof.matches(subject) else { continue }
                 dailyArtworkProofs[id] = proof

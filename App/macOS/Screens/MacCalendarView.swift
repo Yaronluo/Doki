@@ -400,6 +400,10 @@ struct MacCalendarView: View {
             model.normalizeCalendarSelection()
             await model.refreshResource(.calendar, force: false)
             await model.loadCalendarTimes(force: false)
+            await model.verifyCalendarDayCompletion(on: selectedDay)
+        }
+        .task(id: selectedDay) {
+            await model.verifyCalendarDayCompletion(on: selectedDay)
         }
     }
 
@@ -586,6 +590,7 @@ struct MacCalendarView: View {
                 Task {
                     await model.refreshResource(.calendar, force: true)
                     await model.loadCalendarTimes(force: true)
+                    await model.verifyCalendarDayCompletion(on: selectedDay, force: true)
                 }
             } label: {
                 Label("刷新放送与时刻表", systemImage: "arrow.clockwise")
@@ -725,6 +730,7 @@ struct MacCalendarView: View {
                     Task {
                         await model.refreshResource(.calendar, force: true)
                         await model.loadCalendarTimes(force: true)
+                        await model.verifyCalendarDayCompletion(on: selectedDay, force: true)
                     }
                 }
             )

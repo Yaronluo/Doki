@@ -22,7 +22,14 @@ struct CalendarWatchlistTests {
         return (suiteName, defaults, model)
     }
 
-    private func makeSubject(id: Int, title: String, weekday: Int, broadcastTime: String = "20:00") -> Subject {
+    private func makeSubject(
+        id: Int,
+        title: String,
+        weekday: Int,
+        broadcastTime: String = "20:00",
+        totalEpisodes: Int = 12,
+        declaredTotalEpisodes: Int? = 12
+    ) -> Subject {
         Subject(
             id: "bgm-\(id)",
             bgmSubjectId: id,
@@ -37,12 +44,13 @@ struct CalendarWatchlistTests {
             backdropAsset: nil,
             accentHex: "8BB8C8",
             rating: 7.5,
-            totalEpisodes: 12,
+            totalEpisodes: totalEpisodes,
             weekday: weekday,
             broadcastTime: broadcastTime,
             followState: .planned,
             updateState: .scheduled,
-            isSeasonPick: false
+            isSeasonPick: false,
+            declaredTotalEpisodes: declaredTotalEpisodes
         )
     }
 
@@ -218,5 +226,348 @@ struct CalendarWatchlistTests {
         if let planned {
             #expect(!model.calendarIsFollowed(planned))
         }
+    }
+
+    @Test func finishedShowIsFilteredFromCalendarTodayScheduleLibraryAndAiringClock() throws {
+        let (suite, defaults, model) = makeModel(fixtures: false)
+        defer {
+            model.contentStore.clear()
+            model.catalogDB.clear()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let cal = DiscoveryPolicy.calendar
+        let now = Date.now
+        let todayWeekday = cal.component(.weekday, from: now)
+        let finaleDay = try #require(cal.date(byAdding: .day, value: -7, to: now))
+        let formatter = DateFormatter()
+        formatter.calendar = cal
+        formatter.timeZone = cal.timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
+
+        let finished = makeSubject(id: 624_923, title: "已完结魔女", weekday: todayWeekday, broadcastTime: "时间未公布")
+        let ongoing = makeSubject(id: 634_587, title: "仍在播哥布林", weekday: todayWeekday, broadcastTime: "时间未公布")
+
+        model.catalogSubjects[finished.id] = finished
+        model.catalogSubjects[ongoing.id] = ongoing
+        model.catalogDays[todayWeekday] = [finished.id, ongoing.id]
+        model.accountCollectionTypes = [finished.id: 3, ongoing.id: 3]
+        model.accountCollectionIDs = [finished.id, ongoing.id]
+
+        let finishedAnchor = try #require(cal.date(bySettingHour: 20, minute: 30, second: 0, of: now))
+        let ongoingAnchor = try #require(cal.date(bySettingHour: 21, minute: 0, second: 0, of: now))
+        model.calendarAirings = [
+            finished.bgmSubjectId: BgmlistAiring(anchor: finishedAnchor, timeZone: cal.timeZone),
+            ongoing.bgmSubjectId: BgmlistAiring(anchor: ongoingAnchor, timeZone: cal.timeZone),
+        ]
+
+        // 12 episodes ending last week (`finaleDay`).
+        let finishedEpisodes: [Episode] = (0..<12).map { index in
+            let epDate = cal.date(byAdding: .day, value: -(11 - index) * 7, to: finaleDay)!
+            return CatalogEpisode(
+                id: 90_000 + index,
+                sort: Double(index + 1),
+                ep: Double(index + 1),
+                name: "Ep \(index + 1)",
+                airdate: formatter.string(from: epDate)
+            ).episode(subjectID: finished.id)
+        }
+        // Ongoing show has episode 12 airing today.
+        let ongoingEpisodes: [Episode] = (0..<12).map { index in
+            let epDate = cal.date(byAdding: .day, value: -(11 - index) * 7, to: now)!
+            return CatalogEpisode(
+                id: 91_000 + index,
+                sort: Double(index + 1),
+                ep: Double(index + 1),
+                name: "Ep \(index + 1)",
+                airdate: formatter.string(from: epDate)
+            ).episode(subjectID: ongoing.id)
+        }
+        model.catalogEpisodes[finished.id] = finishedEpisodes
+        model.catalogEpisodes[ongoing.id] = ongoingEpisodes
+
+        // Today excludes the finished show across every calendar/schedule/library surface.
+        #expect(model.calendarSubjects(on: now, calendar: cal).map(\.id) == [ongoing.id])
+        #expect(model.todayFollowedSubjectIDs == [ongoing.id])
+        #expect(model.libraryCounts[.today] == 1)
+        #expect(model.discoverSchedule.isPersonal)
+        #expect(model.discoverSchedule.items.map(\.subject.id) == [ongoing.id])
+        #expect(model.makeDiscoveryTodayShelf()?.picks.map(\.subjectID) == [ongoing.id])
+        #expect(model.activeCalendarAiring(for: finished, on: now, calendar: cal) == nil)
+        #expect(model.calendarAiringDisplay(for: finished, on: now, calendar: cal) == nil)
+        #expect(model.activeCalendarAiring(for: ongoing, on: now, calendar: cal) != nil)
+
+        // Switching back to the finale day itself keeps the finished show visible.
+        let finaleDayIDs = Set(model.calendarSubjects(on: finaleDay, calendar: cal).map(\.id))
+        #expect(finaleDayIDs.contains(finished.id))
+        #expect(model.activeCalendarAiring(for: finished, on: finaleDay, calendar: cal) != nil)
+    }
+
+    @Test func verifyFollowedCalendarCompletionFetchesSparseCalendarMetadataAndFiltersFinishedShow() async throws {
+        let cal = DiscoveryPolicy.calendar
+        let now = Date.now
+        let todayWeekday = cal.component(.weekday, from: now)
+        let finaleDay = try #require(cal.date(byAdding: .day, value: -7, to: now))
+        let formatter = DateFormatter()
+        formatter.calendar = cal
+        formatter.timeZone = cal.timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
+
+        let episodesJSON: [[String: Any]] = (0..<12).map { index in
+            let epDate = cal.date(byAdding: .day, value: -(11 - index) * 7, to: finaleDay)!
+            return [
+                "id": 80_000 + index,
+                "sort": index + 1,
+                "ep": index + 1,
+                "name": "Episode \(index + 1)",
+                "airdate": formatter.string(from: epDate),
+                "duration": "00:23:40",
+            ]
+        }
+        let subjectPayload = try JSONSerialization.data(withJSONObject: [
+            "id": 624_923,
+            "type": 2,
+            "name": "どうも、好きな人に惚れ薬を依頼された魔女です。",
+            "name_cn": "你好，我是受心上人所托来做恋爱药的魔女。",
+            "date": formatter.string(from: cal.date(byAdding: .day, value: -77, to: finaleDay)!),
+            "eps": 12,
+            "total_episodes": 12,
+            "platform": "TV",
+        ])
+        let episodesPayload = try JSONSerialization.data(withJSONObject: [
+            "total": 12,
+            "data": episodesJSON,
+        ])
+
+        final class MockCalendarVerifyTransport: BangumiTransport, @unchecked Sendable {
+            let subjectData: Data
+            let episodesData: Data
+            init(subjectData: Data, episodesData: Data) {
+                self.subjectData = subjectData
+                self.episodesData = episodesData
+            }
+            func send(_ request: URLRequest) async throws -> BangumiHTTPResult {
+                let path = request.url?.path ?? ""
+                if path.contains("/v0/subjects/624923") {
+                    return BangumiHTTPResult(data: subjectData, statusCode: 200, headers: [:])
+                }
+                if path.contains("/v0/episodes") {
+                    return BangumiHTTPResult(data: episodesData, statusCode: 200, headers: [:])
+                }
+                return BangumiHTTPResult(data: Data("{}".utf8), statusCode: 404, headers: [:])
+            }
+        }
+        struct Factory: BangumiTransportFactory {
+            let transport: any BangumiTransport
+            func makeTransport() -> any BangumiTransport { transport }
+        }
+
+        let suiteName = "com.doki.appcore.verify.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let transport = MockCalendarVerifyTransport(subjectData: subjectPayload, episodesData: episodesPayload)
+        let model = AppModel(
+            defaults: defaults,
+            environment: PlatformEnvironment.testing(
+                credentials: InMemoryCredentialStore(),
+                transportFactory: Factory(transport: transport)
+            )
+        )
+        defer {
+            model.contentStore.clear()
+            model.catalogDB.clear()
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+        model.usesFixtures = false
+        model.catalogSubjects = [:]
+        model.catalogDays = [:]
+
+        // Sparse /calendar subject: totalEpisodes is 0 and no local episodes yet.
+        let sparse = Subject(
+            id: "bgm-624923",
+            bgmSubjectId: 624_923,
+            title: "你好，我是受心上人所托来做恋爱药的魔女。",
+            originalTitle: "どうも、好きな人に惚れ薬を依頼された魔女です。",
+            tagline: "",
+            synopsis: "",
+            year: 2026,
+            season: "TV",
+            genres: [],
+            posterAsset: nil,
+            backdropAsset: nil,
+            accentHex: "8BB8C8",
+            rating: 6.9,
+            totalEpisodes: 0,
+            weekday: todayWeekday,
+            broadcastTime: "时间未公布",
+            followState: .watching,
+            updateState: .scheduled,
+            isSeasonPick: true
+        )
+        model.catalogSubjects[sparse.id] = sparse
+        model.catalogDays[todayWeekday] = [sparse.id]
+        model.accountCollectionTypes = [sparse.id: 3]
+        model.accountCollectionIDs = [sparse.id]
+
+        // Before verification: conservative rule keeps sparse entry visible.
+        #expect(model.calendarSubjects(on: now, calendar: cal).map(\.id) == [sparse.id])
+
+        await model.verifyFollowedCalendarCompletion(on: now, calendar: cal)
+
+        // After verification: totalEpisodes & episodes populated, finished show removed.
+        #expect(model.catalogSubjects[sparse.id]?.totalEpisodes == 12)
+        #expect(model.catalogSubjects[sparse.id]?.declaredTotalEpisodes == 12)
+        #expect(model.catalogEpisodes[sparse.id]?.count == 12)
+        #expect(model.calendarSubjects(on: now, calendar: cal).isEmpty)
+        #expect(model.discoverSchedule.items.isEmpty)
+        #expect(model.episodeLoadFailures[sparse.id] == nil)
+    }
+
+    @Test func verifyCalendarCompletionKeepsShowWhenBangumiDeclaresEpsZero() async throws {
+        let cal = DiscoveryPolicy.calendar
+        let now = Date.now
+        let todayWeekday = cal.component(.weekday, from: now)
+        let firstEpDay = try #require(cal.date(byAdding: .day, value: -84, to: now))
+        let formatter = DateFormatter()
+        formatter.calendar = cal
+        formatter.timeZone = cal.timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
+
+        let subjectPayload = try JSONSerialization.data(withJSONObject: [
+            "id": 390_200,
+            "type": 2,
+            "name": "列女战纪：女娲石记",
+            "name_cn": "列女战纪：女娲石记",
+            "date": formatter.string(from: firstEpDay),
+            "eps": 0,
+            "total_episodes": 1,
+            "platform": "WEB",
+        ])
+        let episodesPayload = try JSONSerialization.data(withJSONObject: [
+            "total": 1,
+            "data": [[
+                "id": 99_001,
+                "sort": 1,
+                "ep": 1,
+                "name": "第一回",
+                "airdate": formatter.string(from: firstEpDay),
+                "duration": "00:20:00",
+            ]],
+        ])
+
+        final class MockEpsZeroTransport: BangumiTransport, @unchecked Sendable {
+            let subjectData: Data
+            let episodesData: Data
+            init(subjectData: Data, episodesData: Data) {
+                self.subjectData = subjectData
+                self.episodesData = episodesData
+            }
+            func send(_ request: URLRequest) async throws -> BangumiHTTPResult {
+                let path = request.url?.path ?? ""
+                if path.contains("/v0/subjects/390200") {
+                    return BangumiHTTPResult(data: subjectData, statusCode: 200, headers: [:])
+                }
+                if path.contains("/v0/episodes") {
+                    return BangumiHTTPResult(data: episodesData, statusCode: 200, headers: [:])
+                }
+                return BangumiHTTPResult(data: Data("{}".utf8), statusCode: 404, headers: [:])
+            }
+        }
+        struct Factory: BangumiTransportFactory {
+            let transport: any BangumiTransport
+            func makeTransport() -> any BangumiTransport { transport }
+        }
+
+        let suiteName = "com.doki.appcore.verify.epszero.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let model = AppModel(
+            defaults: defaults,
+            environment: PlatformEnvironment.testing(
+                credentials: InMemoryCredentialStore(),
+                transportFactory: Factory(transport: MockEpsZeroTransport(subjectData: subjectPayload, episodesData: episodesPayload))
+            )
+        )
+        defer {
+            model.contentStore.clear()
+            model.catalogDB.clear()
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+        model.usesFixtures = false
+        model.catalogSubjects = [:]
+        model.catalogDays = [:]
+
+        let ongoingUnknown = makeSubject(
+            id: 390_200,
+            title: "列女战纪：女娲石记",
+            weekday: todayWeekday,
+            broadcastTime: "时间未公布",
+            totalEpisodes: 0,
+            declaredTotalEpisodes: nil
+        )
+        model.catalogSubjects[ongoingUnknown.id] = ongoingUnknown
+        model.catalogDays[todayWeekday] = [ongoingUnknown.id]
+
+        await model.verifyCalendarDayCompletion(on: now, calendar: cal)
+
+        #expect(model.catalogSubjects[ongoingUnknown.id]?.totalEpisodes == 1)
+        #expect(model.catalogSubjects[ongoingUnknown.id]?.declaredTotalEpisodes == 0)
+        #expect(model.calendarSubjects(on: now, calendar: cal).map(\.id) == [ongoingUnknown.id])
+    }
+
+    @Test func coldStartRestoresCachedBgmlistClocksAndEndDates() throws {
+        let suiteName = "com.doki.appcore.bgmlist.restore.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let env = PlatformEnvironment.testing(credentials: InMemoryCredentialStore())
+
+        let cal = DiscoveryPolicy.calendar
+        let now = Date.now
+        let todayWeekday = cal.component(.weekday, from: now)
+        let activeAnchor = try #require(cal.date(bySettingHour: 21, minute: 30, second: 0, of: now))
+        let endedDate = try #require(cal.date(byAdding: .day, value: -7, to: activeAnchor))
+
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+
+        struct DiskCache: Encodable {
+            let fetchedAt: Date
+            let schedule: BgmlistSchedule
+        }
+
+        let seedModel = AppModel(defaults: defaults, environment: env)
+        defer {
+            seedModel.contentStore.clear()
+            seedModel.catalogDB.clear()
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+        let schedule = BgmlistSchedule(items: [
+            .init(
+                title: "Active Show",
+                begin: iso.string(from: activeAnchor),
+                broadcast: "R/\(iso.string(from: activeAnchor))/P7D",
+                end: "",
+                sites: [.init(site: "bangumi", id: "500101")]
+            ),
+            .init(
+                title: "Ended Show",
+                begin: iso.string(from: endedDate),
+                broadcast: "R/\(iso.string(from: endedDate))/P7D",
+                end: iso.string(from: endedDate),
+                sites: [.init(site: "bangumi", id: "500102")]
+            ),
+        ])
+        seedModel.contentStore.write(DiskCache(fetchedAt: now, schedule: schedule), key: "bgmlist-onair-v1")
+
+        // New AppModel instance simulates cold launch before opening the Calendar tab.
+        let relaunched = AppModel(defaults: defaults, environment: env)
+        relaunched.usesFixtures = false
+        let activeSubject = makeSubject(id: 500_101, title: "连载中作品", weekday: todayWeekday, broadcastTime: "时间未公布")
+        let endedSubject = makeSubject(id: 500_102, title: "bgmlist已完结作品", weekday: todayWeekday, broadcastTime: "时间未公布")
+        relaunched.catalogSubjects = [activeSubject.id: activeSubject, endedSubject.id: endedSubject]
+        relaunched.catalogDays = [todayWeekday: [activeSubject.id, endedSubject.id]]
+
+        #expect(relaunched.calendarAirings[500_101] != nil)
+        #expect(relaunched.calendarBgmlistEndDates[500_102] != nil)
+        #expect(relaunched.calendarSubjects(on: now, calendar: cal).map(\.id) == [activeSubject.id])
+        let scheduleItem = try #require(relaunched.discoverSchedule.items.first { $0.subject.id == activeSubject.id })
+        #expect(scheduleItem.timeLabel == "21:30")
     }
 }

@@ -19,6 +19,7 @@ public extension AppModel {
     private static let bgmlistCacheKey = "bgmlist-onair-v1"
     private static let bgmlistTTL: TimeInterval = 6 * 60 * 60
     private static let bgmlistMaxStale: TimeInterval = 48 * 60 * 60
+    private static let calendarCompletionVerifyTTL: TimeInterval = 6 * 60 * 60
 
     /// Seven-day rolling window around today. Fixtures use the demo library's
     /// reference date so the fixture episode dates and the rail stay aligned.
@@ -60,6 +61,43 @@ public extension AppModel {
         return resolvedFollowState(for: subject.id) == .watching
     }
 
+    /// Whether `subject` has positive evidence (complete Bangumi main episode
+    /// dates, bgmlist explicit `end`, or TMDB airing snapshot) proving it
+    /// finished airing before `date`. Unknown metadata never hides an active show.
+    func isCalendarSubjectEnded(
+        _ subject: Subject,
+        on date: Date,
+        calendar: Calendar = .current
+    ) -> Bool {
+        guard !usesFixtures, subject.isRealCatalog else { return false }
+        _ = calendarCompletionRevision
+        return CalendarCompletionPolicy.isEnded(
+            subject: subject,
+            episodes: catalogEpisodes[subject.id] ?? [],
+            tmdbAiring: episodeStillRecords[subject.id]?.airing,
+            bgmlistEndDate: calendarBgmlistEndDates[subject.bgmSubjectId],
+            on: date,
+            calendar: calendar
+        )
+    }
+
+    /// Returns the active weekly bgmlist airing slot for `subject` on `date`,
+    /// or `nil` when bgmlist marks it ended or local completion evidence proves
+    /// the series already finished before `date`.
+    func activeCalendarAiring(
+        for subject: Subject,
+        on date: Date = .now,
+        calendar: Calendar = .current
+    ) -> BgmlistAiring? {
+        guard let airing = calendarAirings[subject.bgmSubjectId], !airing.isEnded else {
+            return nil
+        }
+        guard !isCalendarSubjectEnded(subject, on: date, calendar: calendar) else {
+            return nil
+        }
+        return airing
+    }
+
     func calendarAiringDisplay(for subject: Subject, on date: Date, calendar: Calendar = .current) -> CalendarAiringDisplay? {
         let isToday = calendar.isDateInToday(date)
         let nowComponents = calendar.dateComponents([.hour, .minute], from: .now)
@@ -74,7 +112,7 @@ public extension AppModel {
             let prefix = isToday ? (minutes <= nowMinutes ? "已播 " : "稍后 ") : ""
             return CalendarAiringDisplay(shortLabel: prefix + time, label: "\(prefix)\(time) 播出", sortMinutes: minutes)
         }
-        guard let airing = calendarAirings[subject.bgmSubjectId] else { return nil }
+        guard let airing = activeCalendarAiring(for: subject, on: date, calendar: calendar) else { return nil }
         let weekday = Self.calendarWeekday(for: date, calendar: calendar)
         let baseShort = airing.shortLabel(for: weekday)
         let mins = airing.sortMinutes(for: weekday)
@@ -140,6 +178,22 @@ public extension AppModel {
         ((calendar.component(.weekday, from: date) + 5) % 7) + 1
     }
 
+    /// Synchronously restores cached bgmlist clocks and end dates on cold launch
+    /// so sidebars and discovery schedules show broadcast times immediately
+    /// before the user opens the Calendar tab.
+    func restoreCalendarTimes() {
+        guard !usesFixtures else { return }
+        guard let cached: CachedBgmlist = contentStore.read(Self.bgmlistCacheKey)
+            .flatMap({ try? JSONDecoder().decode(CachedBgmlist.self, from: $0) }) else {
+            return
+        }
+        let age = Date.now.timeIntervalSince(cached.fetchedAt)
+        guard age >= 0, age <= Self.bgmlistMaxStale else { return }
+        calendarAirings = cached.schedule.airings(asOf: .now)
+        calendarBgmlistEndDates = cached.schedule.endDates()
+        calendarTimesUpdatedAt = cached.fetchedAt
+    }
+
     /// Coalesced, cache-first load. Catalog rendering never waits for this.
     func loadCalendarTimes(force: Bool = false) async {
         guard !usesFixtures else { return }
@@ -169,6 +223,7 @@ public extension AppModel {
             .flatMap { try? JSONDecoder().decode(CachedBgmlist.self, from: $0) }
         if let cached {
             calendarAirings = cached.schedule.airings(asOf: .now)
+            calendarBgmlistEndDates = cached.schedule.endDates()
             calendarTimesUpdatedAt = cached.fetchedAt
             if !force, Date.now.timeIntervalSince(cached.fetchedAt) < Self.bgmlistTTL {
                 calendarTimesError = nil
@@ -183,6 +238,7 @@ public extension AppModel {
             let schedule = try await client.schedule()
             try Task.checkCancellation()
             calendarAirings = schedule.airings(asOf: .now)
+            calendarBgmlistEndDates = schedule.endDates()
             calendarTimesUpdatedAt = .now
             calendarTimesError = nil
             contentStore.write(CachedBgmlist(fetchedAt: .now, schedule: schedule), key: Self.bgmlistCacheKey)
@@ -194,6 +250,7 @@ public extension AppModel {
                 calendarTimesError = "播放时刻更新失败，已保留上次结果"
             } else {
                 calendarAirings = [:]
+                calendarBgmlistEndDates = [:]
                 calendarTimesUpdatedAt = nil
                 calendarTimesError = "播放时刻暂不可用"
             }
@@ -202,8 +259,229 @@ public extension AppModel {
 
     func clearCalendarTimes() {
         calendarAirings = [:]
+        calendarBgmlistEndDates = [:]
         calendarTimesUpdatedAt = nil
         calendarTimesError = nil
         contentStore.remove(Self.bgmlistCacheKey)
+    }
+
+    /// Background verification for followed ("在看") subjects appearing in the
+    /// weekly calendar so finished anime are filtered from "今日追更" even on a
+    /// fresh device where the user has not opened their detail pages yet.
+    func verifyFollowedCalendarCompletion(
+        on date: Date = .now,
+        calendar: Calendar = DiscoveryPolicy.calendar,
+        force: Bool = false
+    ) async {
+        guard !usesFixtures else { return }
+        var seen = Set<String>()
+        var targets: [Subject] = []
+        let todayWeekday = calendar.component(.weekday, from: date)
+        let tomorrowWeekday = calendar.date(byAdding: .day, value: 1, to: date)
+            .map { calendar.component(.weekday, from: $0) }
+        let orderedWeekdays = [todayWeekday, tomorrowWeekday].compactMap { $0 }
+            + catalogDays.keys.sorted().filter { $0 != todayWeekday && $0 != tomorrowWeekday }
+        for weekday in orderedWeekdays {
+            for id in catalogDays[weekday] ?? [] where seen.insert(id).inserted {
+                guard let subject = catalogSubjects[id], calendarIsFollowed(subject) else { continue }
+                targets.append(subject)
+            }
+        }
+        await verifyCalendarCompletion(for: targets, on: date, calendar: calendar, maxChecks: 24, force: force)
+    }
+
+    /// Background verification for a specific broadcast day selected on the
+    /// Calendar screen (prioritizing followed entries first).
+    func verifyCalendarDayCompletion(
+        on date: Date,
+        calendar: Calendar = .current,
+        force: Bool = false
+    ) async {
+        guard !usesFixtures else { return }
+        let weekday = calendar.component(.weekday, from: date)
+        var seen = Set<String>()
+        let rawSubjects = (catalogDays[weekday] ?? [])
+            .filter { seen.insert($0).inserted }
+            .compactMap { catalogSubjects[$0] }
+        guard !rawSubjects.isEmpty else { return }
+        let followed = rawSubjects.filter { calendarIsFollowed($0) }
+        let others = rawSubjects.filter { !calendarIsFollowed($0) }
+        await verifyCalendarCompletion(
+            for: followed + others,
+            on: date,
+            calendar: calendar,
+            maxChecks: 24,
+            force: force
+        )
+    }
+
+    /// Bounded, single-flight, silent background verifier that fetches missing
+    /// Bangumi subject `totalEpisodes` and `/v0/episodes` air dates for calendar
+    /// entries so finished shows whose upstream `/calendar` entry lags behind
+    /// are filtered cleanly without setting detail-page failure banners.
+    func verifyCalendarCompletion(
+        for subjects: [Subject],
+        on date: Date = .now,
+        calendar: Calendar = DiscoveryPolicy.calendar,
+        maxChecks: Int = 24,
+        force: Bool = false
+    ) async {
+        guard !usesFixtures, !subjects.isEmpty else { return }
+        let readIdentity = catalogReadIdentity
+        let now = Date.now
+        var seen = Set<String>()
+        var queue: [Subject] = []
+        queue.reserveCapacity(min(subjects.count, maxChecks))
+
+        for subject in subjects where subject.isBangumiBacked && subject.bgmSubjectId > 0 {
+            guard seen.insert(subject.id).inserted else { continue }
+            _ = hydrateEpisodesFromDBIfNeeded(subject.id)
+            if isCalendarSubjectEnded(subject, on: date, calendar: calendar) {
+                continue
+            }
+            let cachedEpisodes = catalogEpisodes[subject.id] ?? []
+            if !force,
+               subject.declaredTotalEpisodes != nil,
+               CalendarCompletionPolicy.hasConfirmedEpisodeOnOrAfter(
+                   episodes: cachedEpisodes,
+                   date: date,
+                   calendar: calendar
+               ) {
+                continue
+            }
+            let verifyKey = "\(readIdentity)|\(subject.id)"
+            if !force,
+               let verifiedAt = calendarCompletionVerifiedAt[verifyKey],
+               now.timeIntervalSince(verifiedAt) < Self.calendarCompletionVerifyTTL {
+                continue
+            }
+            queue.append(subject)
+            if queue.count >= maxChecks { break }
+        }
+
+        guard !queue.isEmpty else { return }
+
+        var anyChanged = false
+        for start in stride(from: 0, to: queue.count, by: 3) {
+            guard !Task.isCancelled, readIdentity == catalogReadIdentity else { break }
+            let batch = Array(queue.dropFirst(start).prefix(3))
+            let batchChanged = await withTaskGroup(of: Bool.self) { group in
+                for subject in batch {
+                    group.addTask {
+                        await self.verifySingleCalendarSubjectCompletion(
+                            subject,
+                            on: date,
+                            calendar: calendar,
+                            readIdentity: readIdentity,
+                            force: force
+                        )
+                    }
+                }
+                var updated = false
+                for await result in group where result {
+                    updated = true
+                }
+                return updated
+            }
+            if batchChanged { anyChanged = true }
+        }
+
+        guard !Task.isCancelled, readIdentity == catalogReadIdentity, anyChanged else { return }
+        updateDiscoveryToday()
+        schedulePersistCatalog()
+    }
+
+    private func verifySingleCalendarSubjectCompletion(
+        _ subject: Subject,
+        on date: Date,
+        calendar: Calendar,
+        readIdentity: String,
+        force: Bool
+    ) async -> Bool {
+        if let active = calendarCompletionTasks[subject.id] {
+            await active.value
+            return false
+        }
+        var changed = false
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let client = self.catalogClient
+            let verifyKey = "\(readIdentity)|\(subject.id)"
+            let latestSubject = self.catalogSubjects[subject.id] ?? subject
+            let needsSubjectDetail = latestSubject.declaredTotalEpisodes == nil
+            let episodeKey = "\(readIdentity)|\(subject.id)"
+            let cachedEpisodes = self.catalogEpisodes[subject.id] ?? []
+            let episodesFresh = self.episodeListRefreshedAt[episodeKey].map {
+                Date.now.timeIntervalSince($0) < Self.calendarCompletionVerifyTTL
+            } ?? false
+            let needsEpisodes = force
+                || cachedEpisodes.isEmpty
+                || (!episodesFresh && !CalendarCompletionPolicy.hasConfirmedEpisodeOnOrAfter(
+                    episodes: cachedEpisodes,
+                    date: date,
+                    calendar: calendar
+                ))
+
+            guard needsSubjectDetail || needsEpisodes else {
+                self.calendarCompletionVerifiedAt[verifyKey] = .now
+                return
+            }
+
+            var succeeded = false
+            if needsSubjectDetail {
+                if let detail = try? await client.subject(latestSubject.bgmSubjectId),
+                   !Task.isCancelled,
+                   readIdentity == self.catalogReadIdentity {
+                    succeeded = true
+                    if detail.type == 2, detail.nsfw != true {
+                        let before = self.catalogSubjects[subject.id]
+                        self.mergeCatalog(detail)
+                        if self.catalogSubjects[subject.id] != before {
+                            changed = true
+                        }
+                    }
+                }
+            }
+
+            if needsEpisodes, !Task.isCancelled, readIdentity == self.catalogReadIdentity {
+                if let fetched = try? await client.episodes(latestSubject.bgmSubjectId),
+                   !Task.isCancelled,
+                   readIdentity == self.catalogReadIdentity {
+                    succeeded = true
+                    let now = Date.now
+                    if self.episodeListRefreshedAt.count >= 256,
+                       let oldest = self.episodeListRefreshedAt.min(by: { $0.value < $1.value })?.key {
+                        self.episodeListRefreshedAt[oldest] = nil
+                    }
+                    self.episodeListRefreshedAt[episodeKey] = now
+                    if !fetched.isEmpty {
+                        let mapped = fetched.map { $0.episode(subjectID: subject.id) }
+                        if self.catalogEpisodes[subject.id] != mapped {
+                            self.catalogEpisodes[subject.id] = mapped
+                            changed = true
+                        }
+                        self.catalogDB.saveEpisodes(
+                            mapped,
+                            for: subject.id,
+                            fetchedAt: now,
+                            isEmptyConfirmed: false,
+                            isPinned: self.pinnedCatalogSubjectIDs.contains(subject.id)
+                        )
+                    }
+                }
+            }
+
+            if succeeded, readIdentity == self.catalogReadIdentity {
+                if self.calendarCompletionVerifiedAt.count >= 256,
+                   let oldest = self.calendarCompletionVerifiedAt.min(by: { $0.value < $1.value })?.key {
+                    self.calendarCompletionVerifiedAt[oldest] = nil
+                }
+                self.calendarCompletionVerifiedAt[verifyKey] = .now
+            }
+        }
+        calendarCompletionTasks[subject.id] = task
+        await task.value
+        calendarCompletionTasks[subject.id] = nil
+        return changed
     }
 }

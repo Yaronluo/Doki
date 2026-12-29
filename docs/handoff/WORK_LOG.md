@@ -2,6 +2,26 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-22）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2026-12-29 · CALENDAR-ENDED-FILTER-001 · 放送表按日期自动过滤已完结番剧与冷启动恢复播出时刻（ADR-307）
+
+- 问题与根因：
+  1. 换季期间 Bangumi `/calendar` 与 `bgmlist` 经常延迟撤下已完结番剧（实测 2026-12-28 全 12 话且 ep.12 已于 `2026-12-21` 完结的 `bgm-624923`《你好，我是受心上人所托来做恋爱药的魔女。》仍在 Bangumi 周一列表且 `bgmlist` `end` 为空）。Doki 此前按 `catalogDays[weekday]` 无条件展示，导致已完结新番在次周一仍出现在放送页（标为 `ON-AIR · 正在播出`）、macOS 侧栏「今日追更」、菜单栏、追番「今日放送」与详情时刻中。
+  2. 冷启动 `restoreCatalog()` 未恢复磁盘缓存的 `bgmlist` 时刻表，导致打开 App 停留在「发现」页时侧栏显示无时刻的「今日放送」，切到「放送」页加载后才出现具体时刻。
+- 核心改动：
+  - **保守完结策略与防误剔加固（[`Subject.swift`](../../Packages/DokiCore/Sources/DokiCore/Subject.swift)、[`CatalogClient.swift`](../../Packages/DokiCore/Sources/DokiCore/CatalogClient.swift)、[`CalendarCompletionPolicy.swift`](../../Packages/DokiCore/Sources/DokiCore/CalendarCompletionPolicy.swift)、[`BgmlistSchedule.swift`](../../Packages/DokiCore/Sources/DokiCore/BgmlistSchedule.swift)）**：在 `Subject` 新增 `declaredTotalEpisodes: Int?` 保留 Bangumi 明确声明的 `eps`（彻底隔离 `eps = 0` 时 `totalEpisodes` 回落取已录入章节数 `total_episodes` 导致的 `bgm-390200` 类误剔风险）；新增 `CalendarCompletionPolicy.isEnded` 与 `hasConfirmedEpisodeOnOrAfter`（纯公历日序运算、Swift 6 并发安全），及 `BgmlistSchedule.endDates()`。仅在 `declaredTotalEpisodes ∈ 1...200` 全部具有非临时官方分集 `airDate` 且最终话早于目标日 ≥ 2 天（兼容 ±1 天跨午夜偏移）、或 `bgmlist` 显式 `end` 早于目标日、或 `TMDBAiring` 具备完整日期 `seasonAirDates` 且全季早于目标日 ≥ 2 天（不再采信无日期的裸 `showEnded`）时返回已完结；完结当日仍保留可见，信息缺失、`declaredTotalEpisodes == nil` 或 `0` 一律不误删。
+  - **共享层过滤、冷启动恢复与静默后台核对（[`AppModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AppModel.swift)、[`AppModelActions.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AppModelActions.swift)、[`CalendarTimesModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/CalendarTimesModel.swift)、[`CatalogModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/CatalogModel.swift)、[`DiscoveryCurationModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/DiscoveryCurationModel.swift)、[`DiscoveryModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/DiscoveryModel.swift)、[`RefreshModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/RefreshModel.swift)、[`DailyArtworkModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/DailyArtworkModel.swift)）**：统一经 `calendarSubjects(on:calendar:)`、`isCalendarSubjectEnded` 与 `activeCalendarAiring` 过滤放送表、今日追更/发现时刻表、今日货架、追番今日计数与每日主图；新增 `restoreCalendarTimes()` 冷启动即恢复缓存时刻与 `end` 日期；新增 `verifyFollowedCalendarCompletion` / `verifyCalendarDayCompletion`（3 并发、6h TTL、单飞去重、零详情错误污染）静默补齐稀疏/旧缓存条目（`declaredTotalEpisodes == nil`）的 `eps` 与官方分集并持久化至 `DokiCatalogDB`。
+  - **三端接线（[`MacCalendarView.swift`](../../App/macOS/Screens/MacCalendarView.swift)、[`MacSubjectDetailView.swift`](../../App/macOS/Screens/MacSubjectDetailView.swift)、[`IOSBroadcastView.swift`](../../App/iOS/Screens/IOSBroadcastView.swift)、[`IOSSubjectDetailView.swift`](../../App/iOS/Screens/IOSSubjectDetailView.swift)、[`AiringReminderScheduler.swift`](../../App/iOS/AiringReminderScheduler.swift)、[`CalendarView.swift`](../../App/tvOS/Screens/Calendar/CalendarView.swift)）**：三端放送页入场/切日/刷新触发后台分集完结校验，详情页在播时刻/开播提醒横幅与 iOS 通知调度器改用 `activeCalendarAiring(for:)`。
+  - **单元测试（[`CalendarCompletionPolicyTests.swift`](../../Packages/DokiCore/Tests/DokiCoreTests/CalendarCompletionPolicyTests.swift)、[`CalendarWatchlistTests.swift`](../../Packages/DokiAppCore/Tests/DokiAppCoreTests/CalendarWatchlistTests.swift)）**：覆盖 12 话完结/完结当日可见/±1 天跨午夜/第二季高 `sort`/待定日期/`eps = 0` + `total_episodes = 1` 防误剔（`bgm-390200` 回归）/旧缓存 `declaredTotalEpisodes == nil`/无日期 `TMDBAiring.showEnded` 不误藏/临时分集/未来分集覆写/`bgmlist` `end` 锚点优先级/稀疏条目模拟网络核对与冷启动时刻恢复。
+- 首次失败记录：
+  1. `CalendarTimesModel.swift` 在 `@MainActor` 内使用 `group.addTask { @MainActor [weak self] in` 触发 Swift 6 region-based isolation 报错，改为结构化并发 `group.addTask { await self.verifySingleCalendarSubjectCompletion(...) }` 后通过。
+  2. `CalendarWatchlistTests.swift` 新增 mock 误写 `BangumiHTTPResult(status:)`，更正为 `statusCode:` 后全绿。
+  3. 实网全量审计周一（14 部）与周二（10 部）时发现 `bgm-390200`（`eps = 0, total_episodes = 1`）因 `Subject.totalEpisodes` 兜底取 `total_episodes` 而被误判完结；已补充 `declaredTotalEpisodes` 严格只认 `eps > 0` 并收紧 TMDB 必须携带完整 `seasonAirDates`（按用户指示仅修代码不重装 `~/Applications/Doki.app`）。
+- 验证：
+  - 主机测试：`python3 scripts/acceptance.py test CALENDAR-ENDED-FILTER-001 --host`（`DokiCore` 573/573、`DokiAppCore` 301/301、`DokiPlayback` 63/63、`DokiUI` 8/8，合计 **945/945**）。
+  - 三端定向测试：`DokiMacTests/BrowseModelTests` **14/14**、`DokiiOSTests/BrowseModelTests` **22/22**、`DokiTVTests/CalendarTimesModelTests` **3/3** 全绿。
+  - macOS 真实联网实图（初版安装前实测 + 全量 24 部 API 复核）：经 `cua-driver` 后台实看 3 张真实联网实图（`mac-live-01-discover-sidebar.png`、`mac-live-02-broadcast-today.png`、`mac-live-03-broadcast-monday28.png`），冷启动侧栏即显精准时刻，周一/周二已完结番自动剔除；防误剔补丁按用户要求仅修源码并经全套单测与三端编译验证，未再次覆盖 `~/Applications/Doki.app`。
+  - 收口门禁：`acceptance.py check CALENDAR-ENDED-FILTER-001`、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check` 全绿。
+
 ## 2026-12-28 · AI-CONTEXT-POLISH-002 · 重设计 macOS / iOS 上下文选择器与居中液态玻璃关联胶囊、接入 AI 聚合搜索并补齐 macOS 快捷玩法
 
 - 需求与改进点：

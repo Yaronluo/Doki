@@ -597,40 +597,38 @@ public extension AppModel {
     // MARK: - Section View Models
 
     var discoverSchedule: (title: String, isPersonal: Bool, items: [DiscoveryScheduleItem]) {
-        var days: [Int: [Subject]] = [:]
-        if usesFixtures {
-            for subject in library.subjects {
-                let day = (1...7).contains(subject.weekday) ? subject.weekday : DiscoveryPolicy.calendar.component(.weekday, from: .now)
-                days[day, default: []].append(subject)
-            }
-            if days.isEmpty {
-                let today = DiscoveryPolicy.calendar.component(.weekday, from: .now)
-                days[today] = library.seasonPicks
-            }
-        } else {
-            for (weekday, ids) in catalogDays {
-                days[weekday] = ids.compactMap { subject(id: $0) }
-            }
-        }
-        // Personal schedule follows active "在看" entries only; "想看" is
-        // surfaced separately via `discoverWishAlerts`.
-        let followed = Set(allFollowedSubjects.filter { calendarIsFollowed($0) }.map(\.id))
         let now = Date.now
         let cal = DiscoveryPolicy.calendar
         let todayWeekday = cal.component(.weekday, from: now)
         let tomorrowDate = cal.date(byAdding: .day, value: 1, to: now) ?? now
         let tomorrowWeekday = cal.component(.weekday, from: tomorrowDate)
+        var days: [Int: [Subject]] = [:]
+        if usesFixtures {
+            for subject in library.subjects {
+                let day = (1...7).contains(subject.weekday) ? subject.weekday : todayWeekday
+                days[day, default: []].append(subject)
+            }
+            if days.isEmpty {
+                days[todayWeekday] = library.seasonPicks
+            }
+        } else {
+            days[todayWeekday] = calendarSubjects(on: now, calendar: cal)
+            days[tomorrowWeekday] = calendarSubjects(on: tomorrowDate, calendar: cal)
+        }
+        // Personal schedule follows active "在看" entries only; "想看" is
+        // surfaced separately via `discoverWishAlerts`.
+        let followed = Set(allFollowedSubjects.filter { calendarIsFollowed($0) }.map(\.id))
         var times: [String: String] = [:]
         var sortMinutes: [String: Int] = [:]
 
         // Process tomorrow first so today's slot wins if a subject ever appears in both.
-        let orderedWeekdays = [tomorrowWeekday, todayWeekday]
-        for weekday in orderedWeekdays {
-            guard let list = days[weekday] else { continue }
+        let orderedSlots: [(weekday: Int, date: Date)] = [(tomorrowWeekday, tomorrowDate), (todayWeekday, now)]
+        for slot in orderedSlots {
+            guard let list = days[slot.weekday] else { continue }
             // `catalogDays` uses Apple weekday (1=Sun..7=Sat); `BgmlistAiring` uses ISO (1=Mon..7=Sun).
-            let bgmWeekday = ((weekday + 5) % 7) + 1
+            let bgmWeekday = ((slot.weekday + 5) % 7) + 1
             for subject in list {
-                if let airing = calendarAirings[subject.bgmSubjectId] {
+                if let airing = activeCalendarAiring(for: subject, on: slot.date, calendar: cal) {
                     let clock = airing.shortLabel(for: bgmWeekday)
                     if !clock.isEmpty {
                         times[subject.id] = clock
@@ -652,8 +650,7 @@ public extension AppModel {
 
     var discoverWishAlerts: [DiscoveryWishAlert] {
         let wished = allFollowedSubjects.filter { resolvedFollowState(for: $0.id) == .planned }
-        let today = DiscoveryPolicy.calendar.component(.weekday, from: .now)
-        let todayIDs = Set(usesFixtures ? library.todayEntries.map(\.subject.id) : (catalogDays[today] ?? []))
+        let todayIDs = Set(usesFixtures ? library.todayEntries.map(\.subject.id) : calendarSubjects(on: .now, calendar: DiscoveryPolicy.calendar).map(\.id))
         let seasonStart = DiscoveryPolicy.quarter(.now).start
         return DiscoveryCuration.buildWishAlerts(wishSubjects: wished, todayCalendarIDs: todayIDs, seasonStart: seasonStart, at: .now)
     }

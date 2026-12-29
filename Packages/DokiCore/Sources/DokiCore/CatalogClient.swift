@@ -494,6 +494,7 @@ public struct CatalogSubject: Codable, Sendable {
         let airDate = [date, air_date, fallback?.airDate].compactMap { $0 }.first { !$0.isEmpty } ?? ""
         let resolvedPlatform = platform ?? fallback?.season ?? "动画"
         let genreSource = tags?.map(\.name) ?? meta_tags
+        let resolvedDeclaredTotal: Int? = eps.map { max(0, $0) } ?? fallback?.declaredTotalEpisodes
         var result = Subject(id: "bgm-\(id)", bgmSubjectId: id, title: name_cn?.isEmpty == false ? name_cn! : (fallback?.title ?? name),
             originalTitle: name, tagline: [airDate, platform ?? fallback?.season].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "),
             synopsis: summary?.isEmpty == false ? summary! : fallback?.synopsis ?? "暂无简介", year: Int(airDate.prefix(4)) ?? 0,
@@ -508,7 +509,8 @@ public struct CatalogSubject: Codable, Sendable {
                 ?? Self.upgradedCardCoverURL(fallback?.cardPosterURL)
                 ?? Self.upgradedCardCoverURL(fallback?.posterURL),
             airDate: airDate,
-            aliases: infobox == nil ? fallback?.aliases : aliases)
+            aliases: infobox == nil ? fallback?.aliases : aliases,
+            declaredTotalEpisodes: resolvedDeclaredTotal)
         result.statistics = SubjectStatistics(rank: effectiveRank ?? fallback?.statistics?.rank, ratingCount: rating?.total ?? fallback?.statistics?.ratingCount ?? collection_total,
             distribution: rating?.count ?? fallback?.statistics?.distribution ?? [:], watching: collection?.doing ?? fallback?.statistics?.watching,
             wish: collection?.wish ?? fallback?.statistics?.wish, collected: collection?.collect ?? fallback?.statistics?.collected)

@@ -28,7 +28,7 @@ final class AiringReminderScheduler {
         beijingCalendar.timeZone = beijingTZ
 
         for subject in targets {
-            guard let airing = model.calendarAirings[subject.bgmSubjectId], !airing.isEnded else { continue }
+            guard let airing = model.activeCalendarAiring(for: subject) else { continue }
             // airing.weekday is ISO 1 (Mon) .. 7 (Sun); Calendar.weekday is 1 (Sun) .. 7 (Sat).
             let rawMinutes = max(0, airing.sortMinutes(for: airing.weekday))
             let dayShift = rawMinutes / (24 * 60)

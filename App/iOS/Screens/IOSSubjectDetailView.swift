@@ -864,7 +864,7 @@ struct IOSSubjectDetailView: View {
 
     @ViewBuilder
     private func airingBannerSection(_ subject: Subject) -> some View {
-        if let airing = model.calendarAirings[subject.bgmSubjectId], !airing.isEnded {
+        if let airing = model.activeCalendarAiring(for: subject) {
             let reminderOn = model.isAiringReminderEnabled(for: subject)
             Button {
                 let next = !reminderOn

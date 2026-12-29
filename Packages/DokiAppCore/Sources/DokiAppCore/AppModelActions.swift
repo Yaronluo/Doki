@@ -35,6 +35,10 @@ public extension AppModel {
         _ = library.subjects.isEmpty
         _ = catalogDays.isEmpty
         _ = catalogSubjects.isEmpty
+        _ = catalogEpisodes.isEmpty
+        _ = calendarAirings.isEmpty
+        _ = calendarBgmlistEndDates.isEmpty
+        _ = calendarCompletionRevision
         _ = followOverrides.isEmpty
         _ = accountCollectionIDs.isEmpty
         let version = derivedStateVersion

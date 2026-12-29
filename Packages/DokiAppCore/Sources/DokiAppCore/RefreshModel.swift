@@ -287,6 +287,13 @@ public extension AppModel {
             await refreshResource(.detail, detailID: id, force: recoveringNetwork)
         }
         updateDiscoveryToday()
+        if !usesFixtures && (entering || recoveringNetwork) && playerRoute == nil {
+            Task(priority: .utility) { [weak self] in
+                guard let self else { return }
+                await self.loadCalendarTimes(force: false)
+                await self.verifyFollowedCalendarCompletion()
+            }
+        }
         if (entering || recoveringNetwork), playerRoute == nil, selectedTab == .discover || selectedTab == .profile {
             Task(priority: .utility) { [weak self] in await self?.refreshContinueWatchingChapters() }
         }
@@ -343,6 +350,9 @@ public extension AppModel {
         enrichingSynopsisSubjectIDs.removeAll()
         synopsisEnrichmentSettledIDs.removeAll()
         episodeListRefreshedAt.removeAll()
+        calendarCompletionVerifiedAt.removeAll()
+        for task in calendarCompletionTasks.values { task.cancel() }
+        calendarCompletionTasks.removeAll()
         discoveryCurationUpdatedAt = nil
         discoveryCurationStudiosAt = nil
         discoveryCurationCreatorsAt = nil

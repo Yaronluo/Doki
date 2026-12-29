@@ -1,6 +1,6 @@
 # 当前状态（唯一实时事实摘要）
 
-> 最后更新：2026-12-28（`AI-CONTEXT-POLISH-002` 以 Spotlight / Muse 液态玻璃美学全面重设计 macOS & iOS 看板娘上下文选择器（横向 2:3 实图海报画廊 + 渐变今日放送卡 + 浅底提亮厂牌透明 Logo 网格 + 内置隔离 AI 聚合语义搜索）与聊天顶栏居中紧凑悬浮液态玻璃关联胶囊（消除主视图大片空白与 iOS 透底重叠），并为 macOS 补齐与 iPhone 1:1 对等的 5 项「快捷玩法」；`DokiAppCore` 297/297、macOS 8/8、iOS 2/2、`cua-driver` 真实联网实图（含实网 AI 搜「小豆岛」命中《高木同学》）及浅/深色快照全绿并重装 `~/Applications/Doki.app`）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
+> 最后更新：2026-12-29（`CALENDAR-ENDED-FILTER-001` 落地三端共享 `CalendarCompletionPolicy`（严格以 Bangumi 明确声明的 `declaredTotalEpisodes` 即 `eps > 0` 与带完整日期的 TMDB 季播表为完结依据，彻底杜绝 `eps = 0` 连载中作品因 `total_episodes` 兜底误剔）与后台稀疏分集日期核对，按具体目标日期自动剔除上游滞后未撤榜的已完结新番并覆盖放送页、侧栏/菜单栏今日追更、追番今日筛选、详情时刻与 iOS 周提醒，同时冷启动恢复磁盘缓存的 `bgmlist` 时刻；主机 945/945、macOS 14/14、iOS 22/22、tvOS 3/3 全绿；边界收紧补丁已合入代码待按需重装本机 App）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
 
 ## 1. 三端与共享模块状态
 
@@ -23,6 +23,7 @@
 
 | 日期 | 任务 ID | 状态 | 一句话摘要 | 详情 |
 |---|---|---|---|---|
+| 2026-12-29 | `CALENDAR-ENDED-FILTER-001` | `verified` | 新增三端共享 `CalendarCompletionPolicy`（严格校验 Bangumi `declaredTotalEpisodes` 即 `eps > 0` 及完整日期 TMDB 兜底防 `eps = 0` 误剔）、后台稀疏分集完结校验与冷启动 `bgmlist` 时刻缓存恢复，按目标日期剔除上游滞后已完结番剧（覆盖放送页、侧栏/菜单栏今日追更、追番今日筛选、详情时刻与 iOS 提醒，完结当日仍可见）；主机 945/945、macOS 14/14、iOS 22/22、tvOS 3/3 全绿（防误剔补丁已合入代码，按用户要求暂未重装 `~/Applications/Doki.app`） | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-28 | `AI-CONTEXT-POLISH-002` | `verified` | 重设计 macOS/iOS 上下文选择器（横向 2:3 海报画廊 + 今日放送卡 + 厂牌 Logo 网格 + 内置 AI 聚合搜索）与居中紧凑悬浮液态玻璃关联胶囊，补齐 macOS 5 项「快捷玩法」；`DokiAppCore` 297/297、macOS 8/8、iOS 2/2 与 `cua-driver` 真实联网实图（实网 AI 搜「小豆岛」命中《高木同学》）全绿并重装 `~/Applications/Doki.app` | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-28 | `AI-CONTEXT-PICKER-FIX-001` | `verified` | 根治统一时间线与 macOS 看板娘上下文粘滞（关闭抽屉/退出播放器/切离主聊天/主视图开新话题自动清空且不再从 `conversationPageContexts` 自动复活，抽屉点 `×` 仅解绑不关抽屉），并新增 macOS/iOS 手动上下文选择器（`MacAIContextPickerSheet`/`IOSAIContextPickerSheet`）支持快捷与实时联搜作品/厂牌/今日放送；`DokiAppCore` 297/297、macOS 8/8、iOS 2/2 与 `cua-driver` 真实联网终图及浅/深色快照全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-28 | `MAC-AI-DRAWER-ANIM-LAYOUT-001` | `verified` | 将 macOS 随页 AI 抽屉升级为纯 GPU 悬浮液态玻璃抽屉（零分栏挤压、零工具栏拆装、根治 `AppKitToolbarStrategy` 约束循环闪退、60/120fps 丝滑动画与 `180ms` 延迟水合）；引入 `macDebouncedWidth` 并精修放送页 7 天日期卡/两行页头、详情页 `148×222` 紧凑海报+两行轻量按钮组+一体分栏口碑/档案卡与片库 3/2 列窄宽兜底；`DokiMacTests` 23/23 与 `cua-driver` 真实联网实图全绿 | [WORK_LOG](WORK_LOG.md) |

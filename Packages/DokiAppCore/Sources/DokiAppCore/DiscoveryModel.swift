@@ -789,8 +789,7 @@ public extension AppModel {
         let regionTagLists = accountSubjectTags.values.map { $0.map(\.name) } + Array(accountCollectionTags.values)
         let preferredRegions = PersonalDiscovery.preferredRegions(from: regionTagLists)
         if profile.isEmpty {
-            let weekday = DiscoveryPolicy.calendar.component(.weekday, from: .now)
-            let todayIDs = catalogDays[weekday] ?? []
+            let todayIDs = calendarSubjects(on: .now, calendar: DiscoveryPolicy.calendar).map(\.id)
             let followed = Set(personalRows(matching: [1, 3, 4], states: [.planned, .watching, .paused]).map(\.0))
             let todayOnly = PersonalDiscovery.todayForYouShelf(todayIDs: todayIDs, followed: followed, at: .now)
             applyPersonalDiscoveryShelves(todayOnly.map { [$0] } ?? [])
@@ -1014,8 +1013,7 @@ public extension AppModel {
             built.append(shelf)
         }
 
-        let weekday = DiscoveryPolicy.calendar.component(.weekday, from: .now)
-        let todayIDs = catalogDays[weekday] ?? []
+        let todayIDs = calendarSubjects(on: .now, calendar: DiscoveryPolicy.calendar).map(\.id)
         let followed = Set(personalRows(matching: [1, 3, 4], states: [.planned, .watching, .paused]).map(\.0))
         if let shelf = PersonalDiscovery.todayForYouShelf(todayIDs: todayIDs, followed: followed) {
             built.append(shelf)
@@ -1068,8 +1066,7 @@ public extension AppModel {
     }
     func makeDiscoveryTodayShelf() -> DiscoveryShelf? {
         let day = DiscoveryPolicy.day(.now)
-        let weekday = DiscoveryPolicy.calendar.component(.weekday, from: .now)
-        let picks = (catalogDays[weekday] ?? []).compactMap { catalogSubjects[$0] }.map {
+        let picks = calendarSubjects(on: .now, calendar: DiscoveryPolicy.calendar).map {
             DiscoveryPick(subjectID: $0.id, reason: "今日有放送安排 · 不代表资源已更新", family: $0.bgmSubjectId)
         }
         guard !picks.isEmpty else { return nil }
@@ -1079,8 +1076,7 @@ public extension AppModel {
         // Keep the explicit 16-item UI fixture intact. Replacing only its
         // "today" row with the small base demo calendar invalidates the tour.
         guard !hasDiscoveryFixtures else { return }
-        let weekday = DiscoveryPolicy.calendar.component(.weekday, from: .now)
-        let todayIDs = catalogDays[weekday] ?? []
+        let todayIDs = calendarSubjects(on: .now, calendar: DiscoveryPolicy.calendar).map(\.id)
         let followed = Set(personalRows(matching: [1, 3, 4], states: [.planned, .watching, .paused]).map(\.0))
         func updated(_ shelves: [DiscoveryShelf]) -> [DiscoveryShelf] {
             var next = shelves.filter { $0.kind != .today && $0.kind != .todayForYou }

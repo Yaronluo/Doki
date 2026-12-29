@@ -153,6 +153,38 @@ public struct BgmlistSchedule: Codable, Sendable {
         return result
     }
 
+    /// Bangumi subject ID -> explicit `end` timestamp reported by bgmlist.
+    /// When multiple records share a Bangumi ID, the record with the newest
+    /// anchor wins so an ended older run never shadows a newer active one.
+    public func endDates() -> [Int: Date] {
+        var latestByID: [Int: (anchor: Date, end: Date?)] = [:]
+        for item in items {
+            let anchor: Date
+            if let broadcast = item.broadcast {
+                let parts = broadcast.split(separator: "/", omittingEmptySubsequences: false)
+                if parts.count == 3, parts[0] == "R", parts[2] == "P7D",
+                   let parsed = Self.parseDate(String(parts[1])) {
+                    anchor = parsed
+                } else if let begin = item.begin, let parsed = Self.parseDate(begin) {
+                    anchor = parsed
+                } else {
+                    anchor = .distantPast
+                }
+            } else if let begin = item.begin, let parsed = Self.parseDate(begin) {
+                anchor = parsed
+            } else {
+                anchor = .distantPast
+            }
+            let parsedEnd = item.end.flatMap(Self.parseDate)
+            for site in item.sites ?? [] where site.site == "bangumi" {
+                guard let id = Int(site.id), id > 0 else { continue }
+                if let previous = latestByID[id], previous.anchor > anchor { continue }
+                latestByID[id] = (anchor, parsedEnd)
+            }
+        }
+        return latestByID.compactMapValues(\.end)
+    }
+
     private static func parseDate(_ value: String) -> Date? {
         guard !value.isEmpty else { return nil }
         let formatter = ISO8601DateFormatter()

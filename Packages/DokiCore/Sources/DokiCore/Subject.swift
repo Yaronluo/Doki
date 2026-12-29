@@ -124,6 +124,11 @@ public struct Subject: Identifiable, Hashable, Codable, Sendable {
     public let accentHex: String
     public let rating: Double?
     public let totalEpisodes: Int
+    /// Bangumi's explicitly declared main episode count (`eps` from `/v0/subjects/{id}`):
+    /// `> 0` means a confirmed finite episode count; `0` means Bangumi explicitly marks
+    /// the total count as unknown/ongoing; `nil` means `/v0/subjects/{id}` has not yet
+    /// been fetched (e.g. sparse `/calendar` payload or legacy cache).
+    public var declaredTotalEpisodes: Int? = nil
     /// Calendar weekday, 1 = Sunday ... 7 = Saturday.
     public let weekday: Int
     public let broadcastTime: String
@@ -224,7 +229,8 @@ public struct Subject: Identifiable, Hashable, Codable, Sendable {
         airDate: String? = nil,
         titleLogoURL: URL? = nil,
         titleLogoAspect: Double? = nil,
-        aliases: [String]? = nil
+        aliases: [String]? = nil,
+        declaredTotalEpisodes: Int? = nil
     ) {
         self.titleLogoURL = titleLogoURL
         self.titleLogoAspect = titleLogoAspect
@@ -247,6 +253,7 @@ public struct Subject: Identifiable, Hashable, Codable, Sendable {
         self.accentHex = accentHex
         self.rating = rating
         self.totalEpisodes = totalEpisodes
+        self.declaredTotalEpisodes = declaredTotalEpisodes
         self.weekday = weekday
         self.broadcastTime = broadcastTime
         self.followState = followState

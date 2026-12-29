@@ -175,14 +175,32 @@ public final class AppModel {
     /// bgmlist weekly clocks keyed by Bangumi subject id. This is a separate
     /// optional enhancement: catalog rendering never waits for it and an
     /// unmatched subject simply has no time label.
-    public var calendarAirings: [Int: BgmlistAiring] = [:]
+    public var calendarAirings: [Int: BgmlistAiring] = [:] {
+        didSet { derivedStateVersion &+= 1 }
+    }
+    /// Explicit bgmlist `end` timestamps keyed by Bangumi subject id so ended
+    /// shows can be hidden from weekly calendar views even when Bangumi `/calendar`
+    /// still lists them.
+    public var calendarBgmlistEndDates: [Int: Date] = [:] {
+        didSet { derivedStateVersion &+= 1 }
+    }
+    /// Bumped whenever `episodeStillRecords` gains or changes a `TMDBAiring`
+    /// snapshot so calendar views re-evaluate completion without observing stills.
+    public var calendarCompletionRevision: Int = 0 {
+        didSet { derivedStateVersion &+= 1 }
+    }
     public var calendarTimesUpdatedAt: Date?
     public var calendarTimesError: String?
     public var isLoadingCalendarTimes = false
     @ObservationIgnored public var calendarTimesTask: Task<Void, Never>?
     @ObservationIgnored public var cachedBgmlistClient: DirectBgmlistClient?
+    @ObservationIgnored public var calendarCompletionVerifiedAt: [String: Date] = [:]
+    @ObservationIgnored public var calendarCompletionTasks: [String: Task<Void, Never>] = [:]
     public var catalogEpisodes: [String: [Episode]] = [:] {
-        didSet { rebuildEpisodeIndex() }
+        didSet {
+            rebuildEpisodeIndex()
+            derivedStateVersion &+= 1
+        }
     }
     @ObservationIgnored public var catalogEpisodeIndex: [String: Episode] = [:]
     /// Library episode preload bookkeeping: bounded, throttled, never shown as
@@ -1572,7 +1590,7 @@ public final class AppModel {
            let storedLayout = try? decoder.decode(DiscoverySectionLayout.self, from: layoutData) {
             self.discoverySectionLayout = storedLayout
         }
-        restoreCatalog(); restoreDiscovery(); restoreDiscoveryCuration(); restoreSearchHistory(); restoreSourceKeywordHints(); restoreSyncQueue(); restoreProgressSyncPersistence(); restorePreferenceSyncPersistence()
+        restoreCatalog(); restoreCalendarTimes(); restoreDiscovery(); restoreDiscoveryCuration(); restoreSearchHistory(); restoreSourceKeywordHints(); restoreSyncQueue(); restoreProgressSyncPersistence(); restorePreferenceSyncPersistence()
         hiddenContinueWatching = defaults.dictionary(forKey: Self.hiddenContinueWatchingKey) as? [String: Date] ?? [:]
         for intent in syncQueue.items where intent.scope == startupScope && intent.entity.hasPrefix("episode:") {
             manualWatchOverrides["bgm-ep-" + intent.entity.dropFirst("episode:".count)] = intent.value == 1
@@ -1676,6 +1694,11 @@ public final class AppModel {
             personalDiscoveryFingerprint = ""
             defaults.removeObject(forKey: "doki.discovery.snapshot.v1")
             catalogDays = [:]
+            calendarAirings = [:]
+            calendarBgmlistEndDates = [:]
+            calendarCompletionVerifiedAt = [:]
+            for task in calendarCompletionTasks.values { task.cancel() }
+            calendarCompletionTasks = [:]
             catalogPopular = []
             popularIsProvisional = false
             accountCollectionIDs = []
