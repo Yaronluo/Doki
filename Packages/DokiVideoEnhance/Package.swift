@@ -14,6 +14,9 @@ let package = Package(
     targets: [
         .target(
             name: "DokiVideoEnhance",
+            resources: [
+                .copy("Shaders/DokiVideoEnhanceShaders.metal")
+            ],
             swiftSettings: [
                 .enableUpcomingFeature("ExistentialAny")
             ]

@@ -107,7 +107,12 @@ enum TVPlayerSettingsMenus {
             image: UIImage(systemName: "ellipsis.circle"),
             identifier: .init("doki.tv.more"),
             children: [
-                audioMenu(audioStore: audioStore, onAudioChanged: onAudioChanged, onRefreshAudioPipeline: onRefreshAudioPipeline),
+                audioMenu(
+                    playerModel: playerModel,
+                    audioStore: audioStore,
+                    onAudioChanged: onAudioChanged,
+                    onRefreshAudioPipeline: onRefreshAudioPipeline
+                ),
                 skipMenu(
                     model: model,
                     playerModel: playerModel,
@@ -142,15 +147,19 @@ enum TVPlayerSettingsMenus {
     // MARK: - Audio & Sync
 
     private static func audioMenu(
+        playerModel: PlayerViewModel,
         audioStore: AudioEnhancementStore,
         onAudioChanged: @escaping () -> Void,
         onRefreshAudioPipeline: @escaping () -> Void
     ) -> UIMenu {
         let sync = audioStore.syncOffsetMs
         let syncText = "\(sync >= 0 ? "+" : "")\(sync)ms"
+        let protectionNote = playerModel.audioTapBypassedForSpatialProtection
+            ? " · 杜比/多声道直通保护"
+            : (playerModel.isDolbyAtmos ? " · Dolby Atmos" : "")
         let status = UIAction(
-            title: "\(audioStore.mode.title) · \(String(format: "%.1f×", audioStore.gain)) · 同步 \(syncText)",
-            image: UIImage(systemName: "speaker.wave.2"),
+            title: "\(audioStore.mode.title) · \(String(format: "%.1f×", audioStore.gain)) · 同步 \(syncText)\(protectionNote)",
+            image: UIImage(systemName: playerModel.isDolbyAtmos ? "hifispeaker.2.fill" : "speaker.wave.2"),
             identifier: .init("doki.tv.audio.status"),
             attributes: [.disabled]
         ) { _ in }
@@ -165,6 +174,40 @@ enum TVPlayerSettingsMenus {
                 audioStore.mode = mode
                 onAudioChanged()
             }
+        }
+
+        let spatialActions = AudioSpatializationPreference.allCases.map { pref in
+            UIAction(
+                title: pref.title,
+                subtitle: pref.subtitle,
+                identifier: .init("doki.tv.audio.spatial.\(pref.rawValue)"),
+                state: audioStore.spatialization == pref ? .on : .off
+            ) { _ in
+                audioStore.spatialization = pref
+                onAudioChanged()
+            }
+        }
+
+        let loudnessAction = UIAction(
+            title: "响度均衡（EBU R128）",
+            subtitle: audioStore.autoLoudnessNormalization ? "自动平衡不同剧集与片段音量" : "保持片源原始响度",
+            image: UIImage(systemName: "waveform.badge.magnifyingglass"),
+            identifier: .init("doki.tv.audio.loudness"),
+            state: audioStore.autoLoudnessNormalization ? .on : .off
+        ) { _ in
+            audioStore.autoLoudnessNormalization.toggle()
+            onAudioChanged()
+        }
+
+        let protectAtmosAction = UIAction(
+            title: "杜比全景声 / 多声道原生直通",
+            subtitle: audioStore.protectMultichannelPassthrough ? "遇到 Atmos/5.1/7.1 自动绕过软件 DSP 保留全景声" : "允许软件 DSP 介入多声道（可能降混）",
+            image: UIImage(systemName: "shield.lefthalf.filled"),
+            identifier: .init("doki.tv.audio.protect-multichannel"),
+            state: audioStore.protectMultichannelPassthrough ? .on : .off
+        ) { _ in
+            audioStore.protectMultichannelPassthrough.toggle()
+            onAudioChanged()
         }
 
         let gains = [1.0, 1.3, 1.6, 2.0].map { gain in
@@ -214,12 +257,13 @@ enum TVPlayerSettingsMenus {
 
         return UIMenu(
             title: "音频与同步",
-            subtitle: "\(audioStore.mode.compactTitle) · \(String(format: "%.1f×", audioStore.gain)) · \(syncText)",
+            subtitle: "\(audioStore.mode.compactTitle) · \(audioStore.spatialization.compactTitle) · \(syncText)",
             image: UIImage(systemName: "speaker.wave.2"),
             identifier: .init("doki.tv.audio"),
             children: [
                 status,
                 UIMenu(title: "音频模式", options: .displayInline, children: modes),
+                UIMenu(title: "空间音频与杜比保护", options: .displayInline, children: spatialActions + [loudnessAction, protectAtmosAction]),
                 UIMenu(title: "额外增益", options: .displayInline, children: gains),
                 UIMenu(title: "音画同步偏移 · \(syncText)", options: .displayInline, children: [earlier, reset, later]),
                 UIMenu(title: "", options: .displayInline, children: [refresh]),
@@ -576,6 +620,7 @@ struct TVPlayerPlaybackInfoHUD: View {
     let audioCoordinator: TVAudioSessionCoordinator
     let sourceName: String
     let danmakuStatus: String
+    var enhanceStore: VideoEnhancementStore = .shared
 
     private struct Row {
         let symbol: String
@@ -612,14 +657,30 @@ struct TVPlayerPlaybackInfoHUD: View {
             playerModel.videoResolutionText,
             playerModel.videoCodec,
             playerModel.videoFPS.map { String(format: "%.0f fps", $0) },
+            playerModel.videoHDRFormatBadge,
+            playerModel.videoColorSpaceLabel,
             playerModel.videoBitrateText,
         ].compactMap { $0 }
         if !videoSpecs.isEmpty {
             result.append(Row(symbol: "film", text: videoSpecs.joined(separator: " · ")))
         }
+        let tel = enhanceStore.telemetry
+        if enhanceStore.runtimeDecision.isActive {
+            var enhanceParts = [tel.activeEngineName, tel.outputPipelineName]
+            if tel.isDolbyVisionMetadataActive { enhanceParts.append("DV 8.4") }
+            if let gpuMs = tel.gpuMilliseconds {
+                enhanceParts.append(String(format: "%.1f ms", gpuMs))
+            }
+            if tel.activeCropY > 0.02 || tel.activeCropX > 0.02 {
+                enhanceParts.append("自动去黑边")
+            }
+            result.append(Row(symbol: "sparkles", text: enhanceParts.joined(separator: " · ")))
+        }
         let audioParts = [
-            playerModel.audioCodec ?? "检测中",
+            playerModel.audioCodec ?? (playerModel.hasPresentedVideo ? "HLS 音频流" : "检测中"),
+            playerModel.audioChannelLayoutLabel,
             playerModel.audioTrackCount > 0 ? "\(playerModel.audioTrackCount) 轨" : nil,
+            playerModel.audioTapBypassedForSpatialProtection ? "杜比直通保护" : nil,
             playerModel.player.isMuted ? "已静音" : nil,
         ].compactMap { $0 }
         result.append(Row(symbol: "waveform", text: audioParts.joined(separator: " · ")))

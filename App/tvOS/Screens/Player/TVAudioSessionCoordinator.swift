@@ -16,6 +16,8 @@ final class TVAudioSessionCoordinator {
         var outputPortSummary: String = "默认"
         var sampleRateHz: Double = 0
         var outputChannels: Int = 0
+        var supportsMultichannel: Bool = false
+        var isSpatialAudioActive: Bool = false
         var lastEvent: String?
         var recoveryCount: Int = 0
 
@@ -30,6 +32,9 @@ final class TVAudioSessionCoordinator {
             }
             if outputChannels > 0 {
                 parts.append("\(outputChannels) 声道")
+            }
+            if isSpatialAudioActive {
+                parts.append("空间音频")
             }
             return parts.joined(separator: " · ")
         }
@@ -97,6 +102,8 @@ final class TVAudioSessionCoordinator {
             let portSummary: String
             let sampleRateHz: Double
             let outputChannels: Int
+            let supportsMultichannel: Bool
+            let isSpatialAudioActive: Bool
         }
 
         let outcome: ActivationOutcome = await withCheckedContinuation { continuation in
@@ -106,6 +113,8 @@ final class TVAudioSessionCoordinator {
                 var errorMessage: String?
                 do {
                     try session.setCategory(.playback, mode: .moviePlayback, policy: .longFormAudio, options: [])
+                    // Unlock full 5.1 / 7.1 / Dolby Atmos & Apple Spatial Audio delivery on Apple TV
+                    try? session.setSupportsMultichannelContent(true)
                     try session.setActive(true)
                     active = true
                 } catch {
@@ -118,7 +127,9 @@ final class TVAudioSessionCoordinator {
                     routeName: routeInfo.routeName,
                     portSummary: routeInfo.portSummary,
                     sampleRateHz: routeInfo.sampleRateHz,
-                    outputChannels: routeInfo.outputChannels
+                    outputChannels: routeInfo.outputChannels,
+                    supportsMultichannel: routeInfo.supportsMultichannel,
+                    isSpatialAudioActive: routeInfo.isSpatialAudioActive
                 ))
             }
         }
@@ -127,6 +138,8 @@ final class TVAudioSessionCoordinator {
         diagnostics.outputPortSummary = outcome.portSummary
         diagnostics.sampleRateHz = outcome.sampleRateHz
         diagnostics.outputChannels = outcome.outputChannels
+        diagnostics.supportsMultichannel = outcome.supportsMultichannel
+        diagnostics.isSpatialAudioActive = outcome.isSpatialAudioActive
 
         if outcome.active {
             diagnostics.sessionActive = isStarted
@@ -151,17 +164,22 @@ final class TVAudioSessionCoordinator {
         diagnostics.outputPortSummary = info.portSummary
         diagnostics.sampleRateHz = info.sampleRateHz
         diagnostics.outputChannels = info.outputChannels
+        diagnostics.supportsMultichannel = info.supportsMultichannel
+        diagnostics.isSpatialAudioActive = info.isSpatialAudioActive
     }
 
     private nonisolated static func readRouteSnapshot(from session: AVAudioSession) -> (
         routeName: String,
         portSummary: String,
         sampleRateHz: Double,
-        outputChannels: Int
+        outputChannels: Int,
+        supportsMultichannel: Bool,
+        isSpatialAudioActive: Bool
     ) {
         let outputs = session.currentRoute.outputs
         let routeName: String
         let portSummary: String
+        let isSpatial = outputs.contains(where: \.isSpatialAudioEnabled)
         if let primary = outputs.first {
             portSummary = Self.portTypeLabel(primary.portType)
             routeName = primary.portName.isEmpty ? portSummary : primary.portName
@@ -169,7 +187,14 @@ final class TVAudioSessionCoordinator {
             routeName = "系统默认输出"
             portSummary = "默认"
         }
-        return (routeName, portSummary, session.sampleRate, session.outputNumberOfChannels)
+        return (
+            routeName,
+            portSummary,
+            session.sampleRate,
+            session.outputNumberOfChannels,
+            session.supportsMultichannelContent,
+            isSpatial
+        )
     }
 
     private func installObservers() {

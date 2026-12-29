@@ -56,6 +56,89 @@ struct AudioAndPlaybackFeaturesTests {
         #expect((burst.max() ?? 10) <= 0.99)
     }
 
+    @Test("AudioDSPProcessor v3: cinemaSpatial widens stereo, animeLive boosts 8kHz air, EBU R128 loudness lifts quiet signal while gating silence")
+    func audioDSPV3SpatialAnimeLiveAndLoudness() {
+        // 1. Cinema Spatial widens stereo separation (side energy increases) on 2.0 streams
+        let spatialProc = AudioDSPProcessor(configuration: AudioEnhancementConfiguration(mode: .cinemaSpatial))
+        spatialProc.prepare(sampleRate: 48_000, channels: 2)
+        var left = (0..<1024).map { i in 0.3 * sinf(2.0 * .pi * 1200.0 * Float(i) / 48_000.0) }
+        var right = (0..<1024).map { i in 0.1 * sinf(2.0 * .pi * 1200.0 * Float(i) / 48_000.0) }
+        let inSide = zip(left.suffix(512), right.suffix(512)).map { abs($0 - $1) }.reduce(0, +)
+        left.withUnsafeMutableBufferPointer { lBuf in
+            right.withUnsafeMutableBufferPointer { rBuf in
+                spatialProc.processChannels([lBuf.baseAddress!, rBuf.baseAddress!], frameCount: 1024)
+            }
+        }
+        let outSide = zip(left.suffix(512), right.suffix(512)).map { abs($0 - $1) }.reduce(0, +)
+        #expect(outSide > inSide * 1.05)
+
+        // 2. Anime / Live mode boosts 8kHz air shelf
+        let liveProc = AudioDSPProcessor(configuration: AudioEnhancementConfiguration(mode: .animeLive))
+        liveProc.prepare(sampleRate: 48_000, channels: 1)
+        var air = (0..<2048).map { i in 0.2 * sinf(2.0 * .pi * 8000.0 * Float(i) / 48_000.0) }
+        let inAirRMS = sqrt(air.suffix(1024).reduce(Float(0)) { $0 + $1 * $1 } / 1024.0)
+        air.withUnsafeMutableBufferPointer { buf in
+            liveProc.processChannel(0, samples: buf.baseAddress!, frameCount: buf.count)
+        }
+        let outAirRMS = sqrt(air.suffix(1024).reduce(Float(0)) { $0 + $1 * $1 } / 1024.0)
+        #expect(outAirRMS > inAirRMS * 1.15)
+
+        // 3. EBU R128 loudness leveling lifts quiet dialogue smoothly over ~2s without pumping near-silence
+        let loudCfg = AudioEnhancementConfiguration(mode: .standard, gain: 1.0, autoLoudnessNormalization: true)
+        #expect(loudCfg.requiresAudioTap)
+        let loudProc = AudioDSPProcessor(configuration: loudCfg)
+        loudProc.prepare(sampleRate: 48_000, channels: 1)
+        var quiet = [Float]()
+        var inQuietRMS: Float = 0
+        var outQuietRMS: Float = 0
+        for _ in 0..<96 {
+            quiet = (0..<1024).map { i in 0.03 * sinf(2.0 * .pi * 1000.0 * Float(i) / 48_000.0) }
+            inQuietRMS = sqrt(quiet.reduce(Float(0)) { $0 + $1 * $1 } / 1024.0)
+            quiet.withUnsafeMutableBufferPointer { buf in
+                loudProc.processChannel(0, samples: buf.baseAddress!, frameCount: buf.count)
+            }
+            outQuietRMS = sqrt(quiet.reduce(Float(0)) { $0 + $1 * $1 } / 1024.0)
+        }
+        #expect(outQuietRMS > inQuietRMS * 1.45)
+
+        // Silence gate: near-silence (-74 dBFS) does not pump gain upwards
+        let silenceProc = AudioDSPProcessor(configuration: loudCfg)
+        silenceProc.prepare(sampleRate: 48_000, channels: 1)
+        var hiss = [Float](repeating: 0.0002, count: 1024)
+        for _ in 0..<40 {
+            hiss = [Float](repeating: 0.0002, count: 1024)
+            hiss.withUnsafeMutableBufferPointer { buf in
+                silenceProc.processChannel(0, samples: buf.baseAddress!, frameCount: buf.count)
+            }
+        }
+        #expect(abs(hiss[512] - 0.0002) < 0.00005)
+
+        // 4. Spatialization preference maps cleanly to AVAudioSpatializationFormats
+        #expect(AudioSpatializationPreference.automatic.avSpatializationFormats == .monoStereoAndMultichannel)
+        #expect(AudioSpatializationPreference.multichannelOnly.avSpatializationFormats == .multichannel)
+        #expect(AudioSpatializationPreference.off.avSpatializationFormats.isEmpty)
+        #expect(AudioEnhancementConfiguration().protectMultichannelPassthrough == true)
+    }
+
+    @Test("ExternalSubtitleParser parses ASS/SSA dialogue, strips override tags, converts \\N, and skips vector drawings")
+    func externalSubtitleASSParsing() throws {
+        let ass = """
+        [Script Info]
+        Title: Demo Anime
+
+        [Events]
+        Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+        Dialogue: 0,0:00:02.50,0:00:05.75,Default,,0,0,0,,{\\an2\\fad(150,150)}第一句台词\\N第二行台词,带逗号
+        Dialogue: 0,0:00:06.00,0:00:08.00,Sign,,0,0,0,,{\\p1}m 0 0 l 100 0 100 100{\\p0}
+        Dialogue: 0,0:00:09.10,0:00:11.00,Default,,0,0,0,,正常\\h空格台词
+        """
+        let track = try #require(ExternalSubtitleParser.parse(string: ass, fileName: "ep01.ass"))
+        #expect(track.cues.count == 2)
+        #expect(track.activeText(at: 3.0) == "第一句台词\n第二行台词,带逗号")
+        #expect(track.activeText(at: 7.0) == nil) // vector drawing skipped
+        #expect(track.activeText(at: 10.0) == "正常 空格台词")
+    }
+
     @Test("SleepTimerFadeCalculator computes smooth quadratic fade in last 25 seconds")
     func sleepTimerFade() {
         #expect(SleepTimerFadeCalculator.volumeMultiplier(remainingSeconds: 40) == 1.0)

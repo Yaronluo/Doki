@@ -6,10 +6,11 @@ import Metal
 import VideoToolbox
 #endif
 
-/// Optional Apple Silicon VideoToolbox low-latency ML super-resolution engine
-/// (`VTLowLatencySuperResolutionScaler`, OS 26+ real devices only).
-/// Falls back cleanly to `nil` on Simulator or unsupported frame dimensions so
-/// callers transparently use `MetalVideoEnhancer` (Anime4K Metal).
+/// Native Apple Silicon VideoToolbox low-latency ML super-resolution engine
+/// (`VTLowLatencySuperResolutionScaler`, OS 26+ real devices across macOS/iOS/tvOS).
+/// Encodes directly into the active `MTLCommandBuffer` for zero-copy GPU chaining.
+/// Falls back cleanly to `nil` on Simulator, unsupported dimensions, or during async warmup
+/// so `MetalVideoEnhancer` transparently uses `MetalFXSpatialEngine` or ArtCNN.
 public final class AppleLowLatencySREngine: @unchecked Sendable {
     public static var isSupportedOnCurrentDevice: Bool {
         #if !targetEnvironment(simulator) && canImport(VideoToolbox)
@@ -34,9 +35,19 @@ public final class AppleLowLatencySREngine: @unchecked Sendable {
 
     public init() {}
 
+    public var activeScaleFactor: Float {
+        #if !targetEnvironment(simulator) && canImport(VideoToolbox)
+        lock.lock()
+        defer { lock.unlock() }
+        return sessionReady ? configuredScale : 0
+        #else
+        return 0
+        #endif
+    }
+
     /// Encodes `VTLowLatencySuperResolutionScaler` directly into an existing `MTLCommandBuffer`.
     /// Returns `nil` while warming up or when the source dimensions/device aren't supported,
-    /// allowing immediate zero-glitch fallback to Anime4K Metal.
+    /// allowing immediate zero-glitch fallback to `MetalFXSpatialEngine` or ArtCNN.
     public func encodeUpscaleIfReady(
         pixelBuffer: CVPixelBuffer,
         commandBuffer: any MTLCommandBuffer,
@@ -138,8 +149,17 @@ public final class AppleLowLatencySREngine: @unchecked Sendable {
                 frameWidth: width,
                 frameHeight: height
             )
-            // Pick closest supported scale <= requestedScale (or smallest available).
-            let chosen = supported.filter { $0 <= requestedScale }.max() ?? supported.min()
+            // Respect OS 27+ pixel count & dimension ceilings when available.
+            let eligible = supported.filter { scale in
+                if #available(macOS 27.0, iOS 27.0, tvOS 27.0, *) {
+                    if let maxDim = VTLowLatencySuperResolutionScalerConfiguration.maximumDimension(forSpatialScaleFactor: scale),
+                       maxDim > 0 && max(width, height) > maxDim { return false }
+                    if let maxPixels = VTLowLatencySuperResolutionScalerConfiguration.maximumPixelCount(forSpatialScaleFactor: scale),
+                       maxPixels > 0 && (width * height) > maxPixels { return false }
+                }
+                return scale > 1.0
+            }
+            let chosen = eligible.filter { $0 <= requestedScale }.max() ?? eligible.min()
             guard let scale = chosen, scale > 1.0 else {
                 self.lock.lock()
                 if self.configuredWidth == width && self.configuredHeight == height {

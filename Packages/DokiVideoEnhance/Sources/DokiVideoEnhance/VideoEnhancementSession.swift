@@ -28,8 +28,6 @@ public enum VideoEnhancementOutputRegistry {
         return output
     }
 
-    /// Borrows an existing `AVPlayerItemVideoOutput` if already attached (e.g. by active
-    /// video enhancement) or attaches a temporary one for one-shot frame capture.
     @MainActor
     public static func acquireVideoOutput(on item: AVPlayerItem) -> (output: AVPlayerItemVideoOutput, created: Bool) {
         if let existing = item.outputs.compactMap({ $0 as? AVPlayerItemVideoOutput }).first {
@@ -41,8 +39,6 @@ public enum VideoEnhancementOutputRegistry {
         return (output, true)
     }
 
-    /// Removes a temporary `AVPlayerItemVideoOutput` after one-shot capture so idle native
-    /// `AVPlayerLayer` playback stays on Apple's zero-copy hardware overlay path.
     @MainActor
     public static func releaseTemporaryVideoOutput(
         _ output: AVPlayerItemVideoOutput,
@@ -98,8 +94,6 @@ public struct VideoFrameFreshnessWatchdog: Sendable {
         didReportStall = false
     }
 
-    /// Evaluates whether the media clock has advanced past the thresholds without
-    /// a new decoded frame arriving.
     public mutating func evaluateMissingFrame(
         mediaTime: Double,
         isPlaying: Bool
@@ -115,7 +109,6 @@ public struct VideoFrameFreshnessWatchdog: Sendable {
         }
         let elapsed = mediaTime - anchor
         if elapsed < 0 {
-            // Backward seek or timeline discontinuity reset.
             anchorMediaTime = mediaTime
             didRequestProbe = false
             return (.healthy, false)
@@ -134,21 +127,46 @@ public struct VideoFrameFreshnessWatchdog: Sendable {
     }
 }
 
+/// Bridges `AVPlayerItemLegibleOutput` text cues onto the main actor so internal soft subtitles
+/// render cleanly above the Metal layer without bypassing video enhancement.
+private final class LegibleSubtitleDelegateProxy: NSObject, AVPlayerItemLegibleOutputPushDelegate, @unchecked Sendable {
+    let onSubtitleText: @Sendable (String?) -> Void
+
+    init(onSubtitleText: @escaping @Sendable (String?) -> Void) {
+        self.onSubtitleText = onSubtitleText
+    }
+
+    func legibleOutput(
+        _ output: AVPlayerItemLegibleOutput,
+        didOutputAttributedStrings strings: [NSAttributedString],
+        nativeSampleBuffers nativeSamples: [Any],
+        forItemTime itemTime: CMTime
+    ) {
+        let joined = strings
+            .map { $0.string.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+        onSubtitleText(joined.isEmpty ? nil : joined)
+    }
+
+    func outputSequenceWasFlushed(_ output: AVPlayerItemOutput) {
+        onSubtitleText(nil)
+    }
+}
+
 /// Manages an on-demand low-power sidecar video enhancement session on top of an existing `AVPlayer`:
-/// - Unified `CAMetalLayer` path on iOS & macOS for Clarity (CAS), Anime4K CNN, Deband, Color Style,
-///   and **native EDR Display-P3 HDR** (zero extra passes, zero busy-wait timers).
-/// - Single-pass `AVSampleBufferDisplayLayer` HLG path on tvOS with native `controlTimebase` PTS scheduling.
+/// - Unified `CAMetalLayer` path on iOS, macOS, and tvOS SDR (10-bit Display P3 `.bgr10a2Unorm` & 16F native EDR `.rgba16Float`).
+/// - Async single-pass `AVSampleBufferDisplayLayer` 10-bit BT.2020 HLG + Dolby Vision 8.4 dynamic metadata path on tvOS.
+/// - `AVPlayerItemLegibleOutput` decoupling so embedded soft subtitles render above Metal without disabling enhancement.
 /// - Zero GPU work and zero redundant `AVPlayerLayer` compositing when active or bypassed.
 @MainActor
 public final class VideoEnhancementSession {
     public let store: VideoEnhancementStore
     public let platform: VideoEnhancementPlatform
 
-    /// Owned sample-buffer display layer used strictly on tvOS when HDMI 10-bit HLG HDR is active.
+    /// Owned sample-buffer display layer used on tvOS when HDMI 10-bit HLG / Dolby Vision 8.4 HDR is active.
     public let displayLayer: AVSampleBufferDisplayLayer = {
         let layer = AVSampleBufferDisplayLayer()
-        // AVSampleBufferDisplayLayer defaults preventsDisplaySleepDuringVideoPlayback to
-        // NO on macOS (YES on tvOS/iOS); keep it explicit for the tvOS HLG sidecar path.
         layer.preventsDisplaySleepDuringVideoPlayback = true
         return layer
     }()
@@ -158,13 +176,15 @@ public final class VideoEnhancementSession {
     private weak var metalLayer: CAMetalLayer?
     private weak var attachedItem: AVPlayerItem?
     private weak var videoOutput: AVPlayerItemVideoOutput?
+    private var legibleOutput: AVPlayerItemLegibleOutput?
+    private var legibleDelegate: LegibleSubtitleDelegateProxy?
 
     private var lastPixelBuffer: CVPixelBuffer?
     private var lastRenderedItemTime: CMTime = .invalid
     private var lastHLGEnqueuedTime: CMTime = .invalid
     private var needsRedraw: Bool = false
     private var hasPresentedActiveFrame: Bool = false
-    private var detectedHDR: Bool = false
+    private var detectedDynamicRange: VideoDynamicRangeFormat = .sdr8Bit
     private var detectedProtectedContent: Bool = false
     private var cachedLegibleGroup: AVMediaSelectionGroup?
     private var itemMetadataTask: Task<Void, Never>?
@@ -178,12 +198,23 @@ public final class VideoEnhancementSession {
     private var decisionPublishGeneration: UInt64 = 0
     private var isActiveSession: Bool = false
     private var metalLayerConfiguredForEDR: Bool = false
+    private var lastFrameStats: MetalVideoEnhancer.RenderFrameStats?
+    private var lastDVMetadataAttached: Bool = false
     nonisolated(unsafe) private var timeJumpObserver: (any NSObjectProtocol)?
 
-    // tvOS HLG display criteria state
+    // tvOS HLG/DV8.4 display criteria state
     private var lastDisplayCriteriaKey: String?
     private var activeFormatDescription: CMFormatDescription?
     private var nominalSourceFPS: Double = 24.0
+
+    /// Active embedded soft-subtitle cue captured via `AVPlayerItemLegibleOutput` while Metal owns video rendering.
+    public private(set) var activeSoftSubtitleText: String? {
+        didSet {
+            if activeSoftSubtitleText != oldValue {
+                onSoftSubtitleChanged?(activeSoftSubtitleText)
+            }
+        }
+    }
 
     // Platform signals updated by host views.
     public var videoGravity: AVLayerVideoGravity = .resizeAspect {
@@ -214,7 +245,6 @@ public final class VideoEnhancementSession {
             }
         }
     }
-    /// Live current EDR headroom on iOS/macOS displays (1.0 on SDR screens; ~2.0–8.0 on OLED/XDR).
     public var currentEDRHeadroom: Float = 1.0 {
         didSet {
             if abs(currentEDRHeadroom - oldValue) > 0.05 && currentDecision.usesEDRMetalLayer {
@@ -222,33 +252,23 @@ public final class VideoEnhancementSession {
             }
         }
     }
-    /// Extra video lookahead (seconds, 0...0.5) used when the user selects negative audio sync offset.
     public var videoOutputLeadSeconds: Double = 0.0
 
-    /// Optional callback invoked once per downgrade transition so the player HUD can display a light toast.
+    /// Callbacks for host player views.
     public var onThermalOrBypassNotice: ((String) -> Void)?
-
-    /// Optional callback invoked on tvOS when HDMI HLG display criteria changes.
     public var onDisplayCriteriaChanged: (() -> Void)?
-
-    /// Optional callback invoked when `AVPlayerItemVideoOutput` stops delivering new frames
-    /// while playback audio/media clock continues advancing (automatically releases native layer).
     public var onVideoFrameStalled: (() -> Void)?
+    public var onSoftSubtitleChanged: ((String?) -> Void)?
 
     public private(set) var currentDecision: VideoEnhancementRuntimeDecision = .disabled
 
-    /// True when the enhancement overlay temporarily yielded back to native `AVPlayerLayer`
-    /// because `AVPlayerItemVideoOutput` stopped producing new frames while audio kept playing.
     public var isFallbackBypassedForFrameStall: Bool {
         frameFreshnessWatchdog.isFallbackBypassed
     }
 
-    /// True when the current asset's video track is true HDR (PQ or HLG).
-    /// Used by tvOS dynamic-range matching even when enhancement itself is off.
-    public var isSourceHDR: Bool { detectedHDR }
+    public var isSourceHDR: Bool { detectedDynamicRange.isHDR }
+    public var sourceDynamicRangeFormat: VideoDynamicRangeFormat { detectedDynamicRange }
 
-    /// Source-aligned `CADisplayLink` frame rate range: saves ~50% main-thread wakeups on 24fps anime
-    /// while bumping smoothly to 60Hz when dragging A/B split-compare or playing 60fps content.
     public var recommendedFrameRateRange: CAFrameRateRange {
         if store.compareSplitEnabled {
             return CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
@@ -260,7 +280,6 @@ public final class VideoEnhancementSession {
         return CAFrameRateRange(minimum: 24, maximum: 30, preferred: preferred)
     }
 
-    /// Desired display criteria for tvOS `AVDisplayManager` when SDR->HLG HDR is active.
     public var activeDisplayCriteriaRequest: (rate: Double, format: CMFormatDescription)? {
         guard currentDecision.usesSampleBufferDisplay, let format = activeFormatDescription else {
             return nil
@@ -333,7 +352,8 @@ public final class VideoEnhancementSession {
             NotificationCenter.default.removeObserver(timeJumpObserver)
             self.timeJumpObserver = nil
         }
-        // Always restore native AVPlayerLayer rendering BEFORE hiding overlay layers.
+        removeLegibleOutputIfAttached()
+        activeSoftSubtitleText = nil
         videoOutput?.suppressesPlayerRendering = false
         displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
         displayLayer.controlTimebase = nil
@@ -347,7 +367,7 @@ public final class VideoEnhancementSession {
         lastPixelBuffer = nil
         lastRenderedItemTime = .invalid
         lastHLGEnqueuedTime = .invalid
-        detectedHDR = false
+        detectedDynamicRange = .sdr8Bit
         activeFormatDescription = nil
         nominalSourceFPS = 24.0
         lastDisplayCriteriaKey = nil
@@ -356,9 +376,12 @@ public final class VideoEnhancementSession {
         smoothedGPUMs = nil
         publishedGPUMs = nil
         lastGPUMsPublishTime = 0
+        lastFrameStats = nil
+        lastDVMetadataAttached = false
         enhancer?.releasePools()
         currentDecision = .disabled
         publishRuntimeDecisionAsync(.disabled)
+        publishTelemetry()
     }
 
     public func requestRedraw() {
@@ -366,9 +389,6 @@ public final class VideoEnhancementSession {
         evaluateDecision()
     }
 
-    /// Immediately releases `suppressesPlayerRendering` and hides GPU overlay layers when the
-    /// app enters background / becomes inactive so iOS never blocks Metal submission or leaves
-    /// a frozen frame covering the native player layer on resume.
     public func suspendForBackground() {
         frameFreshnessWatchdog.reset()
         videoOutput?.suppressesPlayerRendering = false
@@ -382,6 +402,7 @@ public final class VideoEnhancementSession {
 
     public func resumeFromBackground() {
         frameFreshnessWatchdog.reset()
+        enhancer?.markTemporalDiscontinuity()
         needsRedraw = true
         evaluateDecision()
     }
@@ -393,11 +414,11 @@ public final class VideoEnhancementSession {
         publishedGPUMs = nil
         lastGPUMsPublishTime = 0
         lastNoticeKey = nil
+        enhancer?.markTemporalDiscontinuity()
         needsRedraw = true
         evaluateDecision()
     }
 
-    /// Synchronizes `AVPlayerItemVideoOutput` with `player.currentItem` and evaluates runtime policy.
     @discardableResult
     public func evaluateDecision() -> VideoEnhancementRuntimeDecision {
         syncCurrentItem()
@@ -416,6 +437,7 @@ public final class VideoEnhancementSession {
         let isAirPlayActive = isAirPlay || (player?.isExternalPlaybackActive ?? false)
         let hasSoftSubs = Self.hasActiveLegibleSubtitle(on: item, cachedGroup: cachedLegibleGroup)
         let isProtected = detectedProtectedContent
+        let softDecoupled = (onSoftSubtitleChanged != nil)
 
         let decision = VideoEnhancementPolicy.evaluate(.init(
             configuration: store.configuration,
@@ -423,19 +445,33 @@ public final class VideoEnhancementSession {
             preferredModelTier: enhancer?.preferredModelTier ?? .fastS,
             sourceSize: sourceSize,
             drawableSize: drawableSize,
-            isHDR: detectedHDR,
+            isHDR: detectedDynamicRange.isHDR,
             isPictureInPicture: isPictureInPicture,
             isAirPlay: isAirPlayActive,
             isFloatingMiniPlayer: isFloatingMiniPlayer,
             hasSoftSubtitles: hasSoftSubs,
+            softSubtitlesDecoupled: softDecoupled,
             isLowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
             thermalState: ProcessInfo.processInfo.thermalState,
             budgetDowngradeSteps: watchdog.downgradeSteps,
             lastGPUMilliseconds: publishedGPUMs,
             isProtectedContent: isProtected,
             isMetalAvailable: enhancer != nil,
-            isHDRDisplaySupported: isHDRDisplaySupported
+            isHDRDisplaySupported: isHDRDisplaySupported,
+            isAppleLowLatencySRAvailable: AppleLowLatencySREngine.isSupportedOnCurrentDevice,
+            isMetalFXSpatialAvailable: enhancer?.isMetalFXSupported ?? false,
+            isTemporalNoiseFilterAvailable: TemporalNoiseFilterEngine.isSupportedOnCurrentDevice,
+            isDolbyVisionMetadataAvailable: DolbyVisionMetadataEngine.isAvailable,
+            allowNativeHDREnhancement: true
         ))
+
+        // Sync AVPlayerItemLegibleOutput only when soft subtitles are active alongside Metal enhancement.
+        if decision.isRenderingMetal && hasSoftSubs && softDecoupled, let item {
+            ensureLegibleOutput(on: item)
+        } else {
+            removeLegibleOutputIfAttached()
+            if activeSoftSubtitleText != nil { activeSoftSubtitleText = nil }
+        }
 
         if let metalLayer, decision.usesEDRMetalLayer != metalLayerConfiguredForEDR {
             configureMetalLayerColorSurface(metalLayer, edr: decision.usesEDRMetalLayer)
@@ -447,7 +483,6 @@ public final class VideoEnhancementSession {
         let useMetalLayer = isViewVisible && !stalledFallback && decision.isRenderingMetal && !decision.usesSampleBufferDisplay && hasPresentedActiveFrame && lastPixelBuffer != nil
         let isCovering = useSampleLayer || useMetalLayer
 
-        // Restore native AVPlayerLayer rendering immediately if we stop covering the video.
         if !isCovering, videoOutput?.suppressesPlayerRendering == true {
             videoOutput?.suppressesPlayerRendering = false
         }
@@ -471,14 +506,21 @@ public final class VideoEnhancementSession {
         if currentDecision != decision {
             let renderStateChanged =
                 currentDecision.effectivePreset != decision.effectivePreset
+                || currentDecision.effectiveEngine != decision.effectiveEngine
                 || currentDecision.modelTier != decision.modelTier
-                || currentDecision.effectiveDebanding != decision.effectiveDebanding
+                || currentDecision.effectiveDebandStrength != decision.effectiveDebandStrength
                 || currentDecision.effectiveColorStyle != decision.effectiveColorStyle
                 || currentDecision.effectiveSDRToHDR != decision.effectiveSDRToHDR
                 || currentDecision.effectiveHDRStrength != decision.effectiveHDRStrength
+                || currentDecision.effectiveAntiRinging != decision.effectiveAntiRinging
+                || currentDecision.effectiveChromaMode != decision.effectiveChromaMode
+                || currentDecision.effectiveAutoCropLetterbox != decision.effectiveAutoCropLetterbox
+                || currentDecision.effectiveFineTune != decision.effectiveFineTune
+                || currentDecision.nativeHDRHandling != decision.nativeHDRHandling
                 || currentDecision.bypassReason != decision.bypassReason
             currentDecision = decision
             publishRuntimeDecisionAsync(decision)
+            publishTelemetry()
             if renderStateChanged && decision.isRenderingMetal {
                 needsRedraw = true
             }
@@ -499,11 +541,10 @@ public final class VideoEnhancementSession {
         return decision
     }
 
-    /// Lightweight display-link tick:
-    /// - O(1) fast path when paused with no pending redraw (zero CPU/GPU waste).
-    /// - Drives both `CAMetalLayer` (SDR & native EDR HDR on iOS/macOS) and tvOS HLG PTS submission.
     public func tickDisplayLink() {
-        guard isViewVisible, store.hasAnyRequestedEnhancement else {
+        let wantsAny = store.hasAnyRequestedEnhancement
+            || (detectedDynamicRange.isHDR && !isHDRDisplaySupported && store.hdrToneMappingForSDRDisplay)
+        guard isViewVisible, wantsAny else {
             if videoOutput?.suppressesPlayerRendering == true {
                 videoOutput?.suppressesPlayerRendering = false
             }
@@ -525,32 +566,39 @@ public final class VideoEnhancementSession {
             return
         }
 
-        // Fast idle exit when video is paused and user hasn't changed enhancement parameters.
         let isPlaying = (player?.rate ?? 0) > 0.001
         if !isPlaying && !needsRedraw && lastPixelBuffer != nil {
             return
         }
 
-        // tvOS HLG path uses a short lookahead (40ms) so native PTS scheduling never falls behind.
         let lookahead = currentDecision.usesSampleBufferDisplay ? 0.04 : 0.0
         let itemTime = output.itemTime(forHostTime: now + lookahead + max(0, videoOutputLeadSeconds))
         var grabbedNewFrame = false
         let currentItemSeconds = player?.currentItem?.currentTime().seconds ?? .nan
 
         func acceptDecodedBuffer(_ buffer: CVPixelBuffer, displayTime: CMTime, fallbackTime: CMTime) {
-            let hdr = MetalVideoEnhancer.isHDR(pixelBuffer: buffer)
+            let pbFormat = HDRFormatInspector.inspect(pixelBuffer: buffer)
             let sizeChanged = lastPixelBuffer.map {
                 CVPixelBufferGetWidth($0) != CVPixelBufferGetWidth(buffer)
                     || CVPixelBufferGetHeight($0) != CVPixelBufferGetHeight(buffer)
             } ?? true
-            if hdr != detectedHDR { detectedHDR = hdr }
+            // Preserve richer format-description Dolby Vision profile if already detected on the asset track.
+            let hdrChanged: Bool
+            if case .dolbyVision = detectedDynamicRange {
+                hdrChanged = false
+            } else if pbFormat != detectedDynamicRange {
+                detectedDynamicRange = pbFormat
+                hdrChanged = true
+            } else {
+                hdrChanged = false
+            }
             lastPixelBuffer = buffer
             let resolvedTime = displayTime.isValid ? displayTime : fallbackTime
             lastRenderedItemTime = resolvedTime
             let freshnessSeconds = currentItemSeconds.isFinite ? currentItemSeconds : resolvedTime.seconds
             frameFreshnessWatchdog.recordFrameDelivered(mediaTime: freshnessSeconds)
             grabbedNewFrame = true
-            if hdr || sizeChanged {
+            if hdrChanged || sizeChanged {
                 _ = evaluateDecision()
             }
         }
@@ -589,8 +637,6 @@ public final class VideoEnhancementSession {
                     }
                 }
             case .fallbackToNativeLayer:
-                // Immediately release native AVPlayerLayer rendering so audio-playing video-freeze
-                // never traps the user on a stale Metal/SampleBuffer frame.
                 if videoOutput?.suppressesPlayerRendering == true {
                     videoOutput?.suppressesPlayerRendering = false
                 }
@@ -622,7 +668,6 @@ public final class VideoEnhancementSession {
         let showOriginal = store.isHoldingOriginal
 
         if currentDecision.usesSampleBufferDisplay {
-            // tvOS HLG HDR: single-pass fused P010 pack + native AVSampleBufferDisplayLayer PTS scheduling.
             if let timebase = attachedItem?.timebase, displayLayer.controlTimebase !== timebase {
                 displayLayer.controlTimebase = timebase
             }
@@ -642,13 +687,19 @@ public final class VideoEnhancementSession {
                 drawableSize: drawableSize,
                 gravity: videoGravity,
                 preset: decision.effectivePreset,
+                engine: decision.effectiveEngine,
                 modelTier: decision.modelTier,
-                debandingEnabled: decision.effectiveDebanding,
+                debandStrength: decision.effectiveDebandStrength,
                 colorStyle: decision.effectiveColorStyle,
                 hdrStrength: decision.effectiveHDRStrength,
+                antiRingingEnabled: decision.effectiveAntiRinging,
+                chromaMode: decision.effectiveChromaMode,
+                fineTune: decision.effectiveFineTune,
+                attachDolbyVisionMetadata: decision.effectiveDolbyVisionMetadata,
+                nominalFPS: Float(nominalSourceFPS),
                 splitPosition: split,
                 showOriginal: showOriginal
-            ) { [weak self] hlgBuffer, gpuMs in
+            ) { [weak self] hlgBuffer, gpuMs, dvAttached in
                 nonisolated(unsafe) let packedBuffer = hlgBuffer
                 Task { @MainActor [weak self] in
                     guard let self,
@@ -657,6 +708,7 @@ public final class VideoEnhancementSession {
                           self.currentDecision.usesSampleBufferDisplay,
                           let packedBuffer
                     else { return }
+                    self.lastDVMetadataAttached = dvAttached
                     self.enqueueHLGSampleBuffer(
                         packedBuffer,
                         pts: pts,
@@ -673,7 +725,7 @@ public final class VideoEnhancementSession {
             return
         }
 
-        // Unified CAMetalLayer path (iOS & macOS SDR + native EDR HDR, tvOS SDR).
+        // Unified CAMetalLayer path (iOS/macOS SDR 10-bit P3 + native EDR HDR + native HDR dynamic TM; tvOS 10-bit P3 SDR).
         guard let metalLayer else { return }
         let decision = currentDecision
         let enqueued = enhancer.enqueueRender(
@@ -681,12 +733,19 @@ public final class VideoEnhancementSession {
             to: metalLayer,
             gravity: videoGravity,
             preset: decision.effectivePreset,
+            engine: decision.effectiveEngine,
             modelTier: decision.modelTier,
-            debandingEnabled: decision.effectiveDebanding,
+            debandStrength: decision.effectiveDebandStrength,
             colorStyle: decision.effectiveColorStyle,
             sdrToHDR: decision.effectiveSDRToHDR,
             hdrStrength: decision.effectiveHDRStrength,
             edrHeadroom: currentEDRHeadroom,
+            antiRingingEnabled: decision.effectiveAntiRinging,
+            chromaMode: decision.effectiveChromaMode,
+            autoCropLetterbox: decision.effectiveAutoCropLetterbox,
+            fineTune: decision.effectiveFineTune,
+            temporalDenoiseEnabled: decision.effectiveTemporalDenoise,
+            nativeHDRHandling: decision.nativeHDRHandling,
             splitPosition: split,
             showOriginal: showOriginal,
             onPresented: { [weak self] presented in
@@ -712,9 +771,11 @@ public final class VideoEnhancementSession {
                     }
                 }
             },
-            onGPUMetrics: { [weak self] gpuMs in
+            onFrameStats: { [weak self] stats in
                 Task { @MainActor [weak self] in
-                    self?.recordGPUMilliseconds(gpuMs)
+                    guard let self else { return }
+                    self.lastFrameStats = stats
+                    self.recordGPUMilliseconds(stats.gpuMilliseconds)
                 }
             }
         )
@@ -723,28 +784,26 @@ public final class VideoEnhancementSession {
         }
     }
 
-    /// Captures the currently displayed enhanced frame as a `CGImage` asynchronously off `@MainActor`.
     public func captureEnhancedCGImageAsync() async -> CGImage? {
         guard currentDecision.isRenderingMetal, let enhancer else { return nil }
         let pb = lastPixelBuffer ?? displayLayer.sampleBufferRenderer.displayedPixelBuffer()
         guard let pixelBuffer = pb else { return nil }
         let split: Float? = store.compareSplitEnabled ? Float(min(max(store.splitPosition, 0.02), 0.98)) : nil
-        let preset = currentDecision.effectivePreset
-        let tier = currentDecision.modelTier
-        let deband = currentDecision.effectiveDebanding
-        let style = currentDecision.effectiveColorStyle
-        let hdr = currentDecision.effectiveSDRToHDR
-        let hdrStrength = currentDecision.effectiveHDRStrength
+        let decision = currentDecision
         let showOriginal = store.isHoldingOriginal
         return await withCheckedContinuation { continuation in
             enhancer.processToCGImage(
                 pixelBuffer: pixelBuffer,
-                preset: preset,
-                modelTier: tier,
-                debandingEnabled: deband,
-                colorStyle: style,
-                sdrToHDR: hdr,
-                hdrStrength: hdrStrength,
+                preset: decision.effectivePreset,
+                modelTier: decision.modelTier,
+                debandStrength: decision.effectiveDebandStrength,
+                colorStyle: decision.effectiveColorStyle,
+                sdrToHDR: decision.effectiveSDRToHDR,
+                hdrStrength: decision.effectiveHDRStrength,
+                antiRingingEnabled: decision.effectiveAntiRinging,
+                chromaMode: decision.effectiveChromaMode,
+                fineTune: decision.effectiveFineTune,
+                nativeHDRHandling: decision.nativeHDRHandling,
                 splitPosition: split,
                 showOriginal: showOriginal
             ) { image in
@@ -753,20 +812,24 @@ public final class VideoEnhancementSession {
         }
     }
 
-    /// Synchronous screenshot capture helper.
     public func captureEnhancedCGImage() -> CGImage? {
         guard currentDecision.isRenderingMetal, let enhancer else { return nil }
         let pb = lastPixelBuffer ?? displayLayer.sampleBufferRenderer.displayedPixelBuffer()
         guard let pixelBuffer = pb else { return nil }
         let split: Float? = store.compareSplitEnabled ? Float(min(max(store.splitPosition, 0.02), 0.98)) : nil
+        let decision = currentDecision
         return enhancer.processToCGImage(
             pixelBuffer: pixelBuffer,
-            preset: currentDecision.effectivePreset,
-            modelTier: currentDecision.modelTier,
-            debandingEnabled: currentDecision.effectiveDebanding,
-            colorStyle: currentDecision.effectiveColorStyle,
-            sdrToHDR: currentDecision.effectiveSDRToHDR,
-            hdrStrength: currentDecision.effectiveHDRStrength,
+            preset: decision.effectivePreset,
+            modelTier: decision.modelTier,
+            debandStrength: decision.effectiveDebandStrength,
+            colorStyle: decision.effectiveColorStyle,
+            sdrToHDR: decision.effectiveSDRToHDR,
+            hdrStrength: decision.effectiveHDRStrength,
+            antiRingingEnabled: decision.effectiveAntiRinging,
+            chromaMode: decision.effectiveChromaMode,
+            fineTune: decision.effectiveFineTune,
+            nativeHDRHandling: decision.nativeHDRHandling,
             splitPosition: split,
             showOriginal: store.isHoldingOriginal
         )
@@ -787,9 +850,39 @@ public final class VideoEnhancementSession {
             layer.colorspace = CGColorSpace(name: CGColorSpace.displayP3)
         }
         #else
-        layer.pixelFormat = .bgra8Unorm
-        layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        // tvOS v3 upgrade: 10-bit Display P3 SDR swapchain preserves 10-bit anime & debanding gradients!
+        layer.pixelFormat = .bgr10a2Unorm
+        layer.colorspace = CGColorSpace(name: CGColorSpace.displayP3)
         #endif
+    }
+
+    private func ensureLegibleOutput(on item: AVPlayerItem) {
+        if let existing = legibleOutput, item.outputs.contains(where: { $0 === existing }) {
+            return
+        }
+        removeLegibleOutputIfAttached()
+        let output = AVPlayerItemLegibleOutput(mediaSubtypesForNativeRepresentation: [])
+        output.suppressesPlayerRendering = true
+        let proxy = LegibleSubtitleDelegateProxy { [weak self] text in
+            Task { @MainActor [weak self] in
+                self?.activeSoftSubtitleText = text
+            }
+        }
+        output.setDelegate(proxy, queue: .main)
+        item.add(output)
+        legibleOutput = output
+        legibleDelegate = proxy
+    }
+
+    private func removeLegibleOutputIfAttached() {
+        if let output = legibleOutput, let item = attachedItem {
+            output.suppressesPlayerRendering = false
+            if item.outputs.contains(where: { $0 === output }) {
+                item.remove(output)
+            }
+        }
+        legibleOutput = nil
+        legibleDelegate = nil
     }
 
     private func enqueueHLGSampleBuffer(
@@ -846,6 +939,48 @@ public final class VideoEnhancementSession {
         }
     }
 
+    private func publishTelemetry() {
+        var t = VideoEnhancementTelemetry()
+        t.sourceFormat = detectedDynamicRange
+        if let pb = lastPixelBuffer {
+            t.sourceSize = CGSize(width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb))
+        } else if let sz = player?.currentItem?.presentationSize, sz.width > 0 {
+            t.sourceSize = sz
+        }
+        t.drawableSize = metalLayer?.drawableSize ?? .zero
+        t.gpuMilliseconds = publishedGPUMs
+        t.edrHeadroom = currentEDRHeadroom
+        t.isPrecompiledLibrary = enhancer?.isPrecompiledLibrary ?? false
+
+        if currentDecision.isActive {
+            t.activeEngineName = lastFrameStats?.activeEngineLabel ?? currentDecision.effectiveEngine.compactTitle
+            if currentDecision.usesSampleBufferDisplay {
+                t.outputPipelineName = lastDVMetadataAttached ? "10-bit BT.2020 HLG + DV 8.4" : "10-bit BT.2020 HLG"
+            } else if currentDecision.usesEDRMetalLayer {
+                t.outputPipelineName = "16F Extended Display P3 (EDR)"
+            } else if currentDecision.nativeHDRHandling == .dynamicToneMapToSDR {
+                t.outputPipelineName = "BT.2390 动态映射 · 10-bit P3"
+            } else {
+                t.outputPipelineName = "10-bit Display P3"
+            }
+            t.detectedPeakNits = lastFrameStats?.detectedPeakNits ?? 203.0
+            t.isTemporalDenoiseActive = lastFrameStats?.temporalDenoiseUsed ?? false
+            t.isDolbyVisionMetadataActive = lastDVMetadataAttached
+            t.activeCropY = lastFrameStats?.cropY ?? 0
+            t.activeCropX = lastFrameStats?.cropX ?? 0
+        } else {
+            t.activeEngineName = "原生直出"
+            t.outputPipelineName = "AVPlayer 硬件直通"
+        }
+
+        if store.telemetry != t {
+            let target = store
+            DispatchQueue.main.async {
+                target.telemetry = t
+            }
+        }
+    }
+
     private func recordGPUMilliseconds(_ gpuMs: Double) {
         guard isActiveSession else { return }
         if let prev = smoothedGPUMs {
@@ -859,10 +994,11 @@ public final class VideoEnhancementSession {
             : (smoothedGPUMs ?? gpuMs).rounded()
         let shouldPublishTelemetry =
             publishedGPUMs == nil
-            || (now - lastGPUMsPublishTime >= 3.0 && abs(quantized - (publishedGPUMs ?? -999)) >= 0.5)
+            || (now - lastGPUMsPublishTime >= 2.0 && abs(quantized - (publishedGPUMs ?? -999)) >= 0.4)
         if shouldPublishTelemetry {
             publishedGPUMs = quantized
             lastGPUMsPublishTime = now
+            publishTelemetry()
         }
         let downgraded = watchdog.recordFrame(durationMilliseconds: gpuMs)
         if downgraded || shouldPublishTelemetry {
@@ -882,6 +1018,8 @@ public final class VideoEnhancementSession {
     private func syncCurrentItem() {
         let currentItem = player?.currentItem
         if currentItem !== attachedItem {
+            removeLegibleOutputIfAttached()
+            activeSoftSubtitleText = nil
             videoOutput?.suppressesPlayerRendering = false
             attachedItem = currentItem
             lastPixelBuffer = nil
@@ -889,11 +1027,14 @@ public final class VideoEnhancementSession {
             lastHLGEnqueuedTime = .invalid
             hasPresentedActiveFrame = false
             frameFreshnessWatchdog.reset()
-            detectedHDR = false
+            enhancer?.markTemporalDiscontinuity()
+            detectedDynamicRange = .sdr8Bit
             detectedProtectedContent = false
             cachedLegibleGroup = nil
             activeFormatDescription = nil
             nominalSourceFPS = 24.0
+            lastDVMetadataAttached = false
+            lastFrameStats = nil
             itemMetadataTask?.cancel()
             itemMetadataTask = nil
             if let timeJumpObserver {
@@ -916,6 +1057,7 @@ public final class VideoEnhancementSession {
                         guard let self else { return }
                         self.lastHLGEnqueuedTime = .invalid
                         self.frameFreshnessWatchdog.reset()
+                        self.enhancer?.markTemporalDiscontinuity()
                         self.needsRedraw = true
                         if self.currentDecision.usesSampleBufferDisplay {
                             self.displayLayer.sampleBufferRenderer.flush()
@@ -925,16 +1067,17 @@ public final class VideoEnhancementSession {
                 itemMetadataTask = Task { [weak self, weak currentItem] in
                     let isProtected = (try? await asset.load(.hasProtectedContent)) ?? false
                     let legibleGroup = try? await asset.loadMediaSelectionGroup(for: .legible)
-                    let isAssetHDR = await Self.assetContainsHDR(asset)
+                    let dynamicRange = await Self.assetDynamicRange(asset)
                     let nominalFPS = await Self.assetNominalFPS(asset)
                     guard !Task.isCancelled else { return }
                     await MainActor.run {
                         guard let self, let currentItem, self.attachedItem === currentItem else { return }
                         self.detectedProtectedContent = isProtected
                         self.cachedLegibleGroup = legibleGroup
-                        if isAssetHDR { self.detectedHDR = true }
+                        self.detectedDynamicRange = dynamicRange
                         if let nominalFPS, nominalFPS > 10 { self.nominalSourceFPS = nominalFPS }
                         _ = self.evaluateDecision()
+                        self.publishTelemetry()
                     }
                 }
             }
@@ -944,7 +1087,9 @@ public final class VideoEnhancementSession {
             videoOutput = nil
             return
         }
-        if store.hasAnyRequestedEnhancement {
+        let needsVideoOutput = store.hasAnyRequestedEnhancement
+            || (detectedDynamicRange.isHDR && !isHDRDisplaySupported && store.hdrToneMappingForSDRDisplay)
+        if needsVideoOutput {
             if videoOutput == nil || !currentItem.outputs.contains(where: { $0 === videoOutput }) {
                 videoOutput = VideoEnhancementOutputRegistry.ensureVideoOutput(on: currentItem)
             }
@@ -969,28 +1114,24 @@ public final class VideoEnhancementSession {
         return Double(rate)
     }
 
-    private static func assetContainsHDR(_ asset: AVAsset) async -> Bool {
-        if let tracks = try? await asset.loadTracks(withMediaCharacteristic: .containsHDRVideo),
-           !tracks.isEmpty {
-            return true
-        }
+    private static func assetDynamicRange(_ asset: AVAsset) async -> VideoDynamicRangeFormat {
         if let videoTracks = try? await asset.loadTracks(withMediaType: .video) {
             for track in videoTracks {
                 if let formats = try? await track.load(.formatDescriptions) {
                     for format in formats {
-                        let transfer = CMFormatDescriptionGetExtension(
-                            format,
-                            extensionKey: kCMFormatDescriptionExtension_TransferFunction
-                        ) as? String
-                        if transfer == kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String
-                            || transfer == kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String {
-                            return true
+                        let inspected = HDRFormatInspector.inspect(formatDescription: format)
+                        if inspected != .sdr8Bit {
+                            return inspected
                         }
                     }
                 }
             }
         }
-        return false
+        if let tracks = try? await asset.loadTracks(withMediaCharacteristic: .containsHDRVideo),
+           !tracks.isEmpty {
+            return .hdr10
+        }
+        return .sdr8Bit
     }
 
     private static func hasActiveLegibleSubtitle(

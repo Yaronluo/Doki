@@ -169,10 +169,16 @@ public final class PlayerViewModel {
     }
 
     public func videoPresentationChanged(_ ready: Bool) {
-        guard ready, player.currentItem != nil else { return }
+        guard ready, let item = player.currentItem else { return }
         if !firstFrameSeen { DokiPerformance.signposter.emitEvent("First video frame") }
         firstFrameSeen = true
         stallEvaluator.firstFrameWaitSeconds = 0
+        if videoCodec == nil || audioCodec == nil {
+            Task { @MainActor [weak self, weak item] in
+                guard let self, let item, self.player.currentItem === item else { return }
+                await self.inspectMediaTracks(for: item)
+            }
+        }
     }
 
     public func setSceneActive(_ active: Bool) {
@@ -242,8 +248,15 @@ public final class PlayerViewModel {
     @ObservationIgnored private var cachedLegibleGroup: AVMediaSelectionGroup?
     public var videoCodec: String?
     public var videoFPS: Double?
+    public var videoHDRFormatBadge: String?
+    public var videoColorSpaceLabel: String?
     public var audioCodec: String?
     public var audioTrackCount: Int = 0
+    public var audioChannelCount: Int = 0
+    public var audioChannelLayoutLabel: String?
+    public var isDolbyAtmos: Bool = false
+    public var isMultichannelAudio: Bool = false
+    public var audioTapBypassedForSpatialProtection: Bool = false
     public var lastMediaErrorLogSummary: String?
     public var proxyAdsRemoved: Int = 0
     public var usingProxy: Bool = false
@@ -477,8 +490,15 @@ public final class PlayerViewModel {
             self.onVideoFreezeRecovered = onVideoFreezeRecovered
             self.videoCodec = nil
             self.videoFPS = nil
+            self.videoHDRFormatBadge = nil
+            self.videoColorSpaceLabel = nil
             self.audioCodec = nil
             self.audioTrackCount = 0
+            self.audioChannelCount = 0
+            self.audioChannelLayoutLabel = nil
+            self.isDolbyAtmos = false
+            self.isMultichannelAudio = false
+            self.audioTapBypassedForSpatialProtection = false
             self.lastMediaErrorLogSummary = nil
             self.proxyAdsRemoved = 0
             self.usingProxy = false
@@ -818,9 +838,17 @@ public final class PlayerViewModel {
         audioProcessor.updateConfiguration(config)
         guard let item = player.currentItem else {
             audioTapActive = false
+            audioTapBypassedForSpatialProtection = false
             return
         }
-        if config.requiresAudioTap, !cachedAudioTracks.isEmpty {
+        // Apply Apple Spatial Audio policy on all three platforms (macOS 11+, iOS 14+, tvOS 15+).
+        item.allowedAudioSpatializationFormats = config.spatialization.avSpatializationFormats
+
+        // Protect native Dolby Atmos / 5.1 / 7.1 multichannel passthrough & Spatial Audio:
+        // attaching MTAudioProcessingTap downmixes or strips Atmos object metadata!
+        let shouldProtectSpatial = config.protectMultichannelPassthrough && (isDolbyAtmos || isMultichannelAudio)
+        if config.requiresAudioTap, !cachedAudioTracks.isEmpty, !shouldProtectSpatial {
+            audioTapBypassedForSpatialProtection = false
             if item.audioMix == nil {
                 if let mix = AudioMixTapBuilder.makeAudioMix(for: cachedAudioTracks, processor: audioProcessor) {
                     item.audioMix = mix
@@ -834,6 +862,7 @@ public final class PlayerViewModel {
         } else {
             if item.audioMix != nil { item.audioMix = nil }
             audioTapActive = false
+            audioTapBypassedForSpatialProtection = config.requiresAudioTap && shouldProtectSpatial
         }
     }
 
@@ -1293,6 +1322,13 @@ public final class PlayerViewModel {
         cachedVideoItemTrack = nil
         cachedVideoItemOwner = nil
         audioTapActive = false
+        audioTapBypassedForSpatialProtection = false
+        videoHDRFormatBadge = nil
+        videoColorSpaceLabel = nil
+        audioChannelCount = 0
+        audioChannelLayoutLabel = nil
+        isDolbyAtmos = false
+        isMultichannelAudio = false
         abLoop.clear()
         sleepTimer.restoreVolumeIfNeeded(on: player)
         isProgressiveMP4 = false
@@ -1693,7 +1729,20 @@ public final class PlayerViewModel {
             lastAccessLogSampleAt = now
             let events = item.accessLog()?.events ?? []
             cachedAccessLogBytes = events.reduce(Int64(0)) { $0 + max(0, $1.numberOfBytesTransferred) }
-            cachedAccessLogBitrate = events.last?.observedBitrate
+            if let lastEvent = events.last {
+                let indicated = lastEvent.indicatedAverageBitrate > 0
+                    ? lastEvent.indicatedAverageBitrate
+                    : lastEvent.indicatedBitrate
+                if indicated > 0 {
+                    cachedAccessLogBitrate = indicated
+                } else if lastEvent.segmentsDownloadedDuration > 0 && lastEvent.numberOfBytesTransferred > 0 {
+                    cachedAccessLogBitrate = Double(lastEvent.numberOfBytesTransferred) * 8.0 / lastEvent.segmentsDownloadedDuration
+                } else if !usingProxy && lastEvent.observedBitrate > 0 && lastEvent.observedBitrate < 120_000_000 {
+                    cachedAccessLogBitrate = lastEvent.observedBitrate
+                } else {
+                    cachedAccessLogBitrate = nil
+                }
+            }
             let dropped = events.reduce(0) { $0 + max(0, $1.numberOfDroppedVideoFrames) }
             cachedAccessLogDroppedFrames = dropped
             if droppedVideoFrames != dropped {
@@ -1890,7 +1939,10 @@ public final class PlayerViewModel {
 
     private func inspectMediaTracks(for item: AVPlayerItem) async {
         do {
-            let tracks = try await item.asset.load(.tracks)
+            var tracks = try await item.asset.load(.tracks)
+            if tracks.isEmpty {
+                tracks = item.tracks.compactMap(\.assetTrack)
+            }
             if let videoTrack = tracks.first(where: { $0.mediaType == .video }) {
                 let nominalFPS = try await videoTrack.load(.nominalFrameRate)
                 if nominalFPS.isFinite, nominalFPS > 0 {
@@ -1900,16 +1952,29 @@ public final class PlayerViewModel {
                 if let desc = descriptions.first {
                     let subType = CMFormatDescriptionGetMediaSubType(desc)
                     videoCodec = Self.codecDisplayName(for: subType)
+                    let hdrSpec = Self.inspectVideoDynamicRange(desc)
+                    videoHDRFormatBadge = hdrSpec.badge
+                    videoColorSpaceLabel = hdrSpec.colorSpace
                 }
             }
+            if videoFPS == nil, let liveFPS = liveRenderedVideoFrameRate(for: item), liveFPS > 1 {
+                videoFPS = liveFPS
+            }
             let audioTracks = tracks.filter { $0.mediaType == .audio }
-            audioTrackCount = audioTracks.count
-            cachedAudioTracks = audioTracks
+            if !audioTracks.isEmpty {
+                audioTrackCount = audioTracks.count
+                cachedAudioTracks = audioTracks
+            }
             if let audioTrack = audioTracks.first {
                 let audioDescs = try await audioTrack.load(.formatDescriptions)
                 if let desc = audioDescs.first {
                     let subType = CMFormatDescriptionGetMediaSubType(desc)
-                    audioCodec = Self.audioCodecDisplayName(for: subType)
+                    let audioSpec = Self.inspectAudioSpec(desc, fourCC: subType)
+                    audioCodec = audioSpec.codecLabel
+                    audioChannelCount = audioSpec.channelCount
+                    audioChannelLayoutLabel = audioSpec.layoutLabel
+                    isDolbyAtmos = audioSpec.isAtmos
+                    isMultichannelAudio = audioSpec.isMultichannel
                 }
             }
             let audible = try? await item.asset.loadMediaSelectionGroup(for: .audible)
@@ -1985,6 +2050,109 @@ public final class PlayerViewModel {
         }
     }
 
+    private static func inspectVideoDynamicRange(_ desc: CMFormatDescription) -> (badge: String?, colorSpace: String?) {
+        let subType = CMFormatDescriptionGetMediaSubType(desc)
+        let bytes: [UInt8] = [
+            UInt8((subType >> 24) & 0xff),
+            UInt8((subType >> 16) & 0xff),
+            UInt8((subType >> 8) & 0xff),
+            UInt8(subType & 0xff),
+        ]
+        let fourCC = String(decoding: bytes, as: UTF8.self)
+        let exts = (CMFormatDescriptionGetExtensions(desc) as? [String: Any]) ?? [:]
+        let atoms = exts[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String] as? [String: Any]
+        let hasDVAtom = atoms?["dvcC"] != nil || atoms?["dvvC"] != nil || atoms?["dvwC"] != nil
+        let transfer = exts[kCMFormatDescriptionExtension_TransferFunction as String] as? String
+        let primaries = exts[kCMFormatDescriptionExtension_ColorPrimaries as String] as? String
+        let bits = (exts[kCMFormatDescriptionExtension_BitsPerComponent as String] as? Int) ?? 8
+
+        let colorSpace: String?
+        if primaries == (kCMFormatDescriptionColorPrimaries_ITU_R_2020 as String) {
+            colorSpace = "BT.2020"
+        } else if primaries == (kCMFormatDescriptionColorPrimaries_P3_D65 as String) {
+            colorSpace = "Display P3"
+        } else if primaries == (kCMFormatDescriptionColorPrimaries_ITU_R_709_2 as String) {
+            colorSpace = "BT.709"
+        } else {
+            colorSpace = nil
+        }
+
+        if fourCC == "dvh1" || fourCC == "dvhe" || fourCC == "dvav" || fourCC == "dva1" || hasDVAtom {
+            if let dvData = (atoms?["dvcC"] ?? atoms?["dvvC"] ?? atoms?["dvwC"]) as? Data, dvData.count >= 4 {
+                let profile = Int((dvData[2] >> 1) & 0x7f)
+                let compat = Int((dvData[3] >> 4) & 0x0f)
+                if profile == 5 { return ("Dolby Vision P5", colorSpace ?? "BT.2020") }
+                if profile == 8 && compat == 4 { return ("Dolby Vision 8.4", colorSpace ?? "BT.2020") }
+                if profile == 8 { return ("Dolby Vision 8.\(compat)", colorSpace ?? "BT.2020") }
+                if profile > 0 { return ("Dolby Vision P\(profile)", colorSpace ?? "BT.2020") }
+            }
+            return ("Dolby Vision", colorSpace ?? "BT.2020")
+        }
+        if transfer == (kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String) {
+            if atoms?["hdr+"] != nil { return ("HDR10+", colorSpace ?? "BT.2020") }
+            return ("HDR10", colorSpace ?? "BT.2020")
+        }
+        if transfer == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String) {
+            return ("HLG HDR", colorSpace ?? "BT.2020")
+        }
+        if bits >= 10 {
+            return ("SDR 10-bit", colorSpace ?? "BT.709")
+        }
+        return (nil, colorSpace)
+    }
+
+    private static func inspectAudioSpec(
+        _ desc: CMFormatDescription,
+        fourCC: FourCharCode
+    ) -> (codecLabel: String, channelCount: Int, layoutLabel: String?, isAtmos: Bool, isMultichannel: Bool) {
+        let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee
+        let channels = Int(asbd?.mChannelsPerFrame ?? 0)
+        // Inspect AudioChannelLayout & codec tags for Dolby Atmos (EC-3 JOC / AC-4 / HOA / >6ch objects)
+        var layoutSize: Int = 0
+        let layoutPtr = CMAudioFormatDescriptionGetChannelLayout(desc, sizeOut: &layoutSize)
+        let layoutTag = layoutPtr?.pointee.mChannelLayoutTag ?? 0
+        let isEAC3OrAC4 = (fourCC == kAudioFormatEnhancedAC3 || fourCC == FourCharCode(0x61632d34)) // 'ac-4'
+        var isAtmos = false
+        if isEAC3OrAC4 {
+            // CoreAudio tags E-AC-3 JOC (Atmos) with object/Atmos channel layout tags or magic cookie JOC flag
+            var cookieSize: Int = 0
+            if let cookiePtr = CMAudioFormatDescriptionGetMagicCookie(desc, sizeOut: &cookieSize), cookieSize >= 6 {
+                let bytes = UnsafeRawBufferPointer(start: cookiePtr, count: cookieSize)
+                // EC3SpecificBox (`dec3`) carries `flag_ec3_extension_type_a` (JOC / Atmos) in trailing bytes
+                if cookieSize >= 8 && (bytes[cookieSize - 2] & 0x01) != 0 {
+                    isAtmos = true
+                }
+            }
+            if layoutTag == kAudioChannelLayoutTag_Atmos_5_1_2
+                || layoutTag == kAudioChannelLayoutTag_Atmos_5_1_4
+                || layoutTag == kAudioChannelLayoutTag_Atmos_7_1_2
+                || layoutTag == kAudioChannelLayoutTag_Atmos_7_1_4
+                || layoutTag == kAudioChannelLayoutTag_Atmos_9_1_6
+                || channels >= 8
+            {
+                isAtmos = true
+            }
+        }
+        let isMultichannel = channels > 2 || isAtmos
+        let layoutLabel: String?
+        if isAtmos {
+            layoutLabel = "Dolby Atmos"
+        } else if channels >= 8 {
+            layoutLabel = "7.1 环绕"
+        } else if channels >= 6 {
+            layoutLabel = "5.1 环绕"
+        } else if channels == 2 {
+            layoutLabel = "2.0 立体声"
+        } else if channels == 1 {
+            layoutLabel = "1.0 单声道"
+        } else {
+            layoutLabel = nil
+        }
+        let baseCodec = Self.audioCodecDisplayName(for: fourCC)
+        let codecLabel = isAtmos ? "Dolby Atmos (E-AC-3)" : baseCodec
+        return (codecLabel, channels, layoutLabel, isAtmos, isMultichannel)
+    }
+
     private static func audioCodecDisplayName(for fourCC: FourCharCode) -> String {
         switch fourCC {
         case kAudioFormatMPEG4AAC: return "AAC"
@@ -2015,6 +2183,7 @@ public final class PlayerViewModel {
         case kCMVideoCodecType_AV1: return "AV1"
         case kCMVideoCodecType_VP9: return "VP9"
         case kCMVideoCodecType_MPEG4Video: return "MPEG-4"
+        case FourCharCode(0x64766831), FourCharCode(0x64766865): return "Dolby Vision HEVC"
         default:
             let bytes: [UInt8] = [
                 UInt8((fourCC >> 24) & 0xff),

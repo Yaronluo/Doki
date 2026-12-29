@@ -241,8 +241,12 @@ struct SharedSourceSettingsView: View {
                 Toggle("4K 原片或小窗自动直出", isOn: $enhanceStore.skipWhenUnneeded)
                     .accessibilityIdentifier("video-enhance-skip-unneeded")
 
-                Toggle("动漫去色带（Deband）", isOn: $enhanceStore.debandingEnabled)
-                    .accessibilityIdentifier("video-enhance-deband-toggle")
+                Picker("动漫去色带（Deband）", selection: $enhanceStore.debandStrength) {
+                    ForEach(DebandStrength.allCases) { level in
+                        Text(level.title).tag(level)
+                    }
+                }
+                .accessibilityIdentifier("video-enhance-deband-toggle")
 
                 Picker("色彩风格", selection: $enhanceStore.colorStyle) {
                     ForEach(VideoColorStyle.allCases) { style in
@@ -263,6 +267,15 @@ struct SharedSourceSettingsView: View {
                     .accessibilityIdentifier("video-enhance-hdr-strength-picker")
                 }
 
+                Toggle("SDR 屏幕播放 HDR 片源时动态色调映射（BT.2390）", isOn: $enhanceStore.hdrToneMappingForSDRDisplay)
+                Toggle("边缘抗振铃 / 去白边（De-Halo）", isOn: $enhanceStore.antiRingingEnabled)
+                Picker("色度重建质量（4:2:0）", selection: $enhanceStore.chromaMode) {
+                    ForEach(ChromaUpscaleMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                Toggle("自动裁切影院黑边", isOn: $enhanceStore.autoCropLetterbox)
+
                 SharedAudioEnhancementSettingsRows()
 
                 Toggle("自动温控与掉帧降档", isOn: $enhanceStore.autoThermalProtection)
@@ -270,7 +283,7 @@ struct SharedSourceSettingsView: View {
             } header: {
                 Text("本机画质增强")
             } footer: {
-                Text("仅保存在本机，不会跨端同步。轻锐清晰、去色带、色彩与 EDR HDR 全部单 Pass 融合，零额外显存且自动按分辨率路由；无 HDR 余量的屏幕（如内置 SDR 屏）会自动跳过 HDR，遇到原生 HDR 片源、画中画、隔空播放、悬浮小窗、低电量或内封软字幕时自动回落原画。")
+                Text("仅保存在本机，不会跨端同步。智能自动按源分辨率路由 ArtCNN Winograd / Apple 神经超分 / MetalFX / 单 Pass 融合；内封软字幕已解耦渲染不再中断画质增强；无 HDR 余量的屏幕会自动对原生 HDR 片源启用动态 BT.2390 色调映射，画中画、隔空播放与低电量时自动回落原画。")
             }
 
             Section("高级导入") {
@@ -2211,6 +2224,19 @@ struct SharedAudioEnhancementSettingsRows: View {
         Text(audioStore.mode.subtitle)
             .font(.caption)
             .foregroundStyle(.secondary)
+
+        Picker("Apple 空间音频", selection: $audioStore.spatialization) {
+            ForEach(AudioSpatializationPreference.allCases) { pref in
+                Text(pref.title).tag(pref)
+            }
+        }
+        .accessibilityIdentifier("audio-spatialization-picker")
+
+        Toggle("响度均衡（EBU R128）", isOn: $audioStore.autoLoudnessNormalization)
+            .accessibilityIdentifier("audio-loudness-toggle")
+
+        Toggle("杜比全景声 / 多声道原生直通保护", isOn: $audioStore.protectMultichannelPassthrough)
+            .accessibilityIdentifier("audio-protect-multichannel-toggle")
 
         #if os(macOS)
         LabeledContent("音量额外增益") {

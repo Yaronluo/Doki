@@ -99,5 +99,19 @@ struct PlaybackEnhancementCoordinatorsTests {
 
         vm.applyAudioEnhancement(AudioEnhancementConfiguration(mode: .standard, gain: 1.0, syncOffsetMs: -120))
         #expect(abs(vm.audioVideoLeadSeconds - 0.12) < 0.001)
+
+        // ASS external subtitle loads cleanly through PlayerViewModel
+        let assOK = vm.loadExternalSubtitle(
+            data: Data("[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:03.50,Default,,0,0,0,,{\\an2}ASS测试\\N第二行\n".utf8),
+            fileName: "ep01.ass"
+        )
+        #expect(assOK)
+        #expect(vm.activeExternalSubtitleText(at: 2.0) == "ASS测试\n第二行")
+        vm.clearExternalSubtitle()
+
+        // Spatialization & multichannel protection fields initialize cleanly
+        #expect(!vm.isDolbyAtmos)
+        #expect(!vm.isMultichannelAudio)
+        #expect(!vm.audioTapBypassedForSpatialProtection)
     }
 }

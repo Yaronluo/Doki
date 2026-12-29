@@ -49,6 +49,9 @@ struct IOSPlayerScreen: View {
     @State private var audioStore = AudioEnhancementStore.shared
     @State private var scrubPreview = PlaybackScrubPreviewController()
     @State private var showSubtitleImporter = false
+    @State private var showNerdStats = false
+    @State private var showFineTuneSheet = false
+    @State private var softSubtitleText: String?
     @State private var enhanceMenuTick = 0
     @State private var loadedRouteID: UUID?
     @State private var autoNextTask: Task<Void, Never>?
@@ -782,6 +785,22 @@ struct IOSPlayerScreen: View {
                         .dokiToastOverlay(model: model)
                 }
             }
+            .sheet(isPresented: $showFineTuneSheet, onDismiss: scheduleControlsAutoHide) {
+                NavigationStack {
+                    ScrollView {
+                        VideoFineTunePanelView(
+                            store: enhanceStore,
+                            subjectID: activeRoute?.subjectID,
+                            onChanged: { enhanceMenuTick &+= 1 },
+                            onDismiss: { showFineTuneSheet = false }
+                        )
+                    }
+                    .navigationTitle("画质微调")
+                    .navigationBarTitleDisplayMode(.inline)
+                }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
             .fileImporter(
                 isPresented: $showSubtitleImporter,
                 allowedContentTypes: [.plainText, .data],
@@ -795,7 +814,7 @@ struct IOSPlayerScreen: View {
                     showGestureHUD("已载入外挂字幕「\(fileURL.lastPathComponent)」", icon: "captions.bubble")
                     enhanceMenuTick &+= 1
                 } else {
-                    showGestureHUD("未能解析该字幕（支持 .srt / .vtt）", icon: "exclamationmark.triangle")
+                    showGestureHUD("未能解析该字幕（支持 .srt / .vtt / .ass）", icon: "exclamationmark.triangle")
                 }
                 scheduleControlsAutoHide()
             }
@@ -1218,13 +1237,23 @@ struct IOSPlayerScreen: View {
                 platform: .iOS,
                 keepsMenuPresented: true,
                 includeSplitCompare: true,
-                onChanged: { enhanceMenuTick &+= 1 }
+                onChanged: { enhanceMenuTick &+= 1 },
+                subjectID: activeRoute?.subjectID,
+                onOpenFineTune: { showFineTuneSheet = true }
             ).make(),
             iosSkipMemorySubmenu(),
             iosAudioEnhancementSubmenu(),
             iosToolsAndLoopSubmenu(),
         ]
         actions.append(contentsOf: [
+            UIAction(
+                title: "专业影音仪表盘（Nerd Stats）",
+                image: UIImage(systemName: "waveform.path.ecg"),
+                state: showNerdStats ? .on : .off
+            ) { _ in
+                showNerdStats.toggle()
+                enhanceMenuTick &+= 1
+            },
             UIAction(
                 title: "双指轻点开关弹幕",
                 image: UIImage(systemName: "hand.tap"),
@@ -1303,12 +1332,14 @@ struct IOSPlayerScreen: View {
     }
 
     private func bottomBar(isLandscape: Bool) -> some View {
+        let hdrBadge = playerModel.videoHDRFormatBadge
+        let atmosBadge = playerModel.isDolbyAtmos ? "Dolby Atmos" : nil
         let enhanceBadge = enhanceStore.runtimeDecision.isActive
             ? enhanceStore.activeToolbarBadge
             : nil
         let loopBadge = playerModel.abLoop.badgeText
         let sleepBadge = playerModel.sleepTimer.statusBadge
-        let sourceText = [activeRoute?.sourceDisplayName, resolutionLabel, enhanceBadge, loopBadge, sleepBadge]
+        let sourceText = [activeRoute?.sourceDisplayName, resolutionLabel, hdrBadge, atmosBadge, enhanceBadge, loopBadge, sleepBadge]
             .compactMap { $0 }
             .filter { !$0.isEmpty }
             .joined(separator: " · ")
@@ -1488,10 +1519,16 @@ struct IOSPlayerScreen: View {
                 isPictureInPicture: pictureInPicture.isActive,
                 isVisible: !isClosing && !showsWaitOverlay && !pictureInPicture.isActive && scenePhase == .active,
                 preset: enhanceStore.preset,
-                debandingEnabled: enhanceStore.debandingEnabled,
+                debandStrength: enhanceStore.debandStrength,
                 colorStyle: enhanceStore.colorStyle,
                 sdrToHDR: enhanceStore.sdrToHDR,
                 hdrStrength: enhanceStore.hdrStrength,
+                hdrDynamicMetadataEnabled: enhanceStore.hdrDynamicMetadataEnabled,
+                hdrToneMappingForSDRDisplay: enhanceStore.hdrToneMappingForSDRDisplay,
+                antiRingingEnabled: enhanceStore.antiRingingEnabled,
+                chromaMode: enhanceStore.chromaMode,
+                autoCropLetterbox: enhanceStore.autoCropLetterbox,
+                fineTune: enhanceStore.fineTune,
                 videoOutputLeadSeconds: playerModel.audioVideoLeadSeconds,
                 compareSplitEnabled: enhanceStore.compareSplitEnabled,
                 splitPosition: enhanceStore.splitPosition,
@@ -1501,14 +1538,32 @@ struct IOSPlayerScreen: View {
                 },
                 onVideoFrameStalled: {
                     playerModel.reportExternalVideoFrameStall()
+                },
+                onSoftSubtitleChanged: { text in
+                    softSubtitleText = text
                 }
             )
             .allowsHitTesting(false)
 
-            if let extText = playerModel.activeExternalSubtitleText(at: playerModel.clock.currentTime) {
-                ExternalSubtitleOverlayView(text: extText, bottomPadding: showControls ? 96 : 36, fontSize: isLandscape ? 20 : 17)
+            if let subText = playerModel.activeExternalSubtitleText(at: playerModel.clock.currentTime) ?? softSubtitleText,
+               !subText.isEmpty {
+                ExternalSubtitleOverlayView(text: subText, bottomPadding: showControls ? 96 : 36, fontSize: isLandscape ? 20 : 17)
                     .frame(width: videoRect.width, height: videoRect.height)
                     .position(x: videoRect.midX, y: videoRect.midY)
+            }
+
+            if showNerdStats, !isClosing, !showsWaitOverlay {
+                PlayerNerdStatsOverlay(
+                    playerModel: playerModel,
+                    enhanceStore: enhanceStore,
+                    audioStore: audioStore,
+                    sourceName: activeRoute?.sourceDisplayName ?? "",
+                    reduceTransparency: reduceTransparency
+                )
+                .padding(.top, max(safeAreaInsets.top, 16) + 58)
+                .padding(.leading, max(safeAreaInsets.leading, 14) + 8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .allowsHitTesting(false)
             }
 
             if !isClosing, let timeline = currentTimeline {
@@ -2554,6 +2609,18 @@ struct IOSPlayerScreen: View {
     }
 
     private func iosAudioEnhancementSubmenu() -> UIMenu {
+        let statusTitle: String = if playerModel.audioTapBypassedForSpatialProtection {
+            "杜比/多声道原生空间音频直通保护中"
+        } else if playerModel.isDolbyAtmos {
+            "Dolby Atmos · \(audioStore.spatialization.compactTitle)"
+        } else {
+            "\(audioStore.mode.title) · \(String(format: "%.1f×", audioStore.gain))"
+        }
+        let statusAction = UIAction(
+            title: statusTitle,
+            image: UIImage(systemName: playerModel.isDolbyAtmos ? "hifispeaker.2.fill" : "waveform"),
+            attributes: [.disabled]
+        ) { _ in }
         let modeActions = AudioEnhancementMode.allCases.map { mode in
             UIAction(
                 title: mode.title,
@@ -2565,6 +2632,40 @@ struct IOSPlayerScreen: View {
                 playerModel.applyAudioEnhancement(audioStore.configuration)
                 enhanceMenuTick &+= 1
             }
+        }
+        let spatialActions = AudioSpatializationPreference.allCases.map { pref in
+            UIAction(
+                title: pref.title,
+                subtitle: pref.subtitle,
+                attributes: [.keepsMenuPresented],
+                state: audioStore.spatialization == pref ? .on : .off
+            ) { _ in
+                audioStore.spatialization = pref
+                playerModel.applyAudioEnhancement(audioStore.configuration)
+                enhanceMenuTick &+= 1
+            }
+        }
+        let loudnessAction = UIAction(
+            title: "响度均衡（EBU R128）",
+            subtitle: audioStore.autoLoudnessNormalization ? "自动拉平不同片源与对白响度" : "保持原始响度",
+            image: UIImage(systemName: "waveform.badge.magnifyingglass"),
+            attributes: [.keepsMenuPresented],
+            state: audioStore.autoLoudnessNormalization ? .on : .off
+        ) { _ in
+            audioStore.autoLoudnessNormalization.toggle()
+            playerModel.applyAudioEnhancement(audioStore.configuration)
+            enhanceMenuTick &+= 1
+        }
+        let protectAtmosAction = UIAction(
+            title: "杜比全景声 / 多声道原生直通保护",
+            subtitle: audioStore.protectMultichannelPassthrough ? "保留 Atmos 与多声道空间音频对象" : "允许软件 DSP 介入多声道",
+            image: UIImage(systemName: "shield.lefthalf.filled"),
+            attributes: [.keepsMenuPresented],
+            state: audioStore.protectMultichannelPassthrough ? .on : .off
+        ) { _ in
+            audioStore.protectMultichannelPassthrough.toggle()
+            playerModel.applyAudioEnhancement(audioStore.configuration)
+            enhanceMenuTick &+= 1
         }
         let gainActions = [1.0, 1.3, 1.6, 2.0].map { g in
             UIAction(
@@ -2589,12 +2690,15 @@ struct IOSPlayerScreen: View {
             }
         }
         return UIMenu(
-            title: "音频增强",
-            subtitle: "\(audioStore.mode.compactTitle) · \(String(format: "%.1f×", audioStore.gain))",
+            title: "音频与空间音频",
+            subtitle: "\(audioStore.mode.compactTitle) · \(audioStore.spatialization.compactTitle)",
             image: UIImage(systemName: "waveform"),
             identifier: .init("doki.ios.player.audio"),
             children: [
+                statusAction,
                 UIMenu(title: "声音模式", options: .displayInline, children: modeActions),
+                UIMenu(title: "Apple 空间音频", children: spatialActions),
+                UIMenu(title: "", options: .displayInline, children: [loudnessAction, protectAtmosAction]),
                 UIMenu(title: "额外增益", children: gainActions),
                 UIMenu(title: "音画偏移", children: syncActions),
             ]
@@ -3281,6 +3385,10 @@ struct IOSPlayerScreen: View {
     ) {
         guard let route = requestedRoute ?? activeRoute,
               let url = (route.id == activeRoute?.id ? refreshedURL : nil) ?? route.mediaURL ?? (route.isRealSourcePreview ? nil : model.demoMediaURL) else { return }
+        if enhanceStore.activeSubjectProfileID != route.subjectID {
+            _ = enhanceStore.applySavedProfileIfPresent(for: route.subjectID)
+        }
+        softSubtitleText = nil
         autoNextTask?.cancel()
         endFastForward()
         pictureInPicture.prepareAudio()
@@ -3691,6 +3799,8 @@ private final class IOSPictureInPicture: NSObject, AVPictureInPictureControllerD
                 let audio = AVAudioSession.sharedInstance()
                 do {
                     try audio.setCategory(.playback, mode: .moviePlayback, policy: .longFormVideo)
+                    // Unlock native 5.1 / 7.1 / Dolby Atmos & Spatial Audio on iPhone
+                    try? audio.setSupportsMultichannelContent(true)
                     try audio.setActive(true)
                     return true
                 } catch {

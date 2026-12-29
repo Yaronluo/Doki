@@ -160,11 +160,13 @@
 		62616E092A784B7CB4FD07A9 /* DiscoveryShelfView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 384E35419FDFD6F2C36FC1E7 /* DiscoveryShelfView.swift */; };
 		635E8A6D16B757B9A59183B2 /* SharedAssets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 137150F6CD6B5DC15F86D03A /* SharedAssets.xcassets */; };
 		63A43823FC4A682553BB0C91 /* ExclusiveModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAF2A883FA0D0BB45E11502B /* ExclusiveModelTests.swift */; };
+		66028BCFCFE8128F815075F3 /* PlayerNerdStatsOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68D63FD07874CB93F1276DCD /* PlayerNerdStatsOverlay.swift */; };
 		661B0CD66928477556528FEF /* DokiAI in Frameworks */ = {isa = PBXBuildFile; productRef = 6B810CB162A3F3BD95ACA98F /* DokiAI */; };
 		6817CBCBE0AA0B74C3D0585B /* DokiPlayback in Frameworks */ = {isa = PBXBuildFile; productRef = C2D5D008332D7553BA427D88 /* DokiPlayback */; };
 		68DB37C18D1846E4A4AEF38A /* SubjectDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 515ADDF5F59C02A2C5530418 /* SubjectDetailView.swift */; };
 		69B79992B79CC788568EEAAA /* DokiCelReveal.metal in Sources */ = {isa = PBXBuildFile; fileRef = EABFB0B4E2C0D9C1AF22A6F2 /* DokiCelReveal.metal */; };
 		6A1914CD1ADA1FDB1BD360E0 /* MacBroadcastDeskComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 694A2DA80A361F365FB4AF8F /* MacBroadcastDeskComponents.swift */; };
+		6B96FA9E4ED38D813EC4267F /* PlayerNerdStatsOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68D63FD07874CB93F1276DCD /* PlayerNerdStatsOverlay.swift */; };
 		6BBC7F2B1DCC511D4DEE139F /* ConnectModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2224AB919429790A6AD753B2 /* ConnectModelTests.swift */; };
 		6C9A144C58CCA3BD61D84680 /* DirectTVIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D735FDFAF45D0C8B981BD9C2 /* DirectTVIntegrationTests.swift */; };
 		6CBCE760922A0F8B4DDED225 /* MacSubjectDetailLogic.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1304DA352B97F93024C4454 /* MacSubjectDetailLogic.swift */; };
@@ -178,6 +180,7 @@
 		6FC0797E862FCEFC38E13E98 /* DokiWidgetSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6E48A84DD9F214988BF9212 /* DokiWidgetSnapshot.swift */; };
 		70E07E380A7D873A4BF843EF /* IOSPlayerFrameBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80A09227D9F8C82DE4C2D04E /* IOSPlayerFrameBridge.swift */; };
 		72A3B8A754F444AD40E5525D /* SharedSessionShell.swift in Sources */ = {isa = PBXBuildFile; fileRef = D56BCFBC08FAC3E64867C1A1 /* SharedSessionShell.swift */; };
+		73133521C90E7487A72151FF /* DokiVideoEnhanceShaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = D3AE90CA796344753DC9C921 /* DokiVideoEnhanceShaders.metal */; };
 		73D3714A95E950CE325CD025 /* TVPlayerCinemaPanelsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C71020C39F4149A17BF8FA8 /* TVPlayerCinemaPanelsUITests.swift */; };
 		74C3E19559B6DA38DBBF157D /* TVMetalVideoOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D71431CDEF22819E6CCF09E /* TVMetalVideoOverlayView.swift */; };
 		752BDACA3856889FD42C8CAE /* MacCalendarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A1E6B5C0175277294915E80 /* MacCalendarView.swift */; };
@@ -202,6 +205,7 @@
 		81DA32A29A72E37C2959A479 /* NativePlayerControlsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D7308F6B7D53B00B720E162 /* NativePlayerControlsUITests.swift */; };
 		8214FE414D6F144166344829 /* SettingsComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86B66F50298291F77BC2D4F9 /* SettingsComponents.swift */; };
 		8242394F96FEBB413FFAF542 /* GoRuntime-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = E61AA18A5BD100F44E903612 /* GoRuntime-LICENSE.txt */; };
+		829482A64534A2EDF45BCCFA /* DokiVideoEnhanceShaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = D3AE90CA796344753DC9C921 /* DokiVideoEnhanceShaders.metal */; };
 		82E74FB96DC9DE724E26A6AB /* StudioLogoUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F998DFB72A51BC378F4E78B6 /* StudioLogoUITests.swift */; };
 		8431EBFF83F2A994F0E316C5 /* SharedAIProcessSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F11226C285DF1FCC80179CF /* SharedAIProcessSection.swift */; };
 		848C3D28FABB2DDC8B87E655 /* PlaybackHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FAEDAC7884D74F288BF71B5 /* PlaybackHistoryView.swift */; };
@@ -224,6 +228,7 @@
 		8D8E93062C2555FF35B7EBDE /* DirectStandaloneUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 330EEA1DFD8823809AC1ED8F /* DirectStandaloneUITests.swift */; };
 		8DA86C3F4ABF76C87AD6CD1F /* StudioLogoLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93497E23EC8DE14E1A7D5662 /* StudioLogoLayoutTests.swift */; };
 		8DF6012B03A4DFAB926E5BDF /* MacEditorialSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9D888315DA82A3B22FC3125 /* MacEditorialSheet.swift */; };
+		8E44C44A622E618563812A18 /* DokiVideoEnhanceShaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = D3AE90CA796344753DC9C921 /* DokiVideoEnhanceShaders.metal */; };
 		8E5A07BEB994408D55E15805 /* TVPlayerEpisodesPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F32796F329A66A9AC47374AC /* TVPlayerEpisodesPanel.swift */; };
 		8E975509622F6B2D42DADCD0 /* SharedDiscoverView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 982E11802AFE586335833930 /* SharedDiscoverView.swift */; };
 		8E9CB1E8901B0BBEAD0EF0E0 /* PlayerMenuPresenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D77BFED38CF955780945344 /* PlayerMenuPresenter.swift */; };
@@ -608,6 +613,7 @@
 		67C2A6DEF54E1AF11C6C26E7 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		682E3C8F98152795DED3DD16 /* NativeWallUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeWallUITests.swift; sourceTree = "<group>"; };
 		6863CDD9DE58556FE3176CA5 /* PlayModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayModelTests.swift; sourceTree = "<group>"; };
+		68D63FD07874CB93F1276DCD /* PlayerNerdStatsOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerNerdStatsOverlay.swift; sourceTree = "<group>"; };
 		6914D9B37D6E724EE8FA0BE3 /* TVWallNavigationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVWallNavigationTests.swift; sourceTree = "<group>"; };
 		694A2DA80A361F365FB4AF8F /* MacBroadcastDeskComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacBroadcastDeskComponents.swift; sourceTree = "<group>"; };
 		6B3490F75486E89A1F9675AD /* LibraryRedesignUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryRedesignUITests.swift; sourceTree = "<group>"; };
@@ -721,6 +727,7 @@
 		CFEA09473D6CA1EE24A6CA2E /* DanmakuDenseUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DanmakuDenseUITests.swift; sourceTree = "<group>"; };
 		D094BB0FE5D1A2D70076F75D /* DanmakuModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DanmakuModelTests.swift; sourceTree = "<group>"; };
 		D1EFB22C53276EADC33EEDFE /* IOSSearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSSearchView.swift; sourceTree = "<group>"; };
+		D3AE90CA796344753DC9C921 /* DokiVideoEnhanceShaders.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = DokiVideoEnhanceShaders.metal; sourceTree = "<group>"; };
 		D48D34794362242090AC7BEF /* SettingsRedesignUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsRedesignUITests.swift; sourceTree = "<group>"; };
 		D56BCFBC08FAC3E64867C1A1 /* SharedSessionShell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedSessionShell.swift; sourceTree = "<group>"; };
 		D5CAB588C47240E272C0D38C /* PlayerEnhanceMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerEnhanceMenu.swift; sourceTree = "<group>"; };
@@ -872,6 +879,14 @@
 			);
 			sourceTree = "<group>";
 		};
+		05926D9D581020B09B0241A8 /* DokiVideoEnhance */ = {
+			isa = PBXGroup;
+			children = (
+				6C3D4AB6B65B7E0493E725B8 /* Sources */,
+			);
+			path = DokiVideoEnhance;
+			sourceTree = "<group>";
+		};
 		0CF457D19922E70D973BF0FF /* Adapters */ = {
 			isa = PBXGroup;
 			children = (
@@ -880,6 +895,14 @@
 				B7A3BCE42C4CC7DFF84F476A /* PhoneMacPlatformSupport.swift */,
 			);
 			path = Adapters;
+			sourceTree = "<group>";
+		};
+		108B9E2B90E4E740580547EF /* DokiVideoEnhance */ = {
+			isa = PBXGroup;
+			children = (
+				699CA7D320DD3AA49A26279E /* Shaders */,
+			);
+			path = DokiVideoEnhance;
 			sourceTree = "<group>";
 		};
 		139BA400A438CEE330BA2188 /* macOSTests */ = {
@@ -942,6 +965,7 @@
 				3CDE74D8424E4799E015D0BA /* ExternalSubtitleOverlayView.swift */,
 				0F0D4ACAE151CF953F91180D /* MetalVideoCanvasView.swift */,
 				9BDF9AE2E60FF0474B5252EE /* PlaybackScreenshotComposer.swift */,
+				68D63FD07874CB93F1276DCD /* PlayerNerdStatsOverlay.swift */,
 				B81CF52FFAA7A25E3B2ABB34 /* VideoEnhanceCompareOverlay.swift */,
 				1B1FF6475D591F4585923312 /* WebKitSourceSniffer.swift */,
 			);
@@ -951,6 +975,7 @@
 		2F4B270FFB415AA405794537 /* Packages */ = {
 			isa = PBXGroup;
 			children = (
+				05926D9D581020B09B0241A8 /* DokiVideoEnhance */,
 				F819198B5B5BAFCA39162196 /* DokiAI */,
 				05148D475C119B7542049E98 /* DokiAppCore */,
 				DC270F0A3EBCFB256E6DAB73 /* DokiCore */,
@@ -1131,6 +1156,22 @@
 				5B6691A8937AAB69CC0B0468 /* SharedAITranslationComponents.swift */,
 			);
 			path = AI;
+			sourceTree = "<group>";
+		};
+		699CA7D320DD3AA49A26279E /* Shaders */ = {
+			isa = PBXGroup;
+			children = (
+				D3AE90CA796344753DC9C921 /* DokiVideoEnhanceShaders.metal */,
+			);
+			path = Shaders;
+			sourceTree = "<group>";
+		};
+		6C3D4AB6B65B7E0493E725B8 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				108B9E2B90E4E740580547EF /* DokiVideoEnhance */,
+			);
+			path = Sources;
 			sourceTree = "<group>";
 		};
 		6EB94D5370276B1244A5A453 /* Player */ = {
@@ -2059,6 +2100,7 @@
 				69B79992B79CC788568EEAAA /* DokiCelReveal.metal in Sources */,
 				3B62C7C1EC54D2EB09DA17DF /* DokiHandoffActivity.swift in Sources */,
 				3E2CD94BCCFD97FB20FA48C0 /* DokiMacApp.swift in Sources */,
+				8E44C44A622E618563812A18 /* DokiVideoEnhanceShaders.metal in Sources */,
 				CF466F408B64ACA692AAC3C2 /* ExternalSubtitleOverlayView.swift in Sources */,
 				B5C09DB9C51B9702FA4E3301 /* MacAIChatView.swift in Sources */,
 				1FA97B8502332895E9B95F5C /* MacAIComponents.swift in Sources */,
@@ -2104,6 +2146,7 @@
 				2C0B7854886FD56377BEF0B4 /* MetalVideoCanvasView.swift in Sources */,
 				D85B3E97422017AFE4E44EF2 /* PhoneMacPlatformSupport.swift in Sources */,
 				B8CABCF2E6F00DC27430ABBA /* PlaybackScreenshotComposer.swift in Sources */,
+				6B96FA9E4ED38D813EC4267F /* PlayerNerdStatsOverlay.swift in Sources */,
 				FDF71709141AC8D3E8C537DA /* SharedAIMarkdownView.swift in Sources */,
 				5AFF8BA15E695FD077C1142B /* SharedAIPlatformBridge.swift in Sources */,
 				3F91298335E28E419A88C3B2 /* SharedAIProcessSection.swift in Sources */,
@@ -2165,6 +2208,7 @@
 				62616E092A784B7CB4FD07A9 /* DiscoveryShelfView.swift in Sources */,
 				C2BEEA0721967E0A3FDCB9C0 /* DokiCelReveal.metal in Sources */,
 				3C82DE7ED1B67DCCD793520A /* DokiTVApp.swift in Sources */,
+				73133521C90E7487A72151FF /* DokiVideoEnhanceShaders.metal in Sources */,
 				D77C73D26A343494FA7218CB /* GlassComponents.swift in Sources */,
 				7B55961F79EDBBACD749365A /* IntegrationSettingsView.swift in Sources */,
 				8C48BC5603B431930AB99FF0 /* LibraryCategoryMetrics.swift in Sources */,
@@ -2230,6 +2274,7 @@
 				37A4B88C7E67110F6CE88266 /* DanmakuOverlayView.swift in Sources */,
 				F78C169DA101189E7EDAFB85 /* DokiCelReveal.metal in Sources */,
 				6E1A319BC42D99377A43EBE2 /* DokiHandoffActivity.swift in Sources */,
+				829482A64534A2EDF45BCCFA /* DokiVideoEnhanceShaders.metal in Sources */,
 				293BAB4368B4946B22D19BD9 /* DokiiOSApp.swift in Sources */,
 				D99E6837272A07046C99D3E9 /* ExternalSubtitleOverlayView.swift in Sources */,
 				270B24ECC382E5B9E516AB93 /* IOSAIChatView.swift in Sources */,
@@ -2271,6 +2316,7 @@
 				E6896342127A9EB3760E6446 /* PlayerDanmakuMenu.swift in Sources */,
 				93D0FFDA8D0EE1FFF5B6A6D8 /* PlayerEnhanceMenu.swift in Sources */,
 				8E9CB1E8901B0BBEAD0EF0E0 /* PlayerMenuPresenter.swift in Sources */,
+				66028BCFCFE8128F815075F3 /* PlayerNerdStatsOverlay.swift in Sources */,
 				DE4E69BD0081A73A4D1A1204 /* PlayerSourceMenu.swift in Sources */,
 				B8BF09BE537D06AC9617A315 /* SharedAIMarkdownView.swift in Sources */,
 				5313C4B05F9E60CDE5FFD88B /* SharedAIPlatformBridge.swift in Sources */,

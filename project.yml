@@ -91,6 +91,7 @@ targets:
           - "Info.plist"
       - path: App/AppleShared/Adapters/BangumiArtworkRouting.swift
       - path: App/AppleShared/Shaders/DokiCelReveal.metal
+      - path: Packages/DokiVideoEnhance/Sources/DokiVideoEnhance/Shaders/DokiVideoEnhanceShaders.metal
       - path: App/tvOS/Resources
         buildPhase: resources
       - path: App/SharedResources
@@ -242,6 +243,7 @@ targets:
       - path: App/tvOS/Screens/Player/PlayerSourceMenu.swift
       - path: App/tvOS/Screens/Player/PlayerEnhanceMenu.swift
       - path: App/tvOS/Screens/Player/PlayerMenuPresenter.swift
+      - path: Packages/DokiVideoEnhance/Sources/DokiVideoEnhance/Shaders/DokiVideoEnhanceShaders.metal
       - path: App/iOS/Resources
         buildPhase: resources
       - path: App/SharedResources
@@ -399,6 +401,7 @@ targets:
           - "Info.plist"
           - "DokiMac.entitlements"
       - path: App/AppleShared
+      - path: Packages/DokiVideoEnhance/Sources/DokiVideoEnhance/Shaders/DokiVideoEnhanceShaders.metal
       - path: App/macOS/Resources
         buildPhase: resources
       - path: App/SharedResources

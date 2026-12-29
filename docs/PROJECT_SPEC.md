@@ -1,6 +1,6 @@
 # Doki 项目规范（唯一有效功能、架构、UI 与验收规范）
 
-> 最后修订：2026-12-22（`CATALOG-POLISH-001` 三端番剧库/片库原骨架零增高视觉精修：去噪洁净海报卡、液态玻璃微图标筛选条、柔和顶部溶色、macOS 默认隐藏 `Space` 原生 `.inspector` 快速预览、iOS 2/3 列密度切换、tvOS 焦点柔和顶光与动态副标）。工程与授权纪律见 [AGENTS](../AGENTS.md)，实时进度与未验缺口见 [CURRENT_STATE](handoff/CURRENT_STATE.md)，构建与测试命令见 [SETUP](SETUP.md)。历史方案与早期设计提案已归档在 [docs/archive/](README.md#只读历史归档按需追溯) 与 [HISTORY](HISTORY.md)，不作为现行指令。
+> 最后修订：2026-12-29（`PLAY-ENHANCE-V3-001` 播放与画质增强引擎 v3 全面升级：预编译 `.metallib` + 函数常量特化 + 3D 调度 Winograd ArtCNN F16/F32 + Apple ML 低延迟超分 / MetalFX / 硬件时域降噪 + 杜比视界 8.4 逐帧动态元数据 + BT.2390/BT.2446A 色调映射 + 内封软字幕解耦 + 杜比全景声 / Apple 空间音频直通保护 + 无锁 EBU R128 响度均衡 / 影院声场 / 双段深夜 DRC + `.ass/.ssa` 外挂字幕 + 三端专业影音仪表盘与画质微调）。工程与授权纪律见 [AGENTS](../AGENTS.md)，实时进度与未验缺口见 [CURRENT_STATE](handoff/CURRENT_STATE.md)，构建与测试命令见 [SETUP](SETUP.md)。历史方案与早期设计提案已归档在 [docs/archive/](README.md#只读历史归档按需追溯) 与 [HISTORY](HISTORY.md)，不作为现行指令。
 
 <a id="scope"></a>
 
@@ -27,7 +27,7 @@ tvOS / iOS / macOS 原生页面与播放器宿主
   → Packages/DokiPlayback（状态机、检查点、HLS 去广告、并发 Range 与本地回环代理）
   → Packages/DokiDanmaku（调度器、轨道碰撞、去重折叠、简繁转换与媒体时钟平滑）
   → Packages/DokiUI（跨端视觉令牌、Metal 微晶格加载、影院厂牌画幕、影人斜向海报墙）
-  → Packages/DokiVideoEnhance（FP16 Metal 单通画质增强、ArtCNN 分块超分、EDR/HLG HDR）
+  → Packages/DokiVideoEnhance（AOT 预编译 Metal 函数常量特化、Winograd ArtCNN F16/F32、Apple ML SR / MetalFX / 硬件时域降噪、EDR/HLG 杜比视界 8.4 动态元数据与 BT.2390 HDR→SDR 映射）
 ```
 
 | 位置 | 职责与边界 |
@@ -43,7 +43,7 @@ tvOS / iOS / macOS 原生页面与播放器宿主
 | `Packages/DokiPlayback` | 播放时间轴、检查点、自动连播、跳过片头片尾调度、HLS 去广告与本机回环媒体代理 |
 | `Packages/DokiDanmaku` | 弹幕规范化、来源分桶/偏移、滚动/固定轨道调度、媒体时钟平滑与本地简繁转换 |
 | `Packages/DokiUI` | 跨端共享 SwiftUI 视觉/动效底座（含 `DokiUITests` 主机单测） |
-| `Packages/DokiVideoEnhance` | 原生 FP16 Metal 实时画质增强（CAS 轻锐、ArtCNN 超分、去色带、EDR/HLG HDR 与分屏对比） |
+| `Packages/DokiVideoEnhance` | 原生 FP16 Metal 实时画质增强 v3（预编译 `.metallib`、函数常量零分支特化、`MTLBinaryArchive` 缓存、Winograd ArtCNN C4F16/C4F32、Apple 低延迟 ML / MetalFX / 时域降噪、协方差色度重建、去振铃、3 档去色带、EDR/HLG 杜比视界 8.4 动态元数据、BT.2390 HDR→SDR 映射、自动去黑边、软字幕解耦与分屏对比） |
 | `SyncServer` | 可选轻量跨端进度/偏好同步服务端（Python 3 + SQLite WAL，`/v2/sync`），支持独立设备令牌与定时只读备份 |
 | `scripts/cloudflare` | Cloudflare Worker 中继代签脚本（TMDB/弹弹play 代签 + Bangumi GET/`POST /v0/search/{subjects,persons,characters}` 边缘 SWR 缓存） |
 | `Server` | 历史 Hub 参考代码，不作为任何端运行依赖 |
@@ -103,7 +103,7 @@ tvOS / iOS / macOS 原生页面与播放器宿主
 - **原生桌面骨架**：默认 `1200×780pt`（最小 `960×620pt`），`NavigationSplitView`（206pt 侧栏含「看板娘」助手入口、「今晚放送」与账号胶囊）、`Settings` 8 标签页窗口（`⌘,`，含独立「看板娘」标签页与 `.sheet` 羁绊记忆管理）、工具栏 `.searchable`（`⌘F`）、4/5/6 列自适应海报墙与悬停/右键菜单；滚动预算通过 `.dokiScrollActivity()` 在滚动期暂停非必要动效与预热，保证无风扇 60Hz 流畅。
 - **详情、影人与厂牌（ADR-267 / ADR-268 / ADR-269 / ADR-272）**：详情页采用全宽无黑罩剧照舞台 + 两段落位加载；厂牌页（[`MacStudioProfileView`](../App/macOS/Screens/MacStudioProfileView.swift)）接入 `SubjectPosterColorExtractor` 随自动轮播代表作实时取色驱动深/浅色渐进主题画布（无黑罩、无切图箭头），控件收束至工具栏原生 `Menu` + `Picker`（编年史模式下菜单切换为「筛选」并显示固定年代顺序说明、隐藏排序方式，海报墙/列表恢复原排序）；子页通过 `.macPreserveScrollOffset()` 在详情返回时保留视口与筛选。
 - **macOS 放送页《广播导播台》（ADR-292）**：[`MacCalendarView`](../App/macOS/Screens/MacCalendarView.swift) 与 [`MacBroadcastDeskComponents`](../App/macOS/Screens/MacBroadcastDeskComponents.swift) 接入 `MacAmbientHeaderBackdrop` 随当前导播监视番剧动态取色，顶部整合 7/14 日游标尺与按 `06:00–05:59` 线性投影的交互式「24h 放送光轨」（实时 `NOW` 光柱、悬停光点即时联动预览、点击跳转对应时段）；主舞台为 62/38 非对称「16:9 ON-AIR 宽银幕监视器 + UP NEXT 导播队列」（窄窗 `< 860pt` 自动纵向堆叠，悬停/点选队列行即时切镜，内置起播/详情/原生追番 `Menu`）；支持工具栏原生 `Picker` 在「时段台（日间/傍晚/黄金/深夜幕章播控卡）」与「一周矩（7/14 列全景排片矩阵，缩窄自动横向滚动，卡片单击直达详情）」间切换（已移除右侧「放送快检」抽屉），配 `←`/`→`、`⌘1-7`、`T` 键盘流与 `.dokiScrollActivity()` 60Hz 性能护栏。
-- **桌面播放器与专属能力**：[`MacPlayerScreen`](../App/macOS/Player/MacPlayerScreen.swift) + `AVPlayerView`（`controlsStyle = .none`）+ 统一影院底栏 + 右侧 4-Tab 选集/换源/弹幕/AI 陪看抽屉（[`MacPlayerAICompanionDrawer`](../App/macOS/Player/MacPlayerAICompanionDrawer.swift) 支持超分截帧提问、同源番剧切片与左下 `MacPlayerWatchAlongBubble` 微吐槽，快捷键 `A`）+ 全键盘快捷键（空格/方向键长按 2×、逐帧、A-B 循环、外挂 `.srt/.vtt`）；配套带弹幕置顶悬浮小窗、菜单栏常驻助手、本地视频挂载弹幕与 Spotlight 检索。
+- **桌面播放器与专属能力**：[`MacPlayerScreen`](../App/macOS/Player/MacPlayerScreen.swift) + `AVPlayerView`（`controlsStyle = .none`）+ 统一影院底栏 + 右侧 4-Tab 选集/换源/弹幕/AI 陪看抽屉（[`MacPlayerAICompanionDrawer`](../App/macOS/Player/MacPlayerAICompanionDrawer.swift) 支持超分截帧提问、同源番剧切片与左下 `MacPlayerWatchAlongBubble` 微吐槽，快捷键 `A`）+ 全键盘快捷键（空格/方向键长按 2×、逐帧、A-B 循环、`⌘I` 专业影音仪表盘、画质微调 `.popover`、外挂 `.srt/.vtt/.ass/.ssa`）；配套带弹幕置顶悬浮小窗、菜单栏常驻助手、本地视频挂载弹幕与 Spotlight 检索。
 - **macOS AI 完整对等套件（与 iPhone 同源共享 `App/AppleShared/AI/`）**：侧边栏固定「看板娘」主视图（[`MacAIChatView`](../App/macOS/Screens/MacAIChatView.swift)，支持 Muse 单一时间线、`⌘F` 楼内搜索、软切新话题、66ms 热通道可折叠思考/工具区、GFM Markdown 与 9 类富卡片、`Enter`/`Shift+Enter`、`⌘V` 剪贴板粘贴与拖放图片、与 iPhone 1:1 对等的 5 项「快捷玩法」、[`MacAIPersonaSheet`](../App/macOS/Screens/MacAIPersonaSheet.swift) Bangumi 角色契约/JSON 导入导出与双人茶话会、居中紧凑悬浮液态玻璃上下文胶囊，以及 [`MacAIContextPickerSheet`](../App/macOS/Screens/MacAIContextPickerSheet.swift) / iOS [`IOSAIContextPickerSheet`](../App/iOS/Screens/IOSAIContextPickerSheet.swift) 海报画廊、厂牌徽章与内置 AI 聚合语义搜索上下文选择器，全局快捷键 `⌘⇧A`）；详情/厂牌/放送顶栏一键「问看板娘」（`⌘J`）在右侧滑出纯 GPU 悬浮液态玻璃上下文抽屉（关闭抽屉、退出播放器、切离主聊天或主视图开启新话题时自动清空页面上下文且统一时间线不自动复活历史关联，仅展开全屏时显式保留）；[`MacSearchView`](../App/macOS/Screens/MacSearchView.swift) 顶栏提供「AI 搜索」开关与结果最顶端实名核验行；详情/厂牌/影人页全量接入日文资料与整季分集 AI 翻译胶囊。
 
 ### 4.5 共享加载动效与全站横图一致性
@@ -153,6 +153,13 @@ tvOS / iOS / macOS 原生页面与播放器宿主
 
 - 三端在本地视频起播准备、缓冲、seek 与播放期间不得因用户无操作而自动熄灭/锁定屏幕：macOS 显式开启 `AVPlayer.preventsDisplaySleepDuringVideoPlayback` 并持有 `ProcessInfo.beginActivity([.userInitiated, .idleDisplaySleepDisabled])`；iOS / tvOS 显式同步 `UIApplication.shared.isIdleTimerDisabled`（同时保持 `AVPlayer` 与 tvOS `AVSampleBufferDisplayLayer` 防息屏为真）。
 - 暂停、播完、失败、取消、退出播放器后必须立即释放断言恢复正常系统息屏；iOS 画中画、退后台、AirPlay/外接投屏以及 macOS AirPlay 外投时允许本地屏幕休眠（macOS 外投仅保留防闲置系统休眠防投屏断流）；状态判定统一由共享 `PlaybackDisplaySleepPolicy` 驱动并受主机单测约束。
+
+### 5.7 实时画质增强 v3、杜比视界/全景声与影音仪表盘（ADR-308）
+
+- **编译与内核加速**：三端主目标预编译 [`DokiVideoEnhanceShaders.metal`](../Packages/DokiVideoEnhance/Sources/DokiVideoEnhance/Shaders/DokiVideoEnhanceShaders.metal) 至 `default.metallib`（`Bundle.main` 零启动编译，SPM 主机测试回退 `Bundle.module`），配合 10 项 `MTLFunctionConstantValues` 无分支特化管线缓存与 `MTLBinaryArchive` 磁盘持久化；MIT `ArtCNN`（`C4F16/DS` + `C4F32/DS` 48k 参数）采用行流式 / 3D Z 切片 Winograd $F(2\times 2, 3\times 3)$ 计算核与 tracked `MTLHeap` 显存复用；不启用 AI 插帧，绝不引入 GPL/AGPL 代码。
+- **多引擎智能路由与画质能力**：预设含 `关闭` / `智能自动` / `轻锐清晰` / `动漫超分` / `老番修复` / `影院 / 3D 超分`；`智能自动` 按源分辨率、窗口倍率与设备热态自动分派 4K 直出 / `ArtCNN F32/F16` / `Metal 轻锐`；`影院 / 3D 超分` 路由 Apple `VTLowLatencySuperResolutionScaler`（OS 26+）与 `MTLFXSpatialScaler`；`老番修复` 在 macOS/iOS 26+ 真机自动叠加 `VTTemporalNoiseFilter` 硬件时域降噪；单 Pass 融合 5-tap 洁净室协方差色度重建、边缘门控抗振铃（De-Halo）、3 档梯度去色带 + 时域 R2 蓝噪声抖动、`赛璐璐胶片` 风格、零额外 Pass 手动画质微调与 GPU 场景切换/固定黑边自动检测裁切；`AVPlayerItemLegibleOutput` 解耦内封软字幕至 Metal 图层之上渲染，软字幕不再中断画质增强；支持每作品独立记住画质档案（纯本机）。
+- **HDR / 杜比视界 8.4 与杜比全景声 / 空间音频**：真实解析 `CMFormatDescription`（`dvh1`/`dvhe`/`dvvC`/PQ/HLG/10-bit 与 `EC-3` JOC Atmos/5.1/7.1），不虚报硬件能力；tvOS 10-bit HLG P010 异步输出并经 OS 18+/26+ `VTHDRPerFrameMetadataGenerationSession(.dolbyVision)` 附加逐帧杜比视界 8.4 动态元数据，同时修复 tvOS `CADisplayLink.preferredFrameRateRange`、非 HDR 10-bit Display P3 色彩与 ArtCNN+HLG 去色带；SDR 屏幕播放原生 HDR 片源支持动态 BT.2390 色调映射。tvOS/iOS 音频会话启用 `setSupportsMultichannelContent(true)`，三端配置 `AVPlayerItem.allowedAudioSpatializationFormats`，检测到 Dolby Atmos / 5.1 / 7.1 时默认自动绕过 `MTAudioProcessingTap` 保护原生全景声与空间音频对象；2.0 音频 DSP 采用无阻塞 `OSAllocatedUnfairLock.withLockIfAvailable` 渲染，提供 `人声清晰` / `影院空间声场` / `音乐 / Live` / 双段 `深夜防炸耳` 与带 -50 dBFS 静音门限的 EBU R128 响度均衡。
+- **三端专业影音仪表盘与外挂字幕**：macOS（`⌘I` / 更多菜单）与 iOS（更多菜单）提供 [`PlayerNerdStatsOverlay`](../App/AppleShared/Playback/PlayerNerdStatsOverlay.swift)，tvOS 在现有纯文字左上角 `TVPlayerPlaybackInfoHUD` 增补动态范围、增强引擎/输出管线、GPU 毫秒与全景声直通状态；[`ExternalSubtitleParser`](../Packages/DokiPlayback/Sources/DokiPlayback/ExternalSubtitleParser.swift) 扩展支持纯 Swift `.ass`/`.ssa` 对白提取（去特效标签与矢量绘图，转 `\N`/`\h`）。
 
 ---
 

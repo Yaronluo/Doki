@@ -7,7 +7,7 @@ Doki 使用、对接或参考了以下第三方组件、公开数据与社区生
 | 组件 | 用途 | 许可证 | 来源 |
 | --- | --- | --- | --- |
 | SwiftSoup | HTML/CSS 解析（网页片源规则） | MIT | https://github.com/scinfu/SwiftSoup |
-| ArtCNN（C4F16 / C4F16_DS 预训练权重与纯亮度超分拓扑） | 实时二次元 2× 超分与流媒体去噪修复（Doki 原生 Metal 实装） | MIT | https://github.com/Artoriuz/ArtCNN |
+| ArtCNN（C4F16 / C4F16_DS / C4F32 / C4F32_DS 预训练权重与纯亮度超分拓扑） | 实时二次元 2× 超分与流媒体去噪修复（Doki 原生 Metal Winograd 实装） | MIT | https://github.com/Artoriuz/ArtCNN |
 | Anime4K（历史算法与着色器设计参考） | 早期实时二次元超分架构参考 | MIT | https://github.com/bloc97/Anime4K |
 
 > Doki 客户端目标未并入任何 GPL / AGPL 许可证代码。

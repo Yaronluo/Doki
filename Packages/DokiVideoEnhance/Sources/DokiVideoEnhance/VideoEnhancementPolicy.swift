@@ -1,19 +1,27 @@
 import CoreGraphics
 import Foundation
 
-/// Anime4K v4 CNN model capacity tier (used internally by `.animeUpscale` / `.retroRestore`).
-/// - `.fastS`: 3-layer `S` CNNs (~3.2× faster, cool & quiet on iPhone 17 / fanless Air M2 / 1080p tvOS).
-/// - `.standardM`: 7-layer `M` CNNs used automatically on plugged-in Apple TV 4K (Apple7+) for ≤720p sources.
+/// ArtCNN model capacity tier:
+/// - `.fastS`: `ArtCNN_C4F16` (16 channels, 12k params, Winograd F(2x2, 3x3)) — cool & quiet on handheld/fanless devices.
+/// - `.standardM`: `ArtCNN_C4F32` (32 channels, 48k params, Winograd F(2x2, 3x3)) — unlocked on plugged-in Apple TV 4K
+///   and Apple7+ high-headroom silicon for visibly richer anime line art & background textures.
 public enum VideoEnhancementModelTier: String, Codable, Hashable, Sendable {
     case standardM
     case fastS
 
     public var badge: String {
         switch self {
-        case .standardM: "M"
-        case .fastS: "S"
+        case .standardM: "F32"
+        case .fastS: "F16"
         }
     }
+}
+
+/// How native HDR (PQ / HLG / Dolby Vision) content is handled by the Metal pipeline.
+public enum NativeHDRHandlingMode: Equatable, Hashable, Sendable {
+    case none
+    case dynamicToneMapToSDR   // Native HDR viewed on SDR display -> dynamic BT.2390 / Hermite Spline TM
+    case enhanceInHDR          // Native 1080p/720p HDR viewed on HDR display -> preserve gamut + luma clarity/SR
 }
 
 /// Distinguishes why a preset or CNN tier was downgraded so notices never misreport load as heat.
@@ -65,18 +73,26 @@ public struct VideoEnhancementRuntimeDecision: Equatable, Hashable, Sendable {
     public let effectivePreset: VideoEnhancementPreset
     public let effectiveEngine: VideoEnhancementEngine
     public let modelTier: VideoEnhancementModelTier
-    public let effectiveDebanding: Bool
+    public let effectiveDebandStrength: DebandStrength
     public let effectiveColorStyle: VideoColorStyle
     public let effectiveSDRToHDR: Bool
     public let effectiveHDRStrength: HDRStrength
+    public let effectiveDolbyVisionMetadata: Bool
+    public let effectiveAntiRinging: Bool
+    public let effectiveChromaMode: ChromaUpscaleMode
+    public let effectiveAutoCropLetterbox: Bool
+    public let effectiveFineTune: VideoColorFineTune
+    public let effectiveTemporalDenoise: Bool
+    public let nativeHDRHandling: NativeHDRHandlingMode
     public let bypassReason: VideoEnhancementBypassReason?
     public let downgradedFrom: VideoEnhancementPreset?
     public let downgradeCause: VideoEnhancementDowngradeCause?
     public let thermalState: ProcessInfo.ThermalState
     public let lastGPUMilliseconds: Double?
-    /// True when `.animeUpscale` / `.retroRestore` automatically adapted to single-pass `.clarity`
-    /// (for example when a 1080p stream already matches the window size or on tvOS 1080p HLG).
     public let autoAdaptedToClarity: Bool
+    public let resolvedFromAutoPreset: Bool
+
+    public var effectiveDebanding: Bool { effectiveDebandStrength != .off }
 
     public init(
         platform: VideoEnhancementPlatform = .current,
@@ -84,30 +100,47 @@ public struct VideoEnhancementRuntimeDecision: Equatable, Hashable, Sendable {
         effectiveEngine: VideoEnhancementEngine,
         modelTier: VideoEnhancementModelTier = .fastS,
         effectiveDebanding: Bool = false,
+        effectiveDebandStrength: DebandStrength? = nil,
         effectiveColorStyle: VideoColorStyle = .natural,
         effectiveSDRToHDR: Bool = false,
         effectiveHDRStrength: HDRStrength = .medium,
+        effectiveDolbyVisionMetadata: Bool = false,
+        effectiveAntiRinging: Bool = false,
+        effectiveChromaMode: ChromaUpscaleMode = .highCovariance,
+        effectiveAutoCropLetterbox: Bool = false,
+        effectiveFineTune: VideoColorFineTune = .neutral,
+        effectiveTemporalDenoise: Bool = false,
+        nativeHDRHandling: NativeHDRHandlingMode = .none,
         bypassReason: VideoEnhancementBypassReason?,
         downgradedFrom: VideoEnhancementPreset?,
         downgradeCause: VideoEnhancementDowngradeCause? = nil,
         thermalState: ProcessInfo.ThermalState = .nominal,
         lastGPUMilliseconds: Double? = nil,
-        autoAdaptedToClarity: Bool = false
+        autoAdaptedToClarity: Bool = false,
+        resolvedFromAutoPreset: Bool = false
     ) {
         self.platform = platform
         self.effectivePreset = effectivePreset
         self.effectiveEngine = effectiveEngine
         self.modelTier = modelTier
-        self.effectiveDebanding = effectiveDebanding
+        self.effectiveDebandStrength = effectiveDebandStrength ?? (effectiveDebanding ? .medium : .off)
         self.effectiveColorStyle = effectiveColorStyle
         self.effectiveSDRToHDR = effectiveSDRToHDR
         self.effectiveHDRStrength = effectiveHDRStrength
+        self.effectiveDolbyVisionMetadata = effectiveDolbyVisionMetadata
+        self.effectiveAntiRinging = effectiveAntiRinging
+        self.effectiveChromaMode = effectiveChromaMode
+        self.effectiveAutoCropLetterbox = effectiveAutoCropLetterbox
+        self.effectiveFineTune = effectiveFineTune
+        self.effectiveTemporalDenoise = effectiveTemporalDenoise
+        self.nativeHDRHandling = nativeHDRHandling
         self.bypassReason = bypassReason
         self.downgradedFrom = downgradedFrom
         self.downgradeCause = downgradeCause
         self.thermalState = thermalState
         self.lastGPUMilliseconds = lastGPUMilliseconds
         self.autoAdaptedToClarity = autoAdaptedToClarity
+        self.resolvedFromAutoPreset = resolvedFromAutoPreset
     }
 
     public static let disabled = VideoEnhancementRuntimeDecision(
@@ -118,32 +151,35 @@ public struct VideoEnhancementRuntimeDecision: Equatable, Hashable, Sendable {
         downgradedFrom: nil
     )
 
-    /// True whenever the Metal sidecar (`CAMetalLayer` or tvOS HLG `AVSampleBufferDisplayLayer`) owns display.
+    /// True whenever the Metal sidecar (`CAMetalLayer` or tvOS HLG/DV8.4 `AVSampleBufferDisplayLayer`) owns display.
     public var isActive: Bool {
         bypassReason == nil && (
             effectivePreset != .off
-            || effectiveDebanding
+            || effectiveDebandStrength != .off
             || effectiveColorStyle != .natural
             || effectiveSDRToHDR
+            || effectiveAutoCropLetterbox
+            || !effectiveFineTune.isNeutral
+            || nativeHDRHandling != .none
         )
     }
 
-    /// True whenever GPU Metal rendering is active (preserved for callers).
-    public var isRenderingMetal: Bool {
-        isActive
-    }
+    public var isRenderingMetal: Bool { isActive }
 
-    /// Only tvOS requires `AVSampleBufferDisplayLayer` to emit HDMI BT.2020 HLG signals because
-    /// tvOS `CAMetalLayer` has no `wantsExtendedDynamicRangeContent` API.
-    /// On iOS and macOS, HDR renders directly inside `CAMetalLayer` via native EDR (`.rgba16Float`)
-    /// with zero extra passes and full compatibility with clarity/SR/split-screen compare.
+    /// Only tvOS requires `AVSampleBufferDisplayLayer` to emit HDMI BT.2020 HLG / Dolby Vision 8.4 signals
+    /// because tvOS `CAMetalLayer` has no `wantsExtendedDynamicRangeContent` API.
     public var usesSampleBufferDisplay: Bool {
         isActive && effectiveSDRToHDR && platform == .tvOS
     }
 
     /// True on iOS/macOS when `CAMetalLayer` renders into Extended Dynamic Range headroom.
     public var usesEDRMetalLayer: Bool {
-        isActive && effectiveSDRToHDR && platform != .tvOS
+        isActive && platform != .tvOS && (effectiveSDRToHDR || nativeHDRHandling == .enhanceInHDR)
+    }
+
+    /// True when Dolby Vision 8.4 dynamic per-frame metadata attachment is requested on the 10-bit HLG P010 output.
+    public var usesDolbyVisionDynamicMetadata: Bool {
+        usesSampleBufferDisplay && effectiveDolbyVisionMetadata
     }
 
     public var statusSummary: String {
@@ -158,24 +194,42 @@ public struct VideoEnhancementRuntimeDecision: Equatable, Hashable, Sendable {
 
         var parts: [String] = []
         switch effectivePreset {
-        case .off:
+        case .off, .auto:
             break
         case .clarity:
-            parts.append(autoAdaptedToClarity ? "轻锐清晰（按画布自动适配）" : "轻锐清晰")
+            if resolvedFromAutoPreset {
+                parts.append("智能→轻锐清晰")
+            } else {
+                parts.append(autoAdaptedToClarity ? "轻锐清晰（按画布自动适配）" : "轻锐清晰")
+            }
         case .animeUpscale:
-            parts.append("ArtCNN 超分")
+            let modelTag = (effectiveEngine == .artCNN32) ? "ArtCNN F32" : "ArtCNN"
+            parts.append(resolvedFromAutoPreset ? "智能→\(modelTag) 超分" : "\(modelTag) 超分")
         case .retroRestore:
-            parts.append("ArtCNN 修复")
+            let modelTag = (effectiveEngine == .artCNN32) ? "ArtCNN F32" : "ArtCNN"
+            let tnf = effectiveTemporalDenoise ? "+时域降噪" : ""
+            parts.append(resolvedFromAutoPreset ? "智能→\(modelTag) 修复\(tnf)" : "\(modelTag) 修复\(tnf)")
+        case .cinemaUpscale:
+            parts.append("\(effectiveEngine.compactTitle) 影院超分")
         }
-        if effectiveDebanding {
-            parts.append("去色带")
+        if effectiveDebandStrength != .off {
+            parts.append("去色带(\(effectiveDebandStrength.compactTitle))")
         }
         if effectiveColorStyle != .natural {
             parts.append(effectiveColorStyle.compactTitle)
         }
-        if effectiveSDRToHDR {
-            let hdrKind = (platform == .tvOS) ? "HLG HDR" : "EDR HDR"
+        if nativeHDRHandling == .dynamicToneMapToSDR {
+            parts.append("动态 HDR→SDR")
+        } else if effectiveSDRToHDR {
+            let hdrKind: String = if platform == .tvOS {
+                effectiveDolbyVisionMetadata ? "DV 8.4 / HLG" : "HLG HDR"
+            } else {
+                "EDR HDR"
+            }
             parts.append("\(hdrKind)(\(effectiveHDRStrength.compactTitle))")
+        }
+        if effectiveAutoCropLetterbox {
+            parts.append("去黑边")
         }
         let headline = parts.isEmpty ? "原画直出" : parts.joined(separator: " + ")
         if let downgradedFrom {
@@ -206,11 +260,9 @@ public struct VideoEnhancementRuntimeDecision: Equatable, Hashable, Sendable {
 }
 
 /// Pure, testable decision engine for honest HDR gating, zero-waste resolution routing,
-/// automatic internal engine selection, and thermal/frame-budget guardrails.
+/// smart `.auto` engine selection (ArtCNN F16/F32, Apple ML SR, MetalFX, VTTemporalNoiseFilter),
+/// Dolby Vision 8.4 metadata routing, and thermal/frame-budget guardrails.
 public enum VideoEnhancementPolicy {
-    /// Minimum potential EDR headroom required to consider a macOS/iOS screen HDR-capable.
-    /// Filters out 500-nit SDR LCDs (such as the MacBook Air M2 built-in panel with ~1.0–1.2 EDR)
-    /// where fake HDR offers no visible highlight expansion while wasting GPU power.
     public static let minimumEDRHeadroomForHDR: Double = 1.5
 
     public struct Context: Sendable {
@@ -224,6 +276,9 @@ public enum VideoEnhancementPolicy {
         public var isAirPlay: Bool
         public var isFloatingMiniPlayer: Bool
         public var hasSoftSubtitles: Bool
+        /// True when `AVPlayerItemLegibleOutput` renders soft subtitles above the Metal layer,
+        /// lifting the legacy soft-subtitle bypass cleanly.
+        public var softSubtitlesDecoupled: Bool
         public var isLowPowerMode: Bool
         public var thermalState: ProcessInfo.ThermalState
         public var budgetDowngradeSteps: Int
@@ -231,6 +286,11 @@ public enum VideoEnhancementPolicy {
         public var isProtectedContent: Bool
         public var isMetalAvailable: Bool
         public var isHDRDisplaySupported: Bool
+        public var isAppleLowLatencySRAvailable: Bool
+        public var isMetalFXSpatialAvailable: Bool
+        public var isTemporalNoiseFilterAvailable: Bool
+        public var isDolbyVisionMetadataAvailable: Bool
+        public var allowNativeHDREnhancement: Bool
 
         public init(
             configuration: VideoEnhancementConfiguration,
@@ -243,13 +303,19 @@ public enum VideoEnhancementPolicy {
             isAirPlay: Bool = false,
             isFloatingMiniPlayer: Bool = false,
             hasSoftSubtitles: Bool = false,
+            softSubtitlesDecoupled: Bool = false,
             isLowPowerMode: Bool = false,
             thermalState: ProcessInfo.ThermalState = .nominal,
             budgetDowngradeSteps: Int = 0,
             lastGPUMilliseconds: Double? = nil,
             isProtectedContent: Bool = false,
             isMetalAvailable: Bool = true,
-            isHDRDisplaySupported: Bool = true
+            isHDRDisplaySupported: Bool = true,
+            isAppleLowLatencySRAvailable: Bool = false,
+            isMetalFXSpatialAvailable: Bool = true,
+            isTemporalNoiseFilterAvailable: Bool = false,
+            isDolbyVisionMetadataAvailable: Bool = true,
+            allowNativeHDREnhancement: Bool = false
         ) {
             self.configuration = configuration
             self.platform = platform
@@ -261,6 +327,7 @@ public enum VideoEnhancementPolicy {
             self.isAirPlay = isAirPlay
             self.isFloatingMiniPlayer = isFloatingMiniPlayer
             self.hasSoftSubtitles = hasSoftSubtitles
+            self.softSubtitlesDecoupled = softSubtitlesDecoupled
             self.isLowPowerMode = isLowPowerMode
             self.thermalState = thermalState
             self.budgetDowngradeSteps = budgetDowngradeSteps
@@ -268,12 +335,26 @@ public enum VideoEnhancementPolicy {
             self.isProtectedContent = isProtectedContent
             self.isMetalAvailable = isMetalAvailable
             self.isHDRDisplaySupported = isHDRDisplaySupported
+            self.isAppleLowLatencySRAvailable = isAppleLowLatencySRAvailable
+            self.isMetalFXSpatialAvailable = isMetalFXSpatialAvailable
+            self.isTemporalNoiseFilterAvailable = isTemporalNoiseFilterAvailable
+            self.isDolbyVisionMetadataAvailable = isDolbyVisionMetadataAvailable
+            self.allowNativeHDREnhancement = allowNativeHDREnhancement
         }
     }
 
     public static func evaluate(_ context: Context) -> VideoEnhancementRuntimeDecision {
         let cfg = context.configuration
-        guard cfg.hasAnyRequestedEnhancement else {
+        let wantsNativeHDRDynamicToneMap = context.isHDR
+            && !context.isHDRDisplaySupported
+            && cfg.hdrToneMappingForSDRDisplay
+            && context.allowNativeHDREnhancement
+        let wantsNativeHDREnhance = context.isHDR
+            && context.isHDRDisplaySupported
+            && context.allowNativeHDREnhancement
+            && (cfg.preset != .off || cfg.debandStrength != .off)
+
+        guard cfg.hasAnyRequestedEnhancement || wantsNativeHDRDynamicToneMap else {
             return .disabled
         }
         guard context.isMetalAvailable else {
@@ -291,19 +372,63 @@ public enum VideoEnhancementPolicy {
         if context.isFloatingMiniPlayer {
             return bypassed(.floatingMiniPlayer, platform: context.platform, thermalState: context.thermalState)
         }
-        if context.hasSoftSubtitles {
+        if context.hasSoftSubtitles && !context.softSubtitlesDecoupled {
             return bypassed(.softSubtitles, platform: context.platform, thermalState: context.thermalState)
         }
+
+        // Native HDR handling:
+        // - On SDR displays (e.g. MacBook Air built-in LCD) when opted in: dynamic BT.2390 tone mapping.
+        // - On HDR displays when opted in: preserve HDR gamut + allow luma enhancement on <4K sources.
+        // - Otherwise preserve strict native pass-through (zero regression for legacy callers).
+        var nativeHDRHandling: NativeHDRHandlingMode = .none
         if context.isHDR {
-            return bypassed(.hdrContent, platform: context.platform, thermalState: context.thermalState)
+            if wantsNativeHDRDynamicToneMap {
+                nativeHDRHandling = .dynamicToneMapToSDR
+            } else if wantsNativeHDREnhance && context.platform != .tvOS {
+                nativeHDRHandling = .enhanceInHDR
+            } else {
+                return bypassed(.hdrContent, platform: context.platform, thermalState: context.thermalState)
+            }
         }
 
-        var effectiveDeband = cfg.debandingEnabled
-        var effectiveColor = cfg.colorStyle
-        var effectiveHDR = cfg.sdrToHDR && context.isHDRDisplaySupported
+        var effectiveDeband = cfg.debandStrength
+        var effectiveColor = (nativeHDRHandling == .none) ? cfg.colorStyle : .natural
+        var effectiveHDR = (nativeHDRHandling == .none) && cfg.sdrToHDR && context.isHDRDisplaySupported
+        var effectiveFineTune = (nativeHDRHandling == .none) ? cfg.fineTune : .neutral
+        var effectiveAutoCrop = cfg.autoCropLetterbox
+        var effectiveChroma = cfg.chromaMode
+        var effectiveAntiRinging = cfg.antiRingingEnabled
+
+        // Resolve `.auto` smart profile based on source resolution, scale ratio, and device class.
+        var requestedSR = cfg.preset
+        var resolvedFromAuto = false
+        if requestedSR == .auto {
+            resolvedFromAuto = true
+            let srcMin = min(context.sourceSize.width, context.sourceSize.height)
+            let srcMax = max(context.sourceSize.width, context.sourceSize.height)
+            let hasSizes = context.sourceSize.width > 0 && context.sourceSize.height > 0
+            let scaleRatio: CGFloat = (hasSizes && context.drawableSize.width > 0 && context.drawableSize.height > 0)
+                ? max(context.drawableSize.width / context.sourceSize.width, context.drawableSize.height / context.sourceSize.height)
+                : 1.0
+
+            if hasSizes && (srcMax >= 3840 || srcMin >= 2160) {
+                requestedSR = .off
+            } else if hasSizes && srcMin <= 580 {
+                // SD / 480p / 540p heavily compressed anime -> full restoration
+                requestedSR = .retroRestore
+            } else if hasSizes && srcMin <= 760 {
+                // 720p -> ArtCNN 2x upscale
+                requestedSR = .animeUpscale
+            } else if scaleRatio > 1.25 {
+                // 1080p upscaling to 1440p/4K display -> ArtCNN 2x upscale
+                requestedSR = .animeUpscale
+            } else {
+                // 1080p at ~1x viewport -> ultra-fast single-pass clarity + anti-ringing + covariance chroma
+                requestedSR = .clarity
+            }
+        }
 
         // Zero-waste resolution routing for clarity & super-resolution presets.
-        var requestedSR = cfg.preset
         var srBypassReason: VideoEnhancementBypassReason?
         var autoAdaptedToClarity = false
         if requestedSR != .off,
@@ -320,30 +445,40 @@ public enum VideoEnhancementPolicy {
                 if widthRatio < 0.65 && heightRatio < 0.65 {
                     requestedSR = .off
                     srBypassReason = .downscaling
-                } else if requestedSR == .animeUpscale && widthRatio <= 1.15 && heightRatio <= 1.15 {
-                    // Don't waste 4× pixels running 2× CNN upscale when the viewport is already ~1× source;
-                    // automatically run single-pass CAS clarity (<1ms) for visibly crisp lines at minimal power.
+                } else if (requestedSR == .animeUpscale || requestedSR == .cinemaUpscale)
+                    && widthRatio <= 1.15 && heightRatio <= 1.15 {
                     requestedSR = .clarity
                     autoAdaptedToClarity = true
                 }
             }
+        } else if resolvedFromAuto && requestedSR == .off && context.sourceSize.width >= 3840 {
+            srBypassReason = .sourceAlready4K
         }
 
-        // On tvOS with 10-bit HLG P010 output, keep ≥1080p sources on single-pass CAS clarity so
+        // On tvOS with 10-bit HLG/DV8.4 P010 output, keep >=1080p sources on single-pass clarity so
         // tvOS never packs 4K P010 frames while still providing visible sharpness alongside HDR.
         if context.platform == .tvOS,
            effectiveHDR,
-           requestedSR == .animeUpscale || requestedSR == .retroRestore,
+           requestedSR == .animeUpscale || requestedSR == .retroRestore || requestedSR == .cinemaUpscale,
            min(context.sourceSize.width, context.sourceSize.height) >= 1000 {
             requestedSR = .clarity
             autoAdaptedToClarity = true
         }
 
-        // If nothing remains active after display/size gating, surface the most accurate bypass reason.
+        // Native HDR on HDR screens stays on light clarity/deband to avoid altering HDR highlights with SDR-trained CNNs.
+        if nativeHDRHandling == .enhanceInHDR,
+           requestedSR == .animeUpscale || requestedSR == .retroRestore {
+            requestedSR = .clarity
+            autoAdaptedToClarity = true
+        }
+
         if requestedSR == .off,
-           !effectiveDeband,
+           effectiveDeband == .off,
            effectiveColor == .natural,
-           !effectiveHDR {
+           !effectiveHDR,
+           !effectiveAutoCrop,
+           effectiveFineTune.isNeutral,
+           nativeHDRHandling == .none {
             if let srBypassReason {
                 return bypassed(srBypassReason, platform: context.platform, thermalState: context.thermalState)
             }
@@ -357,12 +492,13 @@ public enum VideoEnhancementPolicy {
         let isLowResSource = context.sourceSize.width > 0
             && context.sourceSize.height > 0
             && min(context.sourceSize.width, context.sourceSize.height) <= 760
-        // Default to 3-layer Fast-S everywhere for 3.2× lower power; only plugged-in Apple TV 4K
-        // with Apple7+ GPU and ≤720p source promotes to 7-layer M when thermal is nominal.
+
+        // Promote to high-capacity 32-channel ArtCNN_C4F32 (48k params, Winograd accelerated)
+        // on plugged-in Apple TV 4K (Apple7+) for <=720p, or on macOS Apple7+ for <=720p when nominal.
         var modelTier: VideoEnhancementModelTier = (
-            context.platform == .tvOS
-            && context.preferredModelTier == .standardM
+            context.preferredModelTier == .standardM
             && isLowResSource
+            && (context.platform == .tvOS || (context.platform == .macOS && context.thermalState == .nominal))
         ) ? .standardM : .fastS
 
         var downgradedFrom: VideoEnhancementPreset?
@@ -377,9 +513,11 @@ public enum VideoEnhancementPolicy {
                 switch context.thermalState {
                 case .serious:
                     modelTier = .fastS
+                    effectiveChroma = .standard
                 case .critical:
                     modelTier = .fastS
-                    if effective == .animeUpscale || effective == .retroRestore {
+                    effectiveChroma = .standard
+                    if effective == .animeUpscale || effective == .retroRestore || effective == .cinemaUpscale {
                         downgradedFrom = effective
                         downgradeCause = .thermal
                         effective = .clarity
@@ -388,13 +526,13 @@ public enum VideoEnhancementPolicy {
                     break
                 }
             } else {
-                // Handheld iPhone 17 & fanless MacBook Air M2 respect strict thermal guardrails.
                 switch context.thermalState {
                 case .critical:
                     return bypassed(.thermalCritical, platform: context.platform, thermalState: context.thermalState)
                 case .serious:
                     modelTier = .fastS
-                    if effective == .animeUpscale || effective == .retroRestore {
+                    effectiveChroma = .standard
+                    if effective == .animeUpscale || effective == .retroRestore || effective == .cinemaUpscale {
                         downgradedFrom = effective
                         downgradeCause = .thermal
                         effective = .clarity
@@ -418,32 +556,57 @@ public enum VideoEnhancementPolicy {
                     effective = effective.downgraded
                     remaining -= 1
                 }
-                if remaining > 0 && effectiveDeband {
-                    effectiveDeband = false
+                if remaining > 0 && effectiveDeband != .off {
+                    effectiveDeband = .off
                     remaining -= 1
                 }
-                if remaining > 0 && (effectiveHDR || effectiveColor != .natural) {
+                if remaining > 0 && (effectiveHDR || effectiveColor != .natural || !effectiveFineTune.isNeutral || effectiveAutoCrop) {
                     effectiveHDR = false
                     effectiveColor = .natural
+                    effectiveFineTune = .neutral
+                    effectiveAutoCrop = false
                     remaining -= 1
                 }
                 let nothingLeft = effective == .off
-                    && !effectiveDeband
+                    && effectiveDeband == .off
                     && effectiveColor == .natural
                     && !effectiveHDR
+                    && !effectiveAutoCrop
+                    && effectiveFineTune.isNeutral
+                    && nativeHDRHandling == .none
                 if nothingLeft {
                     return bypassed(.frameBudgetExceeded, platform: context.platform, thermalState: context.thermalState)
                 }
             }
         }
 
-        // Internal automatic engine routing: single-pass fused Metal for clarity/color/deband/HDR,
-        // and Anime4K Metal CNN for 2× upscale / retro restore.
-        let effectiveEngine: VideoEnhancementEngine = switch effective {
-        case .off, .clarity:
-            .fusedMetal
+        // Automatic internal engine routing:
+        let effectiveEngine: VideoEnhancementEngine
+        switch effective {
+        case .off, .auto, .clarity:
+            effectiveEngine = .fusedMetal
         case .animeUpscale, .retroRestore:
-            .anime4kMetal
+            effectiveEngine = (modelTier == .standardM) ? .artCNN32 : .anime4kMetal
+        case .cinemaUpscale:
+            if context.isAppleLowLatencySRAvailable {
+                effectiveEngine = .appleLowLatencyML
+            } else if context.isMetalFXSpatialAvailable {
+                effectiveEngine = .metalFXSpatial
+            } else {
+                effectiveEngine = .fusedMetal
+            }
+        }
+
+        let effectiveTemporalDenoise = (effective == .retroRestore)
+            && context.isTemporalNoiseFilterAvailable
+            && context.thermalState == .nominal
+        let effectiveDVMetadata = effectiveHDR
+            && cfg.hdrDynamicMetadataEnabled
+            && context.isDolbyVisionMetadataAvailable
+            && context.platform == .tvOS
+
+        if effective == .off {
+            effectiveAntiRinging = false
         }
 
         return VideoEnhancementRuntimeDecision(
@@ -451,16 +614,24 @@ public enum VideoEnhancementPolicy {
             effectivePreset: effective,
             effectiveEngine: effectiveEngine,
             modelTier: modelTier,
-            effectiveDebanding: effectiveDeband,
+            effectiveDebandStrength: effectiveDeband,
             effectiveColorStyle: effectiveColor,
             effectiveSDRToHDR: effectiveHDR,
             effectiveHDRStrength: cfg.hdrStrength,
+            effectiveDolbyVisionMetadata: effectiveDVMetadata,
+            effectiveAntiRinging: effectiveAntiRinging,
+            effectiveChromaMode: effectiveChroma,
+            effectiveAutoCropLetterbox: effectiveAutoCrop,
+            effectiveFineTune: effectiveFineTune,
+            effectiveTemporalDenoise: effectiveTemporalDenoise,
+            nativeHDRHandling: nativeHDRHandling,
             bypassReason: nil,
             downgradedFrom: downgradedFrom,
             downgradeCause: downgradeCause,
             thermalState: context.thermalState,
             lastGPUMilliseconds: context.lastGPUMilliseconds,
-            autoAdaptedToClarity: autoAdaptedToClarity
+            autoAdaptedToClarity: autoAdaptedToClarity,
+            resolvedFromAutoPreset: resolvedFromAuto
         )
     }
 
@@ -484,7 +655,7 @@ public enum VideoEnhancementPolicy {
 }
 
 /// Tracks sustained GPU frame time overruns and recommends automatic tier/preset downgrades
-/// so playback stays fluid and cool on Apple TV 4K, MacBook Air M2, and iPhone 17.
+/// so playback stays fluid and cool on Apple TV 4K, fanless Mac, and iPhone.
 public struct VideoEnhancementFrameWatchdog: Sendable {
     public let budgetMilliseconds: Double
     public let overrunTriggerFrames: Int
@@ -503,7 +674,6 @@ public struct VideoEnhancementFrameWatchdog: Sendable {
         self.maxDowngradeSteps = max(1, maxDowngradeSteps)
     }
 
-    /// Platform-appropriate frame budget calibrated to 24fps anime pacing with thermal margin.
     public static func forPlatform(_ platform: VideoEnhancementPlatform) -> VideoEnhancementFrameWatchdog {
         switch platform {
         case .tvOS:
@@ -515,8 +685,6 @@ public struct VideoEnhancementFrameWatchdog: Sendable {
         }
     }
 
-    /// Records a single completed GPU frame render time in milliseconds.
-    /// Returns `true` when `downgradeSteps` incremented.
     @discardableResult
     public mutating func recordFrame(durationMilliseconds: Double) -> Bool {
         guard durationMilliseconds.isFinite, durationMilliseconds >= 0 else { return false }

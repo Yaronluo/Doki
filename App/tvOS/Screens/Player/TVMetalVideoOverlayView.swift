@@ -16,10 +16,14 @@ final class TVMetalVideoOverlayView: UIView {
     private var displayLinkProxy: TVDisplayLinkProxy?
     private weak var attachedPlayer: AVPlayer?
     private var lastPreset: VideoEnhancementPreset = .off
-    private var lastDebanding = false
+    private var lastDebandStrength: DebandStrength = .off
     private var lastColorStyle: VideoColorStyle = .natural
     private var lastSDRToHDR = false
     private var lastHDRStrength: HDRStrength = .medium
+    private var lastHDRDynamicMeta = true
+    private var lastAntiRinging = true
+    private var lastChromaMode: ChromaUpscaleMode = .highCovariance
+    private var lastAutoCrop = false
     private var lastHoldingOriginal = false
     private var lastAutoThermalProtection = true
 
@@ -65,15 +69,21 @@ final class TVMetalVideoOverlayView: UIView {
         videoGravity: AVLayerVideoGravity,
         isVisible: Bool,
         preset: VideoEnhancementPreset,
-        debandingEnabled: Bool = false,
+        debandStrength: DebandStrength = .off,
         colorStyle: VideoColorStyle = .natural,
         sdrToHDR: Bool = false,
         hdrStrength: HDRStrength = .medium,
+        hdrDynamicMetadataEnabled: Bool = true,
+        antiRingingEnabled: Bool = true,
+        chromaMode: ChromaUpscaleMode = .highCovariance,
+        autoCropLetterbox: Bool = false,
         videoOutputLeadSeconds: Double = 0,
         isHoldingOriginal: Bool,
-        onNotice: @escaping (String) -> Void
+        onNotice: @escaping (String) -> Void,
+        onSoftSubtitleChanged: ((String?) -> Void)? = nil
     ) {
         session.onThermalOrBypassNotice = onNotice
+        session.onSoftSubtitleChanged = onSoftSubtitleChanged
         session.videoGravity = videoGravity
         session.isViewVisible = isVisible
         session.videoOutputLeadSeconds = videoOutputLeadSeconds
@@ -85,25 +95,33 @@ final class TVMetalVideoOverlayView: UIView {
         let presetChanged = (preset != lastPreset)
         let thermalGuardChanged = (session.store.autoThermalProtection != lastAutoThermalProtection)
         let modeChanged = presetChanged
-            || debandingEnabled != lastDebanding
+            || debandStrength != lastDebandStrength
             || colorStyle != lastColorStyle
             || sdrToHDR != lastSDRToHDR
             || hdrStrength != lastHDRStrength
+            || hdrDynamicMetadataEnabled != lastHDRDynamicMeta
+            || antiRingingEnabled != lastAntiRinging
+            || chromaMode != lastChromaMode
+            || autoCropLetterbox != lastAutoCrop
         let paramsChanged = modeChanged || thermalGuardChanged || isHoldingOriginal != lastHoldingOriginal
         lastPreset = preset
-        lastDebanding = debandingEnabled
+        lastDebandStrength = debandStrength
         lastColorStyle = colorStyle
         lastSDRToHDR = sdrToHDR
         lastHDRStrength = hdrStrength
+        lastHDRDynamicMeta = hdrDynamicMetadataEnabled
+        lastAntiRinging = antiRingingEnabled
+        lastChromaMode = chromaMode
+        lastAutoCrop = autoCropLetterbox
         lastHoldingOriginal = isHoldingOriginal
         lastAutoThermalProtection = session.store.autoThermalProtection
 
         updateDrawableMetrics()
 
-        let anyRequested = (preset != .off || debandingEnabled || colorStyle != .natural || sdrToHDR)
+        let decision = session.evaluateDecision()
+        let anyRequested = session.store.hasAnyRequestedEnhancement || decision.nativeHDRHandling == .dynamicToneMapToSDR
         if !anyRequested || !isVisible {
             stopDisplayLink()
-            _ = session.evaluateDecision()
             return
         }
 
@@ -150,7 +168,9 @@ final class TVMetalVideoOverlayView: UIView {
 
     private func startDisplayLinkIfNeeded() {
         guard window != nil else { return }
+        let targetRange = session.recommendedFrameRateRange
         if let displayLink {
+            displayLink.preferredFrameRateRange = targetRange
             displayLink.isPaused = false
             return
         }
@@ -158,6 +178,7 @@ final class TVMetalVideoOverlayView: UIView {
             self?.session.tickDisplayLink()
         }
         let link = CADisplayLink(target: proxy, selector: #selector(TVDisplayLinkProxy.step(_:)))
+        link.preferredFrameRateRange = targetRange
         link.add(to: .main, forMode: .common)
         displayLinkProxy = proxy
         displayLink = link

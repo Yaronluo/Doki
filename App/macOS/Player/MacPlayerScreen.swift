@@ -49,6 +49,9 @@ struct MacPlayerScreen: View {
     @State private var enhanceStore = VideoEnhancementStore.shared
     @State private var enhanceSession = VideoEnhancementSession(store: .shared, platform: .macOS)
     @State private var audioStore = AudioEnhancementStore.shared
+    @State private var softSubtitleText: String?
+    @State private var showNerdStats = false
+    @State private var showFineTunePopover = false
     @State private var scrubPreview = PlaybackScrubPreviewController()
     @State private var isHoldingSpaceFastForward = false
     @State private var rateBeforeSpaceHold: Double?
@@ -959,10 +962,16 @@ struct MacPlayerScreen: View {
                         isFloatingMiniPlayer: isFloatingMiniPlayer,
                         isVisible: !showsWaitOverlay && !isFloatingMiniPlayer,
                         preset: enhanceStore.preset,
-                        debandingEnabled: enhanceStore.debandingEnabled,
+                        debandStrength: enhanceStore.debandStrength,
                         colorStyle: enhanceStore.colorStyle,
                         sdrToHDR: enhanceStore.sdrToHDR,
                         hdrStrength: enhanceStore.hdrStrength,
+                        hdrDynamicMetadataEnabled: enhanceStore.hdrDynamicMetadataEnabled,
+                        hdrToneMappingForSDRDisplay: enhanceStore.hdrToneMappingForSDRDisplay,
+                        antiRingingEnabled: enhanceStore.antiRingingEnabled,
+                        chromaMode: enhanceStore.chromaMode,
+                        autoCropLetterbox: enhanceStore.autoCropLetterbox,
+                        fineTune: enhanceStore.fineTune,
                         videoOutputLeadSeconds: playerModel.audioVideoLeadSeconds,
                         compareSplitEnabled: enhanceStore.compareSplitEnabled,
                         splitPosition: enhanceStore.splitPosition,
@@ -972,6 +981,9 @@ struct MacPlayerScreen: View {
                         },
                         onVideoFrameStalled: {
                             playerModel.reportExternalVideoFrameStall()
+                        },
+                        onSoftSubtitleChanged: { text in
+                            softSubtitleText = text
                         }
                     )
                     .allowsHitTesting(false)
@@ -1001,6 +1013,26 @@ struct MacPlayerScreen: View {
                             clock: playerModel.clock,
                             bottomPadding: isChromeVisible ? 96 : 36
                         )
+                    } else if let softText = softSubtitleText, !softText.isEmpty {
+                        ExternalSubtitleOverlayView(
+                            text: softText,
+                            bottomPadding: isChromeVisible ? 96 : 36,
+                            fontSize: 22
+                        )
+                    }
+                }
+                .overlay(alignment: .topLeading) {
+                    if showNerdStats && !showsWaitOverlay && !isFloatingMiniPlayer {
+                        PlayerNerdStatsOverlay(
+                            playerModel: playerModel,
+                            enhanceStore: enhanceStore,
+                            audioStore: audioStore,
+                            sourceName: route.sourceDisplayName,
+                            reduceTransparency: reduceTransparency
+                        )
+                        .padding(.top, isFullScreen ? 68 : 82)
+                        .padding(.leading, 18)
+                        .allowsHitTesting(false)
                     }
                 }
                 .overlay {
@@ -1161,6 +1193,23 @@ struct MacPlayerScreen: View {
                 }
                 .help("切换片源线路 (S 打开完整选源)")
                 .accessibilityIdentifier("mac-player-source-menu")
+
+                if let hdrBadge = playerModel.videoHDRFormatBadge {
+                    Text(hdrBadge)
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(.yellow)
+                        .padding(.horizontal, 7)
+                        .frame(height: 22)
+                        .macCinemaGlass(in: Capsule(), reduceTransparency: reduceTransparency)
+                }
+                if playerModel.isDolbyAtmos {
+                    Text("Dolby Atmos")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(.cyan)
+                        .padding(.horizontal, 7)
+                        .frame(height: 22)
+                        .macCinemaGlass(in: Capsule(), reduceTransparency: reduceTransparency)
+                }
             }
 
             Spacer(minLength: 12)
@@ -1387,6 +1436,13 @@ struct MacPlayerScreen: View {
                     .padding(.trailing, 2)
                     .help("实时画质增强 / 超分 (V 对比原画)")
                     .accessibilityIdentifier("mac-player-enhance")
+                    .popover(isPresented: $showFineTunePopover, arrowEdge: .top) {
+                        VideoFineTunePanelView(
+                            store: enhanceStore,
+                            subjectID: activeRoute?.subjectID,
+                            onDismiss: { showFineTunePopover = false }
+                        )
+                    }
 
                     MacNativeMenuAnchor(
                         makeMenu: { buildSpeedNSMenu() },
@@ -1902,6 +1958,14 @@ struct MacPlayerScreen: View {
             .modifier(MacConditionalShortcut(key: "\\", enabled: shortcutsEnabled && !showsWaitOverlay && playerModel.abLoop.pointA != nil))
             Button("") { captureScreenshot() }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
+            Button("") {
+                showNerdStats.toggle()
+                showActionHUD(
+                    systemImage: "waveform.path.ecg",
+                    label: showNerdStats ? "影音仪表盘开" : "影音仪表盘关"
+                )
+            }
+            .keyboardShortcut("i", modifiers: [.command])
             Button("") { handleEscapeKey() }
                 .modifier(MacConditionalShortcut(key: .escape, enabled: !showKeywordPrompt))
         }
@@ -1968,6 +2032,12 @@ struct MacPlayerScreen: View {
             )
             hdrUnavailable.isEnabled = false
             menu.addItem(hdrUnavailable)
+
+            let hdrTMItem = MacActionMenuItem(title: "HDR 片源动态映射至 SDR（BT.2390）") {
+                enhanceStore.hdrToneMappingForSDRDisplay.toggle()
+            }
+            hdrTMItem.state = enhanceStore.hdrToneMappingForSDRDisplay ? .on : .off
+            menu.addItem(hdrTMItem)
         }
 
         let colorSubmenu = NSMenu(title: "色彩风格")
@@ -1983,12 +2053,46 @@ struct MacPlayerScreen: View {
         colorRoot.submenu = colorSubmenu
         menu.addItem(colorRoot)
 
-        let debandItem = MacActionMenuItem(title: "动漫去色带（Deband）") {
-            enhanceStore.debandingEnabled.toggle()
-            showActionHUD(systemImage: "checkerboard.rectangle", label: enhanceStore.debandingEnabled ? "去色带开" : "去色带关")
+        let debandSubmenu = NSMenu(title: "动漫去色带（Deband）")
+        for level in DebandStrength.allCases {
+            let item = MacActionMenuItem(title: "\(level.title) · \(level.subtitle)") {
+                enhanceStore.debandStrength = level
+                showActionHUD(systemImage: "checkerboard.rectangle", label: "去色带：\(level.compactTitle)")
+            }
+            item.state = enhanceStore.debandStrength == level ? .on : .off
+            debandSubmenu.addItem(item)
         }
-        debandItem.state = enhanceStore.debandingEnabled ? .on : .off
-        menu.addItem(debandItem)
+        let debandRoot = NSMenuItem(title: "动漫去色带（\(enhanceStore.debandStrength.compactTitle)）", action: nil, keyEquivalent: "")
+        debandRoot.submenu = debandSubmenu
+        menu.addItem(debandRoot)
+
+        let fineTuneItem = MacActionMenuItem(
+            title: enhanceStore.fineTune.isNeutral ? "画质与色彩微调面板…" : "画质与色彩微调面板（已自定义）…"
+        ) {
+            showFineTunePopover = true
+        }
+        menu.addItem(fineTuneItem)
+
+        menu.addItem(.separator())
+
+        let antiRingItem = MacActionMenuItem(title: "边缘抗振铃 / 去白边（De-Halo）") {
+            enhanceStore.antiRingingEnabled.toggle()
+        }
+        antiRingItem.state = enhanceStore.antiRingingEnabled ? .on : .off
+        menu.addItem(antiRingItem)
+
+        let chromaItem = MacActionMenuItem(title: "高质量色度重建（4:2:0 协方差引导）") {
+            enhanceStore.chromaMode = enhanceStore.chromaMode == .highCovariance ? .standard : .highCovariance
+        }
+        chromaItem.state = enhanceStore.chromaMode == .highCovariance ? .on : .off
+        menu.addItem(chromaItem)
+
+        let autoCropItem = MacActionMenuItem(title: "自动裁切影院黑边") {
+            enhanceStore.autoCropLetterbox.toggle()
+            showActionHUD(systemImage: "crop", label: enhanceStore.autoCropLetterbox ? "自动去黑边开" : "自动去黑边关")
+        }
+        autoCropItem.state = enhanceStore.autoCropLetterbox ? .on : .off
+        menu.addItem(autoCropItem)
 
         menu.addItem(.separator())
 
@@ -2008,6 +2112,21 @@ struct MacPlayerScreen: View {
         menu.addItem(holdItem)
 
         menu.addItem(.separator())
+
+        if let subjectID = activeRoute?.subjectID, !subjectID.isEmpty {
+            let saved = enhanceStore.hasSavedProfile(for: subjectID)
+            let profileItem = MacActionMenuItem(title: saved ? "清除本作品记忆画质" : "为本作品记住当前画质") {
+                if saved {
+                    enhanceStore.clearSavedProfile(for: subjectID)
+                    showToast("已清除本作品独立画质记忆")
+                } else {
+                    enhanceStore.saveCurrentProfile(for: subjectID)
+                    showToast("已为本作品记住当前画质配置")
+                }
+            }
+            profileItem.state = saved ? .on : .off
+            menu.addItem(profileItem)
+        }
 
         let thermalItem = MacActionMenuItem(title: "自动温控与掉帧保护") {
             enhanceStore.autoThermalProtection.toggle()
@@ -2254,13 +2373,19 @@ struct MacPlayerScreen: View {
         clickBehavior.state = singleClickTogglesPlayPause ? .on : .off
         menu.addItem(clickBehavior)
 
-        // Audio DSP submenu
-        let audioMenu = NSMenu(title: "音频增强")
-        let audioStatusTitle = playerModel.audioTapActive
-            ? "状态：实时音频 DSP 生效中"
-            : (audioStore.configuration.requiresAudioTap
-                ? "状态：当前在线流受系统限制不支持音频 DSP（本地/离线视频可用）"
-                : "状态：标准直出")
+        // Audio DSP & Spatial Audio submenu
+        let audioMenu = NSMenu(title: "音频与空间音频")
+        let audioStatusTitle: String = if playerModel.audioTapBypassedForSpatialProtection {
+            "状态：杜比全景声 / 多声道原生直通保护中（已绕过软件 DSP）"
+        } else if playerModel.audioTapActive {
+            "状态：实时音频 DSP 生效中"
+        } else if audioStore.configuration.requiresAudioTap {
+            "状态：当前在线流受系统限制不支持音频 DSP（本地/离线视频可用）"
+        } else if playerModel.isDolbyAtmos {
+            "状态：Dolby Atmos 原生直出"
+        } else {
+            "状态：标准直出 · 空间音频 \(audioStore.spatialization.compactTitle)"
+        }
         let audioStatusItem = NSMenuItem(title: audioStatusTitle, action: nil, keyEquivalent: "")
         audioStatusItem.isEnabled = false
         audioMenu.addItem(audioStatusItem)
@@ -2274,6 +2399,37 @@ struct MacPlayerScreen: View {
             item.state = audioStore.mode == mode ? .on : .off
             audioMenu.addItem(item)
         }
+        audioMenu.addItem(.separator())
+
+        let spatialMenu = NSMenu(title: "Apple 空间音频")
+        for pref in AudioSpatializationPreference.allCases {
+            let item = MacActionMenuItem(title: "\(pref.title) · \(pref.subtitle)") {
+                audioStore.spatialization = pref
+                playerModel.applyAudioEnhancement(audioStore.configuration)
+                showActionHUD(systemImage: "hifispeaker.2", label: "空间音频：\(pref.compactTitle)")
+            }
+            item.state = audioStore.spatialization == pref ? .on : .off
+            spatialMenu.addItem(item)
+        }
+        let spatialRoot = NSMenuItem(title: "Apple 空间音频（\(audioStore.spatialization.compactTitle)）", action: nil, keyEquivalent: "")
+        spatialRoot.submenu = spatialMenu
+        audioMenu.addItem(spatialRoot)
+
+        let loudnessItem = MacActionMenuItem(title: "响度均衡（EBU R128）") {
+            audioStore.autoLoudnessNormalization.toggle()
+            playerModel.applyAudioEnhancement(audioStore.configuration)
+            showActionHUD(systemImage: "waveform.badge.magnifyingglass", label: audioStore.autoLoudnessNormalization ? "响度均衡开" : "响度均衡关")
+        }
+        loudnessItem.state = audioStore.autoLoudnessNormalization ? .on : .off
+        audioMenu.addItem(loudnessItem)
+
+        let protectAtmosItem = MacActionMenuItem(title: "杜比全景声 / 多声道原生直通保护") {
+            audioStore.protectMultichannelPassthrough.toggle()
+            playerModel.applyAudioEnhancement(audioStore.configuration)
+        }
+        protectAtmosItem.state = audioStore.protectMultichannelPassthrough ? .on : .off
+        audioMenu.addItem(protectAtmosItem)
+
         audioMenu.addItem(.separator())
         let gainMenu = NSMenu(title: "软件额外增益")
         for g in [1.0, 1.3, 1.6, 2.0] {
@@ -2347,9 +2503,9 @@ struct MacPlayerScreen: View {
         sleepRoot.submenu = sleepMenu
         menu.addItem(sleepRoot)
 
-        // External Subtitle loader (.srt / .vtt)
+        // External Subtitle loader (.srt / .vtt / .ass / .ssa)
         let subMenu = NSMenu(title: "外挂字幕")
-        subMenu.addItem(MacActionMenuItem(title: "载入本地 .srt / .vtt 字幕…") {
+        subMenu.addItem(MacActionMenuItem(title: "载入本地 .srt / .vtt / .ass 字幕…") {
             pickExternalSubtitleFile()
         })
         if let track = playerModel.externalSubtitleTrack {
@@ -2358,9 +2514,15 @@ struct MacPlayerScreen: View {
                 showToast("已移除外挂字幕")
             })
         }
-        let subRoot = NSMenuItem(title: playerModel.externalSubtitleTrack?.fileName ?? "外挂字幕 (.srt/.vtt)", action: nil, keyEquivalent: "")
+        let subRoot = NSMenuItem(title: playerModel.externalSubtitleTrack?.fileName ?? "外挂字幕 (.srt/.vtt/.ass)", action: nil, keyEquivalent: "")
         subRoot.submenu = subMenu
         menu.addItem(subRoot)
+
+        let nerdStatsItem = MacActionMenuItem(title: "专业影音仪表盘（Nerd Stats）", keyEquivalent: "i", modifiers: [.command]) {
+            showNerdStats.toggle()
+        }
+        nerdStatsItem.state = showNerdStats ? .on : .off
+        menu.addItem(nerdStatsItem)
 
         menu.addItem(.separator())
 
@@ -2625,6 +2787,10 @@ struct MacPlayerScreen: View {
         dismissedSkipIntroEpisodeID = nil
         dismissedUpNextEpisodeID = nil
         upNextCountdown = nil
+        softSubtitleText = nil
+        if enhanceStore.activeSubjectProfileID != route.subjectID {
+            _ = enhanceStore.applySavedProfileIfPresent(for: route.subjectID)
+        }
         // Let loadMedia see the previously installed route first. Updating
         // loadedRouteID before the load would make a next-episode route look
         // like a same-route reload and inherit the old episode's clock.
@@ -3930,6 +4096,8 @@ extension MacPlayerScreen {
         panel.allowedContentTypes = [
             UTType(filenameExtension: "srt") ?? .plainText,
             UTType(filenameExtension: "vtt") ?? .plainText,
+            UTType(filenameExtension: "ass") ?? .plainText,
+            UTType(filenameExtension: "ssa") ?? .plainText,
             .plainText,
         ]
         if panel.runModal() == .OK, let url = panel.url {
@@ -3937,7 +4105,7 @@ extension MacPlayerScreen {
                playerModel.loadExternalSubtitle(data: data, fileName: url.lastPathComponent) {
                 showToast("已载入外挂字幕「\(url.lastPathComponent)」")
             } else {
-                showToast("未能解析外挂字幕（仅支持 .srt / .vtt）")
+                showToast("未能解析外挂字幕（支持 .srt / .vtt / .ass）")
             }
         }
     }

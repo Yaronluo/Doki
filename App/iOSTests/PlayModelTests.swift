@@ -262,9 +262,24 @@ final class PlayModelTests: XCTestCase {
         XCTAssertTrue(postSection.children.contains(where: { ($0 as? UIMenu)?.identifier == .init("doki.player.enhance.hdr") }))
         XCTAssertFalse(postSection.children.contains(where: { ($0 as? UIMenu)?.identifier == .init("doki.player.enhance.interp") }), "Frame interpolation must be removed")
         XCTAssertTrue(postSection.children.contains(where: { ($0 as? UIMenu)?.identifier == .init("doki.player.enhance.color") }))
-        XCTAssertTrue(postSection.children.contains(where: { ($0 as? UIAction)?.identifier == .init("doki.player.enhance.deband") }))
+        let debandMenu = try XCTUnwrap(postSection.children.compactMap { $0 as? UIMenu }.first { $0.identifier == .init("doki.player.enhance.deband") })
+        XCTAssertEqual(debandMenu.children.count, DebandStrength.allCases.count)
         let advancedSection = try XCTUnwrap(menu.children.compactMap { $0 as? UIMenu }.first { $0.identifier == .init("doki.player.enhance.advanced") })
         XCTAssertFalse(advancedSection.children.contains(where: { ($0 as? UIMenu)?.identifier == .init("doki.player.enhance.engine") }), "Engine picker must be hidden for automatic routing")
+        XCTAssertTrue(advancedSection.children.contains(where: { ($0 as? UIAction)?.identifier == .init("doki.player.enhance.antiring") }))
+        XCTAssertTrue(advancedSection.children.contains(where: { ($0 as? UIAction)?.identifier == .init("doki.player.enhance.autocrop") }))
+
+        // Render Nerd Stats overlay cleanly
+        let nerdStatsVC = UIHostingController(rootView: PlayerNerdStatsOverlay(
+            playerModel: PlayerViewModel(),
+            enhanceStore: store,
+            audioStore: AudioEnhancementStore(defaults: defaults),
+            sourceName: "演示源"
+        ))
+        nerdStatsVC.overrideUserInterfaceStyle = .dark
+        nerdStatsVC.view.frame = CGRect(x: 0, y: 0, width: 380, height: 180)
+        nerdStatsVC.view.layoutIfNeeded()
+        XCTAssertGreaterThan(nerdStatsVC.view.bounds.width, 0)
 
         // When display has no HDR headroom, HDR level actions must be honestly disabled.
         store.isHDRDisplayAvailable = false

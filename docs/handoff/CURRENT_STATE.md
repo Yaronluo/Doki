@@ -1,6 +1,6 @@
 # 当前状态（唯一实时事实摘要）
 
-> 最后更新：2026-12-29（`CALENDAR-ENDED-FILTER-001` 落地三端共享 `CalendarCompletionPolicy`（严格以 Bangumi 明确声明的 `declaredTotalEpisodes` 即 `eps > 0` 与带完整日期的 TMDB 季播表为完结依据，彻底杜绝 `eps = 0` 连载中作品因 `total_episodes` 兜底误剔）与后台稀疏分集日期核对，按具体目标日期自动剔除上游滞后未撤榜的已完结新番并覆盖放送页、侧栏/菜单栏今日追更、追番今日筛选、详情时刻与 iOS 周提醒，同时冷启动恢复磁盘缓存的 `bgmlist` 时刻；主机 945/945、macOS 14/14、iOS 22/22、tvOS 3/3 全绿；边界收紧补丁已合入代码待按需重装本机 App）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
+> 最后更新：2026-12-29（`PLAY-ENHANCE-V3-001` 完成画质增强引擎 v3 与杜比/空间音频全栈升级：三端 AOT 预编译 `default.metallib` + 10 项函数常量特化 + `MTLBinaryArchive` 磁盘缓存 + Winograd ArtCNN F16/F32（48k）+ Apple 低延迟 ML / MetalFX / 硬件时域降噪 + 杜比视界 8.4 逐帧动态元数据 + BT.2390/BT.2446A 色调映射 + 5-tap 协方差色度/抗振铃/3 档去色带/自动裁黑边/软字幕解耦 + 杜比全景声与 Apple 空间音频直通保护 + 无锁 EBU R128/影院声场/双段深夜 DSP + `.ass/.ssa` 字幕 + 三端专业影音仪表盘与微调；主机 386/386、macOS 15/15、iOS 8/8、tvOS 9/9 及 `cua-driver` 真实流实播与 iOS 模拟器实播录屏全绿）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
 
 ## 1. 三端与共享模块状态
 
@@ -23,6 +23,7 @@
 
 | 日期 | 任务 ID | 状态 | 一句话摘要 | 详情 |
 |---|---|---|---|---|
+| 2026-12-29 | `PLAY-ENHANCE-V3-001` | `verified` | 画质增强引擎 v3 与杜比/空间音频全栈升级（ADR-308）：三端 AOT 预编译 `default.metallib` + 函数常量零分支特化 + `MTLBinaryArchive` + Winograd ArtCNN F16/F32（48k）+ Apple ML SR / MetalFX / `VTTemporalNoiseFilter` + tvOS 杜比视界 8.4 动态元数据与帧率/10-bit P3 修复 + BT.2390 HDR→SDR 映射 + 协方差色度/抗振铃/3 档 Deband/自动去黑边/软字幕解耦 + 杜比全景声/空间音频直通保护 + 无锁 EBU R128/影院声场/双段深夜 DSP + `.ass` 外挂字幕 + 三端专业影音仪表盘与微调；主机 386/386、macOS 15/15、iOS 8/8、tvOS 9/9、`cua-driver` 真实流实播（9.0ms AOT 16F EDR）与 iOS 实播录屏全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-29 | `CALENDAR-ENDED-FILTER-001` | `verified` | 新增三端共享 `CalendarCompletionPolicy`（严格校验 Bangumi `declaredTotalEpisodes` 即 `eps > 0` 及完整日期 TMDB 兜底防 `eps = 0` 误剔）、后台稀疏分集完结校验与冷启动 `bgmlist` 时刻缓存恢复，按目标日期剔除上游滞后已完结番剧（覆盖放送页、侧栏/菜单栏今日追更、追番今日筛选、详情时刻与 iOS 提醒，完结当日仍可见）；主机 945/945、macOS 14/14、iOS 22/22、tvOS 3/3 全绿（防误剔补丁已合入代码，按用户要求暂未重装 `~/Applications/Doki.app`） | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-28 | `AI-CONTEXT-POLISH-002` | `verified` | 重设计 macOS/iOS 上下文选择器（横向 2:3 海报画廊 + 今日放送卡 + 厂牌 Logo 网格 + 内置 AI 聚合搜索）与居中紧凑悬浮液态玻璃关联胶囊，补齐 macOS 5 项「快捷玩法」；`DokiAppCore` 297/297、macOS 8/8、iOS 2/2 与 `cua-driver` 真实联网实图（实网 AI 搜「小豆岛」命中《高木同学》）全绿并重装 `~/Applications/Doki.app` | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-28 | `AI-CONTEXT-PICKER-FIX-001` | `verified` | 根治统一时间线与 macOS 看板娘上下文粘滞（关闭抽屉/退出播放器/切离主聊天/主视图开新话题自动清空且不再从 `conversationPageContexts` 自动复活，抽屉点 `×` 仅解绑不关抽屉），并新增 macOS/iOS 手动上下文选择器（`MacAIContextPickerSheet`/`IOSAIContextPickerSheet`）支持快捷与实时联搜作品/厂牌/今日放送；`DokiAppCore` 297/297、macOS 8/8、iOS 2/2 与 `cua-driver` 真实联网终图及浅/深色快照全绿 | [WORK_LOG](WORK_LOG.md) |

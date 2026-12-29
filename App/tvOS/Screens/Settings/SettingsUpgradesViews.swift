@@ -60,6 +60,12 @@ struct PlaybackPreferencesSettingsView: View {
         }
     }
 
+    private var debandStrengthOptions: [SettingsChoice<DebandStrength>] {
+        DebandStrength.allCases.map {
+            SettingsChoice(title: $0.title, detail: $0.subtitle, value: $0)
+        }
+    }
+
     private var colorStyleOptions: [SettingsChoice<VideoColorStyle>] {
         VideoColorStyle.allCases.map {
             SettingsChoice(title: $0.title, detail: $0.subtitle, value: $0)
@@ -74,6 +80,12 @@ struct PlaybackPreferencesSettingsView: View {
 
     private var audioModeOptions: [SettingsChoice<AudioEnhancementMode>] {
         AudioEnhancementMode.allCases.map {
+            SettingsChoice(title: $0.title, detail: $0.subtitle, value: $0)
+        }
+    }
+
+    private var audioSpatializationOptions: [SettingsChoice<AudioSpatializationPreference>] {
+        AudioSpatializationPreference.allCases.map {
             SettingsChoice(title: $0.title, detail: $0.subtitle, value: $0)
         }
     }
@@ -156,16 +168,18 @@ struct PlaybackPreferencesSettingsView: View {
                     )
                 }
 
-                SettingsGroup(title: "本机画质增强（清晰度 / HDR / 调色）") {
+                SettingsGroup(title: "本机画质增强（清晰度 / 杜比视界 8.4 / 调色）") {
                     SettingsChoiceLink(
                         title: "默认清晰度档位（仅本机生效）",
                         valueText: enhanceStore.preset.title,
                         options: enhancePresetOptions,
                         selection: $enhanceStore.preset
                     )
-                    SettingsToggleRow(
+                    SettingsChoiceLink(
                         title: "动漫去色带（Deband）",
-                        isOn: $enhanceStore.debandingEnabled
+                        valueText: enhanceStore.debandStrength.title,
+                        options: debandStrengthOptions,
+                        selection: $enhanceStore.debandStrength
                     )
                     SettingsChoiceLink(
                         title: "色彩风格",
@@ -174,7 +188,7 @@ struct PlaybackPreferencesSettingsView: View {
                         selection: $enhanceStore.colorStyle
                     )
                     SettingsToggleRow(
-                        title: "HDR 高光增强（BT.2020 HLG）",
+                        title: "HDR 高光增强（BT.2020 HLG / DV 8.4）",
                         isOn: $enhanceStore.sdrToHDR
                     )
                     if enhanceStore.sdrToHDR {
@@ -184,7 +198,19 @@ struct PlaybackPreferencesSettingsView: View {
                             options: hdrStrengthOptions,
                             selection: $enhanceStore.hdrStrength
                         )
+                        SettingsToggleRow(
+                            title: "杜比视界 8.4 逐帧动态元数据",
+                            isOn: $enhanceStore.hdrDynamicMetadataEnabled
+                        )
                     }
+                    SettingsToggleRow(
+                        title: "边缘抗振铃 / 去白边（De-Halo）",
+                        isOn: $enhanceStore.antiRingingEnabled
+                    )
+                    SettingsToggleRow(
+                        title: "自动裁切影院黑边",
+                        isOn: $enhanceStore.autoCropLetterbox
+                    )
                     SettingsToggleRow(
                         title: "原片已为 4K 时自动直出",
                         isOn: $enhanceStore.skipWhenUnneeded
@@ -195,12 +221,26 @@ struct PlaybackPreferencesSettingsView: View {
                     )
                 }
 
-                SettingsGroup(title: "本机音频增强（人声 / 深夜 / 增益）") {
+                SettingsGroup(title: "本机音频增强（空间音频 / 杜比直通 / 响度均衡）") {
                     SettingsChoiceLink(
                         title: "音频增强模式",
                         valueText: audioStore.mode.title,
                         options: audioModeOptions,
                         selection: $audioStore.mode
+                    )
+                    SettingsChoiceLink(
+                        title: "Apple 空间音频策略",
+                        valueText: audioStore.spatialization.compactTitle,
+                        options: audioSpatializationOptions,
+                        selection: $audioStore.spatialization
+                    )
+                    SettingsToggleRow(
+                        title: "响度均衡（EBU R128）",
+                        isOn: $audioStore.autoLoudnessNormalization
+                    )
+                    SettingsToggleRow(
+                        title: "杜比全景声 / 多声道原生直通保护",
+                        isOn: $audioStore.protectMultichannelPassthrough
                     )
                     SettingsChoiceLink(
                         title: "额外软件增益（带软限幅防爆音）",

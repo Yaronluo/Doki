@@ -37,7 +37,6 @@ public struct ExternalSubtitleTrack: Equatable, Sendable {
                 high = mid - 1
             }
         }
-        // Scan backwards from `high` to support overlapping cues cleanly.
         var matches: [String] = []
         var idx = high
         while idx >= 0 {
@@ -54,7 +53,7 @@ public struct ExternalSubtitleTrack: Equatable, Sendable {
     }
 }
 
-/// Pure-Swift `.srt` and `.vtt` (WebVTT) parser.
+/// Pure-Swift `.srt`, `.vtt` (WebVTT), and `.ass`/`.ssa` (SubStation Alpha dialogue extractor) parser.
 public enum ExternalSubtitleParser {
     public static func parse(data: Data, fileName: String) -> ExternalSubtitleTrack? {
         let text: String
@@ -73,6 +72,11 @@ public enum ExternalSubtitleParser {
             .replacingOccurrences(of: "\u{FEFF}", with: "")
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
+
+        let ext = (fileName as NSString).pathExtension.lowercased()
+        if ext == "ass" || ext == "ssa" || normalized.contains("[Events]") && normalized.contains("Dialogue:") {
+            return parseASS(normalized, fileName: fileName)
+        }
 
         let blocks = normalized.components(separatedBy: "\n\n")
         var cues: [ExternalSubtitleCue] = []
@@ -112,8 +116,75 @@ public enum ExternalSubtitleParser {
         return ExternalSubtitleTrack(fileName: fileName, cues: cues)
     }
 
+    private static func parseASS(_ normalized: String, fileName: String) -> ExternalSubtitleTrack? {
+        var inEvents = false
+        var startCol = 1
+        var endCol = 2
+        var textCol = 9
+        var cues: [ExternalSubtitleCue] = []
+        var nextID = 1
+
+        for rawLine in normalized.split(separator: "\n", omittingEmptySubsequences: true) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("[") {
+                inEvents = line.caseInsensitiveCompare("[Events]") == .orderedSame
+                continue
+            }
+            guard inEvents || line.hasPrefix("Dialogue:") else { continue }
+            if line.hasPrefix("Format:") {
+                let cols = line.dropFirst("Format:".count)
+                    .split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+                if let idx = cols.firstIndex(of: "start") { startCol = idx }
+                if let idx = cols.firstIndex(of: "end") { endCol = idx }
+                if let idx = cols.firstIndex(of: "text") { textCol = idx }
+                continue
+            }
+            guard line.hasPrefix("Dialogue:") else { continue }
+            let payload = String(line.dropFirst("Dialogue:".count))
+            // Split only up to `textCol` commas so commas inside dialogue text stay intact!
+            let fields = splitKeepingTail(payload, maxSplits: textCol)
+            guard fields.count > max(startCol, endCol, textCol),
+                  let start = parseTimestamp(fields[startCol]),
+                  let end = parseTimestamp(fields[endCol]),
+                  end > start
+            else { continue }
+
+            // Skip vector drawing commands (`{\p1}...`) commonly used for ASS shapes/logos.
+            let rawText = fields[textCol]
+            if rawText.range(of: #"\{\\[^}]*p[1-9][^}]*\}"#, options: .regularExpression) != nil {
+                continue
+            }
+            let withNewlines = rawText
+                .replacingOccurrences(of: "\\N", with: "\n")
+                .replacingOccurrences(of: "\\n", with: "\n")
+                .replacingOccurrences(of: "\\h", with: " ")
+            let cleaned = cleanCueText(withNewlines)
+            guard !cleaned.isEmpty else { continue }
+            cues.append(ExternalSubtitleCue(id: nextID, startTime: start, endTime: end, text: cleaned))
+            nextID += 1
+        }
+
+        guard !cues.isEmpty else { return nil }
+        cues.sort { $0.startTime < $1.startTime }
+        return ExternalSubtitleTrack(fileName: fileName, cues: cues)
+    }
+
+    private static func splitKeepingTail(_ text: String, maxSplits: Int) -> [String] {
+        var result: [String] = []
+        result.reserveCapacity(maxSplits + 1)
+        var start = text.startIndex
+        var splits = 0
+        while splits < maxSplits, let comma = text[start...].firstIndex(of: ",") {
+            result.append(String(text[start..<comma]).trimmingCharacters(in: .whitespaces))
+            start = text.index(after: comma)
+            splits += 1
+        }
+        result.append(String(text[start...]).trimmingCharacters(in: .whitespaces))
+        return result
+    }
+
     static func parseTimestamp(_ raw: String) -> Double? {
-        // Strip trailing WebVTT cue settings such as "align:start position:0%"
         let token = raw.trimmingCharacters(in: .whitespaces)
             .split(separator: " ", maxSplits: 1)
             .first
@@ -134,7 +205,7 @@ public enum ExternalSubtitleParser {
 
     private static func cleanCueText(_ raw: String) -> String {
         raw
-            .replacingOccurrences(of: #"\{\\[^}]*\}"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\{[^}]*\}"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }

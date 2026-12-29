@@ -25,7 +25,7 @@
 | 文件 | 内容与边界 |
 |---|---|
 | [WORK_LOG](handoff/WORK_LOG.md) | 近期活跃批次的执行命令、证据路径与首次失败记录（非设计指令） |
-| [DECISIONS](architecture/DECISIONS.md) | 近期活跃架构决策（ADR-230 起）；旧决策见下方归档 |
+| [DECISIONS](architecture/DECISIONS.md) | 近期活跃架构决策（ADR-270 起）；旧决策见下方归档 |
 
 ## 只读历史归档（按需追溯）
 
@@ -33,6 +33,7 @@
 |---|---|
 | [WORK_LOG-archive](archive/WORK_LOG-archive.md) | 2026-10 至 2026-12-13 历史工作日志 |
 | [DECISIONS-001-229](archive/DECISIONS-001-229.md) | ADR-001 至 ADR-229 历史架构决策 |
+| [DECISIONS-230-269](archive/DECISIONS-230-269.md) | ADR-230 至 ADR-269 历史架构决策 |
 | [HISTORY](HISTORY.md) | 早期退役方案、Hub 历史协议与文档合并快照 |
 | `docs/archive/design/` | 已实装的早期 tvOS 重设计提案：[CALENDAR](archive/design/CALENDAR_REDESIGN.md) · [CALENDAR_TIME](archive/design/CALENDAR_TIME_SOURCE.md) · [CATALOG](archive/design/CATALOG_REDESIGN.md) · [PLAYER_UX](archive/design/PLAYER_UX_REDESIGN.md) · [SETTINGS](archive/design/SETTINGS_REDESIGN.md) · [TRACKING](archive/design/TRACKING_REDESIGN.md) · [TV_PAGES](archive/design/TV_PAGES_REDESIGN.md) |
 

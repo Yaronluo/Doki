@@ -34,16 +34,23 @@ struct MacMetalVideoOverlay: NSViewRepresentable {
     let isFloatingMiniPlayer: Bool
     let isVisible: Bool
     let preset: VideoEnhancementPreset
-    var debandingEnabled: Bool = false
+    var debandStrength: DebandStrength = .off
     var colorStyle: VideoColorStyle = .natural
     var sdrToHDR: Bool = false
     var hdrStrength: HDRStrength = .medium
+    var hdrDynamicMetadataEnabled: Bool = true
+    var hdrToneMappingForSDRDisplay: Bool = true
+    var antiRingingEnabled: Bool = true
+    var chromaMode: ChromaUpscaleMode = .highCovariance
+    var autoCropLetterbox: Bool = false
+    var fineTune: VideoColorFineTune = .neutral
     var videoOutputLeadSeconds: Double = 0
     let compareSplitEnabled: Bool
     let splitPosition: Double
     let isHoldingOriginal: Bool
     let onNotice: (String) -> Void
     var onVideoFrameStalled: (() -> Void)? = nil
+    var onSoftSubtitleChanged: ((String?) -> Void)? = nil
 
     func makeNSView(context: Context) -> MetalHostNSView {
         let view = MetalHostNSView(session: session)
@@ -54,6 +61,7 @@ struct MacMetalVideoOverlay: NSViewRepresentable {
     func updateNSView(_ nsView: MetalHostNSView, context: Context) {
         session.onThermalOrBypassNotice = onNotice
         session.onVideoFrameStalled = onVideoFrameStalled
+        session.onSoftSubtitleChanged = onSoftSubtitleChanged
         session.videoGravity = videoGravity
         session.isFloatingMiniPlayer = isFloatingMiniPlayer
         session.isViewVisible = isVisible
@@ -61,10 +69,16 @@ struct MacMetalVideoOverlay: NSViewRepresentable {
         nsView.attach(player: player)
         nsView.syncEnhancementState(
             preset: preset,
-            debandingEnabled: debandingEnabled,
+            debandStrength: debandStrength,
             colorStyle: colorStyle,
             sdrToHDR: sdrToHDR,
             hdrStrength: hdrStrength,
+            hdrDynamicMetadataEnabled: hdrDynamicMetadataEnabled,
+            hdrToneMappingForSDRDisplay: hdrToneMappingForSDRDisplay,
+            antiRingingEnabled: antiRingingEnabled,
+            chromaMode: chromaMode,
+            autoCropLetterbox: autoCropLetterbox,
+            fineTune: fineTune,
             compareSplitEnabled: compareSplitEnabled,
             splitPosition: splitPosition,
             isHoldingOriginal: isHoldingOriginal,
@@ -85,10 +99,16 @@ struct MacMetalVideoOverlay: NSViewRepresentable {
         private var displayLinkProxy: DisplayLinkProxy?
         private weak var attachedPlayer: AVPlayer?
         private var lastPreset: VideoEnhancementPreset = .off
-        private var lastDebanding = false
+        private var lastDebandStrength: DebandStrength = .off
         private var lastColorStyle: VideoColorStyle = .natural
         private var lastSDRToHDR = false
         private var lastHDRStrength: HDRStrength = .medium
+        private var lastHDRDynamicMeta = true
+        private var lastHDRToneMapSDR = true
+        private var lastAntiRinging = true
+        private var lastChromaMode: ChromaUpscaleMode = .highCovariance
+        private var lastAutoCrop = false
+        private var lastFineTune: VideoColorFineTune = .neutral
         private var lastSplitEnabled = false
         private var lastSplitPosition = 0.5
         private var lastHoldingOriginal = false
@@ -218,10 +238,16 @@ struct MacMetalVideoOverlay: NSViewRepresentable {
 
         func syncEnhancementState(
             preset: VideoEnhancementPreset,
-            debandingEnabled: Bool,
+            debandStrength: DebandStrength,
             colorStyle: VideoColorStyle,
             sdrToHDR: Bool,
             hdrStrength: HDRStrength,
+            hdrDynamicMetadataEnabled: Bool,
+            hdrToneMappingForSDRDisplay: Bool,
+            antiRingingEnabled: Bool,
+            chromaMode: ChromaUpscaleMode,
+            autoCropLetterbox: Bool,
+            fineTune: VideoColorFineTune,
             compareSplitEnabled: Bool,
             splitPosition: Double,
             isHoldingOriginal: Bool,
@@ -230,21 +256,33 @@ struct MacMetalVideoOverlay: NSViewRepresentable {
             let presetChanged = (preset != lastPreset)
             let thermalGuardChanged = (session.store.autoThermalProtection != lastAutoThermalProtection)
             let anyModeChanged = presetChanged
-                || debandingEnabled != lastDebanding
+                || debandStrength != lastDebandStrength
                 || colorStyle != lastColorStyle
                 || sdrToHDR != lastSDRToHDR
                 || hdrStrength != lastHDRStrength
+                || hdrDynamicMetadataEnabled != lastHDRDynamicMeta
+                || hdrToneMappingForSDRDisplay != lastHDRToneMapSDR
+                || antiRingingEnabled != lastAntiRinging
+                || chromaMode != lastChromaMode
+                || autoCropLetterbox != lastAutoCrop
             let paramsChanged = anyModeChanged
                 || thermalGuardChanged
+                || fineTune != lastFineTune
                 || compareSplitEnabled != lastSplitEnabled
                 || abs(splitPosition - lastSplitPosition) > 0.0005
                 || isHoldingOriginal != lastHoldingOriginal
 
             lastPreset = preset
-            lastDebanding = debandingEnabled
+            lastDebandStrength = debandStrength
             lastColorStyle = colorStyle
             lastSDRToHDR = sdrToHDR
             lastHDRStrength = hdrStrength
+            lastHDRDynamicMeta = hdrDynamicMetadataEnabled
+            lastHDRToneMapSDR = hdrToneMappingForSDRDisplay
+            lastAntiRinging = antiRingingEnabled
+            lastChromaMode = chromaMode
+            lastAutoCrop = autoCropLetterbox
+            lastFineTune = fineTune
             lastSplitEnabled = compareSplitEnabled
             lastSplitPosition = splitPosition
             lastHoldingOriginal = isHoldingOriginal
@@ -252,10 +290,10 @@ struct MacMetalVideoOverlay: NSViewRepresentable {
 
             updateDrawableMetrics()
 
-            let anyRequested = (preset != .off || debandingEnabled || colorStyle != .natural || sdrToHDR)
+            let decision = session.evaluateDecision()
+            let anyRequested = session.store.hasAnyRequestedEnhancement || decision.nativeHDRHandling == .dynamicToneMapToSDR
             if !anyRequested || !isVisible {
                 stopDisplayLink()
-                _ = session.evaluateDecision()
                 return
             }
 
@@ -351,16 +389,23 @@ struct IOSMetalVideoOverlay: UIViewRepresentable {
     let isPictureInPicture: Bool
     let isVisible: Bool
     let preset: VideoEnhancementPreset
-    var debandingEnabled: Bool = false
+    var debandStrength: DebandStrength = .off
     var colorStyle: VideoColorStyle = .natural
     var sdrToHDR: Bool = false
     var hdrStrength: HDRStrength = .medium
+    var hdrDynamicMetadataEnabled: Bool = true
+    var hdrToneMappingForSDRDisplay: Bool = true
+    var antiRingingEnabled: Bool = true
+    var chromaMode: ChromaUpscaleMode = .highCovariance
+    var autoCropLetterbox: Bool = false
+    var fineTune: VideoColorFineTune = .neutral
     var videoOutputLeadSeconds: Double = 0
     let compareSplitEnabled: Bool
     let splitPosition: Double
     let isHoldingOriginal: Bool
     let onNotice: (String) -> Void
     var onVideoFrameStalled: (() -> Void)? = nil
+    var onSoftSubtitleChanged: ((String?) -> Void)? = nil
 
     func makeUIView(context: Context) -> MetalHostUIView {
         let view = MetalHostUIView(session: session)
@@ -371,6 +416,7 @@ struct IOSMetalVideoOverlay: UIViewRepresentable {
     func updateUIView(_ uiView: MetalHostUIView, context: Context) {
         session.onThermalOrBypassNotice = onNotice
         session.onVideoFrameStalled = onVideoFrameStalled
+        session.onSoftSubtitleChanged = onSoftSubtitleChanged
         session.videoGravity = videoGravity
         session.isPictureInPicture = isPictureInPicture
         session.isViewVisible = isVisible
@@ -378,10 +424,16 @@ struct IOSMetalVideoOverlay: UIViewRepresentable {
         uiView.attach(player: player)
         uiView.syncEnhancementState(
             preset: preset,
-            debandingEnabled: debandingEnabled,
+            debandStrength: debandStrength,
             colorStyle: colorStyle,
             sdrToHDR: sdrToHDR,
             hdrStrength: hdrStrength,
+            hdrDynamicMetadataEnabled: hdrDynamicMetadataEnabled,
+            hdrToneMappingForSDRDisplay: hdrToneMappingForSDRDisplay,
+            antiRingingEnabled: antiRingingEnabled,
+            chromaMode: chromaMode,
+            autoCropLetterbox: autoCropLetterbox,
+            fineTune: fineTune,
             compareSplitEnabled: compareSplitEnabled,
             splitPosition: splitPosition,
             isHoldingOriginal: isHoldingOriginal,
@@ -402,10 +454,16 @@ struct IOSMetalVideoOverlay: UIViewRepresentable {
         private var displayLinkProxy: DisplayLinkProxy?
         private weak var attachedPlayer: AVPlayer?
         private var lastPreset: VideoEnhancementPreset = .off
-        private var lastDebanding = false
+        private var lastDebandStrength: DebandStrength = .off
         private var lastColorStyle: VideoColorStyle = .natural
         private var lastSDRToHDR = false
         private var lastHDRStrength: HDRStrength = .medium
+        private var lastHDRDynamicMeta = true
+        private var lastHDRToneMapSDR = true
+        private var lastAntiRinging = true
+        private var lastChromaMode: ChromaUpscaleMode = .highCovariance
+        private var lastAutoCrop = false
+        private var lastFineTune: VideoColorFineTune = .neutral
         private var lastSplitEnabled = false
         private var lastSplitPosition = 0.5
         private var lastHoldingOriginal = false
@@ -500,10 +558,16 @@ struct IOSMetalVideoOverlay: UIViewRepresentable {
 
         func syncEnhancementState(
             preset: VideoEnhancementPreset,
-            debandingEnabled: Bool,
+            debandStrength: DebandStrength,
             colorStyle: VideoColorStyle,
             sdrToHDR: Bool,
             hdrStrength: HDRStrength,
+            hdrDynamicMetadataEnabled: Bool,
+            hdrToneMappingForSDRDisplay: Bool,
+            antiRingingEnabled: Bool,
+            chromaMode: ChromaUpscaleMode,
+            autoCropLetterbox: Bool,
+            fineTune: VideoColorFineTune,
             compareSplitEnabled: Bool,
             splitPosition: Double,
             isHoldingOriginal: Bool,
@@ -512,21 +576,33 @@ struct IOSMetalVideoOverlay: UIViewRepresentable {
             let presetChanged = (preset != lastPreset)
             let thermalGuardChanged = (session.store.autoThermalProtection != lastAutoThermalProtection)
             let anyModeChanged = presetChanged
-                || debandingEnabled != lastDebanding
+                || debandStrength != lastDebandStrength
                 || colorStyle != lastColorStyle
                 || sdrToHDR != lastSDRToHDR
                 || hdrStrength != lastHDRStrength
+                || hdrDynamicMetadataEnabled != lastHDRDynamicMeta
+                || hdrToneMappingForSDRDisplay != lastHDRToneMapSDR
+                || antiRingingEnabled != lastAntiRinging
+                || chromaMode != lastChromaMode
+                || autoCropLetterbox != lastAutoCrop
             let paramsChanged = anyModeChanged
                 || thermalGuardChanged
+                || fineTune != lastFineTune
                 || compareSplitEnabled != lastSplitEnabled
                 || abs(splitPosition - lastSplitPosition) > 0.0005
                 || isHoldingOriginal != lastHoldingOriginal
 
             lastPreset = preset
-            lastDebanding = debandingEnabled
+            lastDebandStrength = debandStrength
             lastColorStyle = colorStyle
             lastSDRToHDR = sdrToHDR
             lastHDRStrength = hdrStrength
+            lastHDRDynamicMeta = hdrDynamicMetadataEnabled
+            lastHDRToneMapSDR = hdrToneMappingForSDRDisplay
+            lastAntiRinging = antiRingingEnabled
+            lastChromaMode = chromaMode
+            lastAutoCrop = autoCropLetterbox
+            lastFineTune = fineTune
             lastSplitEnabled = compareSplitEnabled
             lastSplitPosition = splitPosition
             lastHoldingOriginal = isHoldingOriginal
@@ -534,10 +610,10 @@ struct IOSMetalVideoOverlay: UIViewRepresentable {
 
             updateDrawableMetrics()
 
-            let anyRequested = (preset != .off || debandingEnabled || colorStyle != .natural || sdrToHDR)
+            let decision = session.evaluateDecision()
+            let anyRequested = session.store.hasAnyRequestedEnhancement || decision.nativeHDRHandling == .dynamicToneMapToSDR
             if !anyRequested || !isVisible {
                 stopDisplayLink()
-                _ = session.evaluateDecision()
                 return
             }
 

@@ -45,6 +45,7 @@ struct PlayerScreen: View {
     @State private var audioStore = AudioEnhancementStore.shared
     @State private var enhanceMenuRevision = 0
     @State private var displayCriteriaRevision: UInt64 = 0
+    @State private var softSubtitleText: String?
     /// Mirrors AVKit chrome so SwiftUI title layers can hide without poking menus.
     @State private var transportChromeVisible = false
     @State private var isToolbarHiddenByBack = false
@@ -193,14 +194,21 @@ struct PlayerScreen: View {
                     enhanceSession: enhanceSession,
                     displayCriteriaRevision: displayCriteriaRevision,
                     enhancePreset: enhanceStore.preset,
-                    enhanceDebanding: enhanceStore.debandingEnabled,
+                    enhanceDebandStrength: enhanceStore.debandStrength,
                     enhanceColorStyle: enhanceStore.colorStyle,
                     enhanceSDRToHDR: enhanceStore.sdrToHDR,
                     enhanceHDRStrength: enhanceStore.hdrStrength,
+                    enhanceHDRDynamicMetadata: enhanceStore.hdrDynamicMetadataEnabled,
+                    enhanceAntiRinging: enhanceStore.antiRingingEnabled,
+                    enhanceChromaMode: enhanceStore.chromaMode,
+                    enhanceAutoCropLetterbox: enhanceStore.autoCropLetterbox,
                     videoOutputLeadSeconds: playerModel.audioVideoLeadSeconds,
                     enhanceHoldingOriginal: enhanceStore.isHoldingOriginal,
                     onEnhanceNotice: { notice in
                         model.showToast(notice)
+                    },
+                    onSoftSubtitleChanged: { text in
+                        softSubtitleText = text
                     },
                     onNext: model.nextDirectEpisode(after: currentRoute).map { next in
                         { playNext(next) }
@@ -249,6 +257,24 @@ struct PlayerScreen: View {
                     .allowsHitTesting(false)
                     .transition(reduceMotion ? .identity : .opacity)
                 }
+                if let subText = softSubtitleText, !subText.isEmpty, playerModel.hasPresentedVideo {
+                    VStack {
+                        Spacer(minLength: 0)
+                        Text(subText)
+                            .font(.system(size: 38, weight: .semibold, design: .rounded))
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.92), radius: 3, x: 0, y: 1.5)
+                            .shadow(color: .black.opacity(0.6), radius: 8, x: 0, y: 2)
+                            .padding(.horizontal, 24)
+                            .padding(.vertical, 10)
+                            .background(Color.black.opacity(0.46), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .padding(.horizontal, 96)
+                            .padding(.bottom, transportChromeVisible ? 168 : 64)
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("tv-player-soft-subtitle-overlay")
+                }
                 if showsPlaybackInfo, transportChromeVisible, playerModel.hasPresentedVideo,
                    playerModel.phase != .failed, !showingFailureRecovery, !debugFailure {
                     TVPlayerPlaybackInfoHUD(
@@ -256,7 +282,8 @@ struct PlayerScreen: View {
                         playerModel: playerModel,
                         audioCoordinator: audioCoordinator,
                         sourceName: sourceName,
-                        danmakuStatus: danmakuStatus
+                        danmakuStatus: danmakuStatus,
+                        enhanceStore: enhanceStore
                     )
                     .padding(.horizontal, 56)
                     .padding(.top, 44)
@@ -840,8 +867,8 @@ struct PlayerScreen: View {
             skipOutroMenuBucket,
             "\(model.danmakuRevision)",
             "\(dm.enabled)-\(dm.fontScale)-\(dm.opacity)-\(dm.density.rawValue)-\(dm.area.rawValue)-\(dm.offsetSeconds)-\(dm.speedScale)-\(dm.strokeWidth)-\(dm.fontWeight.rawValue)-\(dm.textConversion.rawValue)-\(dm.showsColor)-\(dm.showsScroll)-\(dm.showsTop)-\(dm.showsBottom)-\(dm.avoidsSubtitleArea)-\(dm.blockedKeywords.count)-\(dm.matchingPreset?.rawValue ?? "")",
-            "\(enhanceStore.preset.rawValue)-\(enhanceStore.sdrToHDR)-\(enhanceStore.hdrStrength.rawValue)-\(enhanceStore.colorStyle.rawValue)-\(enhanceStore.debandingEnabled)-\(enhanceStore.autoThermalProtection)-\(enhanceStore.isHoldingOriginal)-\(decision.statusSummary)",
-            "\(audioStore.mode.rawValue)-\(audioStore.gain)-\(audioStore.syncOffsetMs)",
+            "\(enhanceStore.preset.rawValue)-\(enhanceStore.sdrToHDR)-\(enhanceStore.hdrStrength.rawValue)-\(enhanceStore.hdrDynamicMetadataEnabled)-\(enhanceStore.colorStyle.rawValue)-\(enhanceStore.debandStrength.rawValue)-\(enhanceStore.antiRingingEnabled)-\(enhanceStore.autoCropLetterbox)-\(enhanceStore.autoThermalProtection)-\(enhanceStore.isHoldingOriginal)-\(enhanceStore.hasSavedProfile(for: currentRoute.subjectID))-\(decision.statusSummary)",
+            "\(audioStore.mode.rawValue)-\(audioStore.gain)-\(audioStore.syncOffsetMs)-\(audioStore.spatialization.rawValue)-\(audioStore.autoLoudnessNormalization)-\(audioStore.protectMultichannelPassthrough)-\(playerModel.audioTapBypassedForSpatialProtection)",
             playerModel.abLoop.badgeText ?? "",
             playerModel.sleepTimer.option.id,
             "\(subjectEpisodeCount)",
@@ -1213,7 +1240,8 @@ struct PlayerScreen: View {
             title: "画面 · \(pictureFill ? "填充" : "适应")",
             includePictureControls: true,
             pictureFill: pictureFill,
-            onTogglePicture: { togglePicture() }
+            onTogglePicture: { togglePicture() },
+            subjectID: currentRoute.subjectID
         ).make())
 
         items.append(TVPlayerSettingsMenus.speedMenu(current: playbackSpeed, onSet: { setPlaybackSpeed($0) }))
@@ -2016,6 +2044,10 @@ struct PlayerScreen: View {
         autoRecoveryToken: UUID? = nil
     ) {
         guard let url = (route.id == currentRoute.id ? refreshedURL : nil) ?? route.mediaURL ?? (route.isRealSourcePreview ? nil : model.demoMediaURL) else { return }
+        if enhanceStore.activeSubjectProfileID != route.subjectID {
+            _ = enhanceStore.applySavedProfileIfPresent(for: route.subjectID)
+        }
+        softSubtitleText = nil
         cancelAutoNextCountdown()
         if model.playbackPreferences.rememberPlaybackSpeed {
             playbackSpeed = model.playbackPreferences.defaultPlaybackSpeed
@@ -2526,13 +2558,18 @@ struct PlayerViewControllerRepresentable: UIViewControllerRepresentable {
     var enhanceSession: VideoEnhancementSession?
     var displayCriteriaRevision: UInt64 = 0
     var enhancePreset: VideoEnhancementPreset = .off
-    var enhanceDebanding: Bool = false
+    var enhanceDebandStrength: DebandStrength = .off
     var enhanceColorStyle: VideoColorStyle = .natural
     var enhanceSDRToHDR: Bool = false
     var enhanceHDRStrength: HDRStrength = .medium
+    var enhanceHDRDynamicMetadata: Bool = true
+    var enhanceAntiRinging: Bool = true
+    var enhanceChromaMode: ChromaUpscaleMode = .highCovariance
+    var enhanceAutoCropLetterbox: Bool = false
     var videoOutputLeadSeconds: Double = 0
     var enhanceHoldingOriginal = false
     var onEnhanceNotice: ((String) -> Void)?
+    var onSoftSubtitleChanged: ((String?) -> Void)?
     var onNext: (() -> Void)?
     var episodeInfo: PlayerEpisodeInfoSnapshot?
     var infoChaptersData: TVPlayerChaptersPanelData?
@@ -2753,13 +2790,18 @@ struct PlayerViewControllerRepresentable: UIViewControllerRepresentable {
                     videoGravity: videoGravity,
                     isVisible: false,
                     preset: .off,
-                    debandingEnabled: false,
+                    debandStrength: .off,
                     colorStyle: .natural,
                     sdrToHDR: false,
                     hdrStrength: enhanceHDRStrength,
+                    hdrDynamicMetadataEnabled: enhanceHDRDynamicMetadata,
+                    antiRingingEnabled: enhanceAntiRinging,
+                    chromaMode: enhanceChromaMode,
+                    autoCropLetterbox: false,
                     videoOutputLeadSeconds: videoOutputLeadSeconds,
                     isHoldingOriginal: false,
-                    onNotice: { _ in }
+                    onNotice: { _ in },
+                    onSoftSubtitleChanged: nil
                 )
             }
             return
@@ -2784,15 +2826,20 @@ struct PlayerViewControllerRepresentable: UIViewControllerRepresentable {
             videoGravity: videoGravity,
             isVisible: !isModalSheetPresented,
             preset: enhancePreset,
-            debandingEnabled: enhanceDebanding,
+            debandStrength: enhanceDebandStrength,
             colorStyle: enhanceColorStyle,
             sdrToHDR: enhanceSDRToHDR,
             hdrStrength: enhanceHDRStrength,
+            hdrDynamicMetadataEnabled: enhanceHDRDynamicMetadata,
+            antiRingingEnabled: enhanceAntiRinging,
+            chromaMode: enhanceChromaMode,
+            autoCropLetterbox: enhanceAutoCropLetterbox,
             videoOutputLeadSeconds: videoOutputLeadSeconds,
             isHoldingOriginal: enhanceHoldingOriginal,
             onNotice: { notice in
                 onEnhanceNotice?(notice)
-            }
+            },
+            onSoftSubtitleChanged: onSoftSubtitleChanged
         )
     }
 
