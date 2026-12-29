@@ -50,7 +50,23 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
     }
 
     public func availableTools() -> [AIToolDefinition] {
-        [
+        let webSearchAvailable: Bool = {
+            guard let model else { return true }
+            let settings = model.ai.webSearchSettings
+            let nativeAvailable = settings.allowNativeWebSearch
+                && model.ai.activeProfile.currentModelDescriptor.supportsNativeWebSearch
+            let fallbackAvailable: Bool = switch settings.fallbackProvider {
+            case .githubPublic:
+                false
+            case .tavily:
+                !(model.ai.tavilyAPIKey()?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            case .searxng:
+                !settings.searxngBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            return nativeAvailable || fallbackAvailable
+        }()
+
+        var definitions: [AIToolDefinition] = [
             AIToolDefinition(
                 name: "search_anime_entities",
                 description: "在 Doki 站内按准确名称搜索具体番剧、动画厂牌、声优、制作人员或动漫角色，返回真实评分、年份与可点击卡片。明确知道要查的是角色/声优/制作人员/厂牌时，必须传入对应的精确 scope，严禁拿人名查 subjects 或 all。若只记得模糊线索/半个角色名反查找番，请先调 web_search 锁定准确番名与全名；按题材/年份/评分找番用 browse_anime_catalog；查厂牌代表作用 get_studio_works。",
@@ -81,6 +97,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
                     "query": { "type": "string", "description": "当未知 subject_id 时用番名定位" },
                     "include_credits": { "type": "boolean", "description": "是否附带主要角色/声优与制作班底（监督、制作公司等），默认 true" },
                     "include_episodes": { "type": "boolean", "description": "是否拉取分集列表（集号、标题、播出日期），询问某集内容或播到第几集时设为 true，默认 false" },
+                    "episode_offset": { "type": "integer", "description": "分集分页偏移量（每页最多 26 集），查询长篇动画后续分集时传入，默认 0" },
                     "include_comments": { "type": "boolean", "description": "是否拉取 Bangumi 真实观众短评（吐槽箱），询问口碑/值不值得看时设为 true，默认 false" }
                   }
                 }
@@ -172,7 +189,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             ),
             AIToolDefinition(
                 name: "get_user_library",
-                description: "读取用户在 Doki 的追番台账（在看/想看/已看/搁置/今日放送/全部），支持按番名关键词、题材标签、最低个人打分与排序方式筛选。仅在用户询问自己的追番清单/打分/是否看过某部具体番时调用；查某声优/厂牌我看过哪些作品请直接调 get_character_or_person 或 get_studio_works 并设 only_user_watched: true。",
+                description: "读取用户在 Doki 的追番台账（在看/想看/已看/搁置/今日放送/全部），支持按番名关键词、题材标签、最低个人打分、最近观看活跃时段（week/month/year）与排序方式筛选，并返回每部的 last_activity_date（真实最近观看/标记日期）。询问“今年/本月/本周看了哪些高分番”时请传入 activity_period（或直接配合 get_watch_report）；查某声优/厂牌我看过哪些作品请直接调 get_character_or_person 或 get_studio_works 并设 only_user_watched: true。",
                 parametersSchemaJSON: """
                 {
                   "type": "object",
@@ -189,6 +206,11 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
                       "description": "可选，按题材标签过滤台账，例如 ['科幻']、['日常', '治愈']"
                     },
                     "min_user_rate": { "type": "integer", "description": "可选，按用户个人最低打分筛选（1 到 10）" },
+                    "activity_period": {
+                      "type": "string",
+                      "enum": ["all", "week", "month", "year"],
+                      "description": "可选，按真实最近观看/收藏活动日期过滤：week=近7天，month=本月/近30天，year=今年，all=不限（默认）"
+                    },
                     "sort": {
                       "type": "string",
                       "enum": ["activity", "user_rate", "rating"],
@@ -329,17 +351,21 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             ),
             AIToolDefinition(
                 name: "get_watch_report",
-                description: "汇总用户在 Doki 的追番台账与口味画像，生成「月度/阶段宅力报告」原生统计卡片。仅在用户明确要求看番统计报告/宅力报告/个人看番画像总结时调用。",
+                description: "汇总用户在 Doki 的追番台账与口味画像，按本周/本月/今年等时间窗过滤真实观看活动并生成「月度/年度/阶段宅力报告」原生统计卡片。适合看番统计、宅力报告、以及“今年/本月/本周看了哪些番”的总结。",
                 parametersSchemaJSON: """
                 {
                   "type": "object",
                   "properties": {
-                    "period_title": { "type": "string", "description": "报告标题，例如 '本月宅力报告' 或 '个人看番画像'" }
+                    "period_title": { "type": "string", "description": "报告标题与时间窗提示，例如 '今年宅力报告'、'本月宅力报告'、'本周追番总结' 或 '个人看番画像'" }
                   }
                 }
                 """
             )
         ]
+        if !webSearchAvailable {
+            definitions.removeAll { $0.name == "web_search" }
+        }
+        return definitions
     }
 
     public func execute(
@@ -364,7 +390,22 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
                 content: #"{"error":"app_model_unavailable"}"#
             )
         }
-        let args = call.decodedArguments()
+        let args: [String: Any]
+        switch call.decodeArgumentsResult() {
+        case .success(let parsed):
+            args = parsed
+        case .failure(let err):
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: Self.encodeJSON([
+                    "error": "invalid_arguments",
+                    "message": "工具参数 JSON 解析失败：\(err.localizedDescription)",
+                    "hint": "请检查参数类型与合法 JSON 对象格式后重新调用工具。"
+                ]),
+                summaryNote: "参数解析失败"
+            )
+        }
         switch call.name {
         case "search_anime_entities":
             return await runSearchEntities(model: model, call: call, args: args, allowLibrary: allowLibrary, allowProgress: allowProgress)
@@ -798,6 +839,17 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             if !castSummary.isEmpty { dict["main_characters"] = castSummary }
         }
 
+        // Player anti-spoiler guard: when actively watching this exact anime, never leak
+        // synopses of future episodes or unscreened audience comments.
+        let activePlayerSpoilerSort: Double? = {
+            if case .player(let playerSID, _, _, _, _, let epSort, _) = model.ai.activePageContext,
+               playerSID == subject.id,
+               epSort > 0 {
+                return epSort
+            }
+            return nil
+        }()
+
         // Episodes detail when requested
         if includeEpisodes && !episodes.isEmpty {
             let today = Date.now
@@ -807,12 +859,19 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             }.count
             let hasPerEpisodeStates = model.remoteEpisodeStatesFetchedAt[subject.id] != nil
                 || episodes.contains(where: { model.manualWatchOverrides[$0.id] != nil })
-            let epItems = episodes.prefix(26).map { ep -> [String: Any] in
+            let episodeOffset = max(0, Self.intArg(args["episode_offset"]) ?? 0)
+            let pageLimit = 26
+            let slicedEpisodes = Array(episodes.dropFirst(episodeOffset).prefix(pageLimit))
+            let epItems = slicedEpisodes.map { ep -> [String: Any] in
                 let epPos = max(0, Int(ep.sort.rounded(.down)))
+                let isFutureSpoiler = activePlayerSpoilerSort.map { ep.sort > $0 } ?? false
                 var item: [String: Any] = [
                     "number": ep.number,
-                    "title": ep.title
+                    "title": isFutureSpoiler ? "第 \(ep.number) 话（尚未看到，标题已防剧透隐藏）" : ep.title
                 ]
+                if isFutureSpoiler {
+                    item["spoiler_guard_redacted"] = true
+                }
                 if let air = ep.airDate {
                     item["air_date"] = DiscoveryPolicy.day(air)
                 }
@@ -822,17 +881,29 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
                         : (progress.furthest > 0 && epPos > 0 && epPos <= progress.furthest)
                 }
                 if !ep.synopsis.isEmpty {
-                    item["synopsis"] = String(ep.synopsis.prefix(100))
+                    if isFutureSpoiler {
+                        item["synopsis"] = "（当前播放进度之后的剧集，已防剧透隐藏）"
+                    } else {
+                        item["synopsis"] = String(ep.synopsis.prefix(100))
+                    }
                 }
                 return item
             }
             dict["aired_episode_count"] = airedCount
+            dict["total_episode_entries"] = episodes.count
+            dict["episode_offset"] = episodeOffset
+            if episodeOffset + slicedEpisodes.count < episodes.count {
+                dict["episodes_truncated"] = true
+            }
             dict["episodes"] = epItems
         }
 
         // Bangumi audience short reviews when requested
         if includeComments && !model.usesFixtures, let bgmID, bgmID > 0 {
-            if let page = try? await model.catalogClient.comments(bgmID, offset: 0) {
+            if activePlayerSpoilerSort != nil {
+                dict["comments_redacted_for_spoiler_guard"] = true
+                dict["spoiler_guard_note"] = "用户正在播放本剧，已屏蔽可能含剧透的观众短评。"
+            } else if let page = try? await model.catalogClient.comments(bgmID, offset: 0) {
                 let reviews = page.data
                     .filter { !$0.comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
                     .prefix(8)
@@ -1175,9 +1246,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         args: [String: Any],
         allowLibrary: Bool
     ) async -> AIToolExecutionOutput {
-        let rawTags = (args["tags"] as? [String] ?? [])
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        let rawTags = Self.stringArrayArg(args["tags"])
         let yearFrom = Self.intArg(args["year_from"])
         let yearTo = Self.intArg(args["year_to"])
         let rawForm = (args["form"] as? String)?.lowercased()
@@ -1623,10 +1692,9 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         default: .watching
         }
         let query = (args["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let rawTags = (args["tags"] as? [String] ?? [])
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        let rawTags = Self.stringArrayArg(args["tags"])
         let minUserRate = Self.intArg(args["min_user_rate"]).map { max(1, min(10, $0)) }
+        let rawPeriod = (args["activity_period"] as? String ?? "all").lowercased()
         let rawSort = (args["sort"] as? String ?? "activity").lowercased()
         let limit = min(40, max(1, Self.intArg(args["limit"]) ?? 20))
 
@@ -1648,6 +1716,29 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
                 (model.accountCollectionRates[entry.subject.id] ?? 0) >= minUserRate
             }
         }
+        let periodCutoff: (date: Date, label: String)? = {
+            let now = Date.now
+            let cal = Calendar.current
+            switch rawPeriod {
+            case "week":
+                return (now.addingTimeInterval(-7 * 86_400), "近 7 天")
+            case "month":
+                let start = cal.date(from: cal.dateComponents([.year, .month], from: now)) ?? now.addingTimeInterval(-30 * 86_400)
+                return (min(start, now.addingTimeInterval(-30 * 86_400)), "本月 / 近 30 天")
+            case "year":
+                if let start = cal.date(from: cal.dateComponents([.year], from: now)) {
+                    return (start, "今年")
+                }
+                return nil
+            default:
+                return nil
+            }
+        }()
+        if let periodCutoff {
+            allEntries = allEntries.filter { entry in
+                entry.activityAt > .distantPast && entry.activityAt >= periodCutoff.date
+            }
+        }
         if rawSort == "user_rate" {
             allEntries.sort { lhs, rhs in
                 let lr = model.accountCollectionRates[lhs.subject.id] ?? 0
@@ -1658,7 +1749,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         } else if rawSort == "rating" {
             allEntries.sort { ($0.subject.rating ?? 0) > ($1.subject.rating ?? 0) }
         }
-        let isExplicitFilter = !query.isEmpty || !rawTags.isEmpty || minUserRate != nil
+        let isExplicitFilter = !query.isEmpty || !rawTags.isEmpty || minUserRate != nil || periodCutoff != nil
         let totalMatching = allEntries.count
         let entries = Array(allEntries.prefix(limit))
 
@@ -1687,6 +1778,9 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             if let rating = entry.subject.rating { dict["rating"] = rating }
             if let userRate = model.accountCollectionRates[entry.subject.id], userRate > 0 {
                 dict["user_rate"] = userRate
+            }
+            if entry.activityAt > .distantPast {
+                dict["last_activity_date"] = DiscoveryPolicy.day(entry.activityAt)
             }
             items.append(dict)
 
@@ -2204,9 +2298,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         call: AIToolCall,
         args: [String: Any]
     ) async -> AIToolExecutionOutput {
-        let rawURLs = (args["urls"] as? [String] ?? [])
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        let rawURLs = Self.stringArrayArg(args["urls"])
         guard !rawURLs.isEmpty else {
             return AIToolExecutionOutput(
                 toolCallID: call.id,
@@ -3288,10 +3380,70 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         let periodTitle = (args["period_title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = (periodTitle?.isEmpty == false) ? periodTitle! : "个人宅力报告"
 
-        let completed = model.libraryEntries(filter: .completed, sort: .activity)
-        let watching = model.libraryEntries(filter: .watching, sort: .activity)
-        let planned = model.libraryEntries(filter: .planned, sort: .activity)
+        let allCompleted = model.libraryEntries(filter: .completed, sort: .activity)
+        let allWatching = model.libraryEntries(filter: .watching, sort: .activity)
+        let allPlanned = model.libraryEntries(filter: .planned, sort: .activity)
         let profile = model.personalInterestProfile()
+
+        // Detect an explicit time window from `period_title` so "本月/本周/今年" reports reflect
+        // real recent activity timestamps instead of silently displaying all-time counts.
+        let now = Date.now
+        let cal = Calendar.current
+        let windowCutoff: (date: Date, label: String)? = {
+            if title.contains("本周") || title.contains("近7天") || title.contains("近七天") {
+                return (now.addingTimeInterval(-7 * 86_400), "近 7 天")
+            }
+            if title.contains("本月") || title.contains("近30天") || title.contains("月度") {
+                if let startOfMonth = cal.date(from: cal.dateComponents([.year, .month], from: now)) {
+                    let cutoff = min(startOfMonth, now.addingTimeInterval(-30 * 86_400))
+                    return (cutoff, "本月 / 近 30 天")
+                }
+                return (now.addingTimeInterval(-30 * 86_400), "近 30 天")
+            }
+            if title.contains("今年") || title.contains("本年") || title.contains("年度") {
+                if let startOfYear = cal.date(from: cal.dateComponents([.year], from: now)) {
+                    return (startOfYear, "今年")
+                }
+            }
+            return nil
+        }()
+
+        func activityDate(for entry: LibraryEntry) -> Date? {
+            let dates = [
+                entry.activityAt > .distantPast ? entry.activityAt : nil,
+                model.latestPosition(for: entry.subject.id)?.updatedAt,
+                model.syncedCollectionRecords[entry.subject.id]?.updatedAt
+            ].compactMap { $0 }
+            return dates.max()
+        }
+
+        let completed: [LibraryEntry]
+        let watching: [LibraryEntry]
+        let planned = allPlanned
+        let usedWindowFilter: Bool
+        if let window = windowCutoff {
+            let scopedCompleted = allCompleted.filter { entry in
+                guard let ts = activityDate(for: entry) else { return false }
+                return ts >= window.date
+            }
+            let scopedWatching = allWatching.filter { entry in
+                guard let ts = activityDate(for: entry) else { return false }
+                return ts >= window.date
+            }
+            if !scopedCompleted.isEmpty || !scopedWatching.isEmpty {
+                completed = scopedCompleted
+                watching = scopedWatching
+                usedWindowFilter = true
+            } else {
+                completed = allCompleted
+                watching = allWatching
+                usedWindowFilter = false
+            }
+        } else {
+            completed = allCompleted
+            watching = allWatching
+            usedWindowFilter = false
+        }
 
         let validRates = model.accountCollectionRates.values.filter { $0 > 0 }
         let avgRate: Double? = validRates.isEmpty
@@ -3312,7 +3464,13 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
 
         let highlights = (watching.prefix(2) + completed.prefix(2)).map { "《\($0.subject.title)》" }
         let headline: String
-        if let firstGenre = topGenres.first {
+        if usedWindowFilter, let window = windowCutoff {
+            if let firstGenre = topGenres.first {
+                headline = "\(window.label)核心口味偏向「\(firstGenre)」，期间看过 \(completed.count) 部、在追 \(watching.count) 部（累计 \(allCompleted.count) 部）"
+            } else {
+                headline = "\(window.label)看过 \(completed.count) 部、在追 \(watching.count) 部（累计看过 \(allCompleted.count) 部）"
+            }
+        } else if let firstGenre = topGenres.first {
             headline = "核心基因偏向「\(firstGenre)」，累计看过 \(completed.count) 部、在追 \(watching.count) 部"
         } else {
             headline = "累计看过 \(completed.count) 部、在追 \(watching.count) 部、想看 \(planned.count) 部"
@@ -3328,18 +3486,25 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             highlights: highlights,
             headline: headline
         )
+        var reportPayload: [String: Any] = [
+            "period_title": title,
+            "window_applied": usedWindowFilter ? (windowCutoff?.label ?? "") : "all_time",
+            "completed_count": completed.count,
+            "watching_count": watching.count,
+            "planned_count": planned.count,
+            "all_time_completed_count": allCompleted.count,
+            "all_time_watching_count": allWatching.count,
+            "average_rating": avgRate as Any,
+            "top_genres": topGenres,
+            "highlights": highlights
+        ]
+        if windowCutoff != nil && !usedWindowFilter {
+            reportPayload["note"] = "当前本地台账缺少该时间段内的精确更新时间，已回退展示累计统计数据，请如实向用户说明。"
+        }
         return AIToolExecutionOutput(
             toolCallID: call.id,
             toolName: call.name,
-            content: Self.encodeJSON([
-                "period_title": title,
-                "completed_count": completed.count,
-                "watching_count": watching.count,
-                "planned_count": planned.count,
-                "average_rating": avgRate as Any,
-                "top_genres": topGenres,
-                "highlights": highlights
-            ]),
+            content: Self.encodeJSON(reportPayload),
             summaryNote: "已汇总\(title)",
             cards: [.watchReport(card)]
         )
@@ -3402,6 +3567,25 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         if let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return n.doubleValue }
         if let s = value as? String { return Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) }
         return nil
+    }
+
+    private static func stringArrayArg(_ value: Any?) -> [String] {
+        if let arr = value as? [String] {
+            return arr
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+        if let arr = value as? [Any] {
+            return arr.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+        if let single = value as? String {
+            return single
+                .components(separatedBy: CharacterSet(charactersIn: ",，、;；\n "))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+        return []
     }
 
     private static func boolArg(_ value: Any?) -> Bool? {

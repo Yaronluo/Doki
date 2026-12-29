@@ -53,6 +53,37 @@ final class AICompanionTVTests: XCTestCase {
         XCTAssertEqual(st2, "200 OK")
         let statusObj = try XCTUnwrap(JSONSerialization.jsonObject(with: statusData) as? [String: Any])
         XCTAssertEqual(statusObj["aiConfigured"] as? Bool, true)
+
+        model.ai.messages = [
+            AIMessageRecord(
+                conversationID: AICompanionModel.unifiedConversationID,
+                role: .user,
+                content: "这集声优是谁？",
+                state: .completed
+            ),
+            AIMessageRecord(
+                conversationID: AICompanionModel.unifiedConversationID,
+                role: .assistant,
+                content: "<think>思考中</think>主角配音是种崎敦美。",
+                personaID: model.ai.activePersona.id,
+                state: .completed
+            )
+        ]
+        let (st3, _, latestData) = await LocalWebRemoteServer.shared.processAPI(
+            method: "GET",
+            path: "/api/ai-latest",
+            body: Data(),
+            model: model
+        )
+        XCTAssertEqual(st3, "200 OK")
+        let latestObj = try XCTUnwrap(JSONSerialization.jsonObject(with: latestData) as? [String: Any])
+        XCTAssertEqual(latestObj["status"] as? String, "completed")
+        XCTAssertEqual(latestObj["answer"] as? String, "主角配音是种崎敦美。")
+
+        // Companion HTML inline <script> must escape \n inside JS string literals so browsers never hit a SyntaxError.
+        let html = LocalWebRemoteServer.companionHTML(token: "demo1234")
+        XCTAssertTrue(html.contains("box.textContent=header+'\\n\\n'+"), "JS newline literal must be escaped as \\n\\n")
+        XCTAssertFalse(html.contains("header+'\n"), "JS string literal must never contain a raw unescaped newline")
     }
 
     func testTVTranslationHelperGlossaryAndFallback() throws {
@@ -60,10 +91,21 @@ final class AICompanionTVTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let subject = try XCTUnwrap(model.library.subjects.first)
-        let glossary = TVAITranslationHelper.glossary(for: subject)
+        let characters = [
+            CatalogCredit(
+                id: 1,
+                name: "フリーレン",
+                relation: "主角",
+                images: nil,
+                actors: [CatalogCredit.Actor(id: 2, name: "種崎敦美")]
+            )
+        ]
+        let glossary = TVAITranslationHelper.glossary(for: subject, characters: characters)
         if !subject.originalTitle.isEmpty && subject.originalTitle != subject.title {
             XCTAssertTrue(glossary.contains { $0.source == subject.originalTitle && $0.target == subject.title })
         }
+        XCTAssertTrue(glossary.contains { $0.source == "フリーレン" && $0.target == "フリーレン（主角）" })
+        XCTAssertTrue(glossary.contains { $0.source == "種崎敦美" && $0.target == "種崎敦美" })
 
         let original = "これはテストのあらすじです。"
         let displayed = TVAITranslationHelper.displayedText(
@@ -162,6 +204,32 @@ final class AICompanionTVTests: XCTestCase {
             style: .dark,
             name: "tv-player-ai-guide-and-bubble"
         )
+
+        // Streaming state: compact "停止" capsule stays cleanly inside the left header without overflowing 308pt height.
+        let streamingMsg = AIMessageRecord(
+            id: "tv-stream-msg",
+            conversationID: AICompanionModel.unifiedConversationID,
+            role: .assistant,
+            content: "",
+            personaID: model.ai.activePersona.id,
+            state: .streaming,
+            contextSubjectID: subject.id,
+            isPlayerMessage: true
+        )
+        model.ai.messages.append(streamingMsg)
+        model.ai.isStreaming = true
+        model.ai.activeStream.messageID = streamingMsg.id
+        model.ai.activeStream.content = "本集由核心原画师担纲作画监督，配乐在回忆段落采用了极克制的弦乐铺陈……"
+        try renderPNG(
+            ZStack {
+                Color.black
+                TVPlayerAIGuidePanel(data: guideData)
+            },
+            size: CGSize(width: 1920, height: 1080),
+            style: .dark,
+            name: "tv-player-ai-guide-streaming"
+        )
+        model.ai.isStreaming = false
     }
 
     @MainActor

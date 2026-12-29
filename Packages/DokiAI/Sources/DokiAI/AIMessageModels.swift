@@ -131,7 +131,17 @@ public extension AIModelDescriptor {
                 || lower.hasPrefix("gpt-3.5") || lower.contains("/gpt-3.5")
                 || lower.contains("chatgpt-4o")
             thinking = !Self.isNonChatModelID(lower) && !isNonThinkingOpenAI
-        case .anthropic, .grok, .kimi:
+        case .anthropic:
+            vision = true
+            let isLegacyNonThinkingClaude = lower.contains("claude-2")
+                || lower.contains("claude-instant")
+                || lower.contains("claude-3-haiku")
+                || lower.contains("claude-3-sonnet")
+                || lower.contains("claude-3-opus")
+                || lower.contains("claude-3-5")
+                || lower.contains("claude-3.5")
+            thinking = !isLegacyNonThinkingClaude
+        case .grok, .kimi:
             vision = true
             thinking = true
         case .gemini:
@@ -152,13 +162,31 @@ public extension AIModelDescriptor {
             vision = visionTokens.contains(where: lower.contains) || lower.contains("seed")
             thinking = !lower.contains("turbo") && !lower.contains("lite") && (lower.contains("seed") || lower.contains("pro") || lower.contains("think") || lower.contains("reason"))
         case .openrouter, .siliconflow:
-            vision = visionTokens.contains(where: lower.contains) || lower.contains("gemini") || lower.contains("claude") || lower.contains("gpt") || lower.contains("deepseek")
+            let isVisionDeepSeek = lower.contains("deepseek") && (lower.contains("flash") || lower.contains("vl") || lower.contains("vision"))
+            let isVisionGPT = lower.contains("gpt-4o") || lower.contains("gpt-4.1") || lower.contains("gpt-5") || lower.contains("gpt-6")
+            vision = visionTokens.contains(where: lower.contains)
+                || lower.contains("gemini")
+                || lower.contains("claude")
+                || isVisionGPT
+                || isVisionDeepSeek
+                || lower.contains("glm-4v")
+                || lower.contains("glm-5")
+                || lower.contains("grok")
             thinking = thinkingTokens.contains(where: lower.contains)
         case .ollama:
             vision = visionTokens.contains(where: lower.contains)
             thinking = lower.contains("reason") || lower.contains("think") || lower.contains("r1") || lower.contains("qwq") || lower.contains("gemma4")
         case .customOpenAI:
-            vision = visionTokens.contains(where: lower.contains) || lower.contains("gemini") || lower.contains("claude") || lower.contains("gpt") || lower.contains("deepseek") || lower.contains("qwen")
+            let isVisionDeepSeek = lower.contains("deepseek") && (lower.contains("flash") || lower.contains("vl") || lower.contains("vision"))
+            let isVisionGPT = lower.contains("gpt-4o") || lower.contains("gpt-4.1") || lower.contains("gpt-5") || lower.contains("gpt-6")
+            vision = visionTokens.contains(where: lower.contains)
+                || lower.contains("gemini")
+                || lower.contains("claude")
+                || isVisionGPT
+                || isVisionDeepSeek
+                || lower.contains("glm-4v")
+                || lower.contains("glm-5")
+                || lower.contains("grok")
             thinking = thinkingTokens.contains(where: lower.contains)
         }
         let canDisableThinking: Bool = {
@@ -297,6 +325,48 @@ public enum AITopicDividerKind: String, Codable, Sendable, Equatable, Hashable {
     case playerWatchAlong
 }
 
+public struct AIReasoningBlock: Codable, Sendable, Equatable, Hashable {
+    public let thinking: String
+    public let signature: String
+
+    public init(thinking: String, signature: String) {
+        self.thinking = thinking
+        self.signature = signature
+    }
+}
+
+public struct AIToolTraceRecord: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public enum Status: String, Codable, Sendable, Hashable {
+        case running
+        case succeeded
+        case empty
+        case failed
+    }
+
+    public var id: String
+    public var toolName: String
+    public var label: String
+    public var summaryNote: String?
+    public var status: Status
+    public var durationMs: Int?
+
+    public init(
+        id: String = UUID().uuidString,
+        toolName: String,
+        label: String,
+        summaryNote: String? = nil,
+        status: Status = .succeeded,
+        durationMs: Int? = nil
+    ) {
+        self.id = id
+        self.toolName = toolName
+        self.label = label
+        self.summaryNote = summaryNote
+        self.status = status
+        self.durationMs = durationMs
+    }
+}
+
 public struct AIMessageRecord: Codable, Sendable, Identifiable, Equatable, Hashable {
     public var id: String
     public var conversationID: String
@@ -310,8 +380,11 @@ public struct AIMessageRecord: Codable, Sendable, Identifiable, Equatable, Hasha
     public var providerKind: AIProviderKind?
     public var personaID: String?
     public var toolStatusNotes: [String]
+    /// Structured per-tool execution trace (name, status, duration, summary) for UI transparency.
+    public var toolTraces: [AIToolTraceRecord]
     public var richCards: [AIRichCard]
     public var imageAttachment: AIImageAttachment?
+    public var usage: AIUsage?
     public var state: AIMessageState
     public var createdAt: Date
     /// Non-nil on persisted timeline topic divider markers (`role == .system`).
@@ -337,8 +410,10 @@ public struct AIMessageRecord: Codable, Sendable, Identifiable, Equatable, Hasha
         providerKind: AIProviderKind? = nil,
         personaID: String? = nil,
         toolStatusNotes: [String] = [],
+        toolTraces: [AIToolTraceRecord] = [],
         richCards: [AIRichCard] = [],
         imageAttachment: AIImageAttachment? = nil,
+        usage: AIUsage? = nil,
         state: AIMessageState = .completed,
         createdAt: Date = .now,
         topicDividerKind: AITopicDividerKind? = nil,
@@ -357,8 +432,10 @@ public struct AIMessageRecord: Codable, Sendable, Identifiable, Equatable, Hasha
         self.providerKind = providerKind
         self.personaID = personaID
         self.toolStatusNotes = toolStatusNotes
+        self.toolTraces = toolTraces
         self.richCards = richCards
         self.imageAttachment = imageAttachment
+        self.usage = usage
         self.state = state
         self.createdAt = createdAt
         self.topicDividerKind = topicDividerKind
@@ -370,7 +447,7 @@ public struct AIMessageRecord: Codable, Sendable, Identifiable, Equatable, Hasha
 
     private enum CodingKeys: String, CodingKey {
         case id, conversationID, role, content, displayContent, reasoningContent
-        case modelID, providerKind, personaID, toolStatusNotes, richCards, imageAttachment
+        case modelID, providerKind, personaID, toolStatusNotes, toolTraces, richCards, imageAttachment, usage
         case state, createdAt
         case topicDividerKind, resetsModelContext, contextSubjectID, contextEpisodeLabel, isPlayerMessage
     }
@@ -387,8 +464,10 @@ public struct AIMessageRecord: Codable, Sendable, Identifiable, Equatable, Hasha
         providerKind = try c.decodeIfPresent(AIProviderKind.self, forKey: .providerKind)
         personaID = try c.decodeIfPresent(String.self, forKey: .personaID)
         toolStatusNotes = try c.decodeIfPresent([String].self, forKey: .toolStatusNotes) ?? []
+        toolTraces = try c.decodeIfPresent([AIToolTraceRecord].self, forKey: .toolTraces) ?? []
         richCards = try c.decodeIfPresent([AIRichCard].self, forKey: .richCards) ?? []
         imageAttachment = try c.decodeIfPresent(AIImageAttachment.self, forKey: .imageAttachment)
+        usage = try c.decodeIfPresent(AIUsage.self, forKey: .usage)
         state = try c.decode(AIMessageState.self, forKey: .state)
         createdAt = try c.decode(Date.self, forKey: .createdAt)
         topicDividerKind = try c.decodeIfPresent(AITopicDividerKind.self, forKey: .topicDividerKind)
@@ -417,6 +496,9 @@ public struct AIChatInputMessage: Sendable, Equatable {
     public let reasoningContent: String?
     /// Anthropic extended-thinking signature that must be echoed on the next tool turn.
     public let reasoningSignature: String?
+    /// Structured Anthropic thinking blocks (thinking + cryptographic signature per block)
+    /// preserved in original order so multi-block tool turns never corrupt signatures.
+    public let reasoningBlocks: [AIReasoningBlock]
     /// Anthropic redacted thinking block payloads (`redacted_thinking.data`) to echo verbatim.
     public let redactedReasoningData: [String]
     public let toolCalls: [AIToolCall]
@@ -431,6 +513,7 @@ public struct AIChatInputMessage: Sendable, Equatable {
         text: String,
         reasoningContent: String? = nil,
         reasoningSignature: String? = nil,
+        reasoningBlocks: [AIReasoningBlock] = [],
         redactedReasoningData: [String] = [],
         toolCalls: [AIToolCall] = [],
         toolCallID: String? = nil,
@@ -442,6 +525,7 @@ public struct AIChatInputMessage: Sendable, Equatable {
         self.text = text
         self.reasoningContent = reasoningContent
         self.reasoningSignature = reasoningSignature
+        self.reasoningBlocks = reasoningBlocks
         self.redactedReasoningData = redactedReasoningData
         self.toolCalls = toolCalls
         self.toolCallID = toolCallID
@@ -560,6 +644,8 @@ public enum AIStreamEvent: Sendable, Equatable {
     case reasoningDelta(String)
     /// Anthropic thinking block signature (must be echoed on tool continuation turns).
     case reasoningSignature(String)
+    /// Complete Anthropic thinking block paired with its cryptographic signature.
+    case reasoningBlock(AIReasoningBlock)
     /// Anthropic redacted thinking block base64 payload (must be echoed verbatim).
     case redactedReasoning(String)
     case textDelta(String)

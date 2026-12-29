@@ -127,32 +127,15 @@ struct IOSPlayerAICompanionDrawer: View {
                         .padding(.bottom, 10)
                         .padding(.trailing, max(10, trailingSafeInset))
                         .offset(x: dragOffset)
-                        .gesture(
-                            DragGesture(minimumDistance: 18, coordinateSpace: .local)
-                                .onChanged { value in
-                                    guard value.translation.width > 0,
-                                          abs(value.translation.width) > abs(value.translation.height) * 1.2 else { return }
-                                    dragOffset = value.translation.width
-                                }
-                                .onEnded { value in
-                                    if dragOffset > 80 || (dragOffset > 0 && value.predictedEndTranslation.width > 220) {
-                                        onDismiss()
-                                    } else if reduceMotion {
-                                        dragOffset = 0
-                                    } else {
-                                        withAnimation(.snappy(duration: 0.22)) {
-                                            dragOffset = 0
-                                        }
-                                    }
-                                }
-                        )
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
                 .environment(\.colorScheme, .dark)
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("ios-player-ai-drawer")
             } else {
                 drawerContent
                     .environment(\.colorScheme, .dark)
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("ios-player-ai-sheet")
             }
         }
@@ -170,6 +153,28 @@ struct IOSPlayerAICompanionDrawer: View {
     private var drawerContent: some View {
         VStack(spacing: 0) {
             headerBar
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 18, coordinateSpace: .local)
+                        .onChanged { value in
+                            guard isDockedLandscape,
+                                  value.translation.width > 0,
+                                  abs(value.translation.width) > abs(value.translation.height) * 1.2 else { return }
+                            dragOffset = value.translation.width
+                        }
+                        .onEnded { value in
+                            guard isDockedLandscape else { return }
+                            if dragOffset > 72 || (dragOffset > 0 && value.predictedEndTranslation.width > 200) {
+                                onDismiss()
+                            } else if reduceMotion {
+                                dragOffset = 0
+                            } else {
+                                withAnimation(.snappy(duration: 0.22)) {
+                                    dragOffset = 0
+                                }
+                            }
+                        }
+                )
 
             if !ai.isActiveProviderReady {
                 unconfiguredState
@@ -311,6 +316,15 @@ struct IOSPlayerAICompanionDrawer: View {
                     Label("陪看微吐槽", systemImage: "bubble.left.and.text.bubble.right")
                 }
                 .accessibilityIdentifier("ios-player-ai-watchalong-toggle")
+
+                if ai.activeProfile.providerKind != .appleFoundation {
+                    Toggle(isOn: Binding(
+                        get: { ai.activeProfile.thinkingEnabled },
+                        set: { enabled in ai.updateActiveProfile { $0.thinkingEnabled = enabled } }
+                    )) {
+                        Label("深度思考", systemImage: "brain.head.profile")
+                    }
+                }
 
                 Button {
                     triggerEpisodeRecap()
@@ -988,6 +1002,13 @@ private struct IOSPlayerCompactMessageRow: View {
         return message.toolStatusNotes
     }
 
+    private var liveToolTraces: [AIToolTraceRecord] {
+        if isLiveStreamBound, let stream = activeStream, !stream.toolTraces.isEmpty {
+            return stream.toolTraces
+        }
+        return message.toolTraces
+    }
+
     private var liveActiveToolStatus: String? {
         guard message.state == .streaming else { return nil }
         if isLiveStreamBound, let stream = activeStream {
@@ -1051,9 +1072,11 @@ private struct IOSPlayerCompactMessageRow: View {
         let visibleText = liveVisibleText
         let reasoning = liveReasoningText
         let toolNotes = liveToolNotes
+        let toolTraces = liveToolTraces
         let activeTool = liveActiveToolStatus
         let showsProcessHeader = !reasoning.isEmpty
             || !toolNotes.isEmpty
+            || !toolTraces.isEmpty
             || activeTool != nil
             || (message.state == .streaming && visibleText.isEmpty)
 
@@ -1069,15 +1092,18 @@ private struct IOSPlayerCompactMessageRow: View {
             }
 
             if showsProcessHeader {
-                IOSPlayerCompactProcessHeader(
+                SharedAIProcessSection(
                     reasoning: reasoning,
                     toolStatusNotes: toolNotes,
+                    toolTraces: toolTraces,
                     activeToolStatus: activeTool,
                     isStreaming: message.state == .streaming,
                     hasVisibleReply: !visibleText.isEmpty,
-                    hasRecentUserImage: hasRecentUserImage,
                     isExpanded: $isProcessExpanded,
-                    reduceMotion: reduceMotion
+                    scheme: .dark,
+                    reduceMotion: reduceMotion,
+                    onDarkPlayerSurface: true,
+                    accessibilityID: "ios-player-ai-process-toggle"
                 )
             }
 
@@ -1142,157 +1168,6 @@ private struct IOSPlayerCompactMessageRow: View {
                 .padding(.horizontal, 4)
             }
         }
-    }
-}
-
-// MARK: - Collapsible Thinking & Tool Process Header
-
-private struct IOSPlayerCompactProcessHeader: View {
-    let reasoning: String
-    let toolStatusNotes: [String]
-    let activeToolStatus: String?
-    let isStreaming: Bool
-    let hasVisibleReply: Bool
-    let hasRecentUserImage: Bool
-    @Binding var isExpanded: Bool
-    let reduceMotion: Bool
-
-    private var hasReasoning: Bool { !reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    private var hasExpandableDetails: Bool { hasReasoning || !toolStatusNotes.isEmpty }
-    private var isActive: Bool { isStreaming && (activeToolStatus != nil || !hasVisibleReply) }
-
-    private var summaryTitle: String {
-        let toolCount = toolStatusNotes.count
-        if let activeToolStatus, !activeToolStatus.isEmpty {
-            return toolCount > 0 ? "\(activeToolStatus)（已完成 \(toolCount) 项）" : activeToolStatus
-        }
-        if isStreaming && !hasVisibleReply {
-            if hasReasoning {
-                return toolCount > 0 ? "思考中 · 已查 \(toolCount) 项" : "深度思考中…"
-            }
-            if toolCount > 0 {
-                return "正在整理回复 · 已查 \(toolCount) 项"
-            }
-            return hasRecentUserImage ? "正在看图分析…" : "正在思考…"
-        }
-        if hasReasoning && toolCount > 0 {
-            return "已思考 · 查了 \(toolCount) 项资料"
-        }
-        if hasReasoning {
-            return "已深度思考"
-        }
-        return "查了 \(toolCount) 项资料"
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if hasExpandableDetails {
-                Button {
-                    withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
-                        isExpanded.toggle()
-                    }
-                } label: {
-                    headerPill(showChevron: true)
-                }
-                .buttonStyle(IOSAIPressableStyle(pressedScale: 0.98))
-                .accessibilityIdentifier("ios-player-ai-process-toggle")
-            } else {
-                headerPill(showChevron: false)
-            }
-
-            if isExpanded && hasExpandableDetails {
-                VStack(alignment: .leading, spacing: 7) {
-                    if !toolStatusNotes.isEmpty || activeToolStatus != nil {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(Array(toolStatusNotes.enumerated()), id: \.offset) { _, note in
-                                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 8.5, weight: .bold))
-                                        .foregroundStyle(IOSPalette.accent)
-                                        .frame(width: 10)
-                                    Text(note)
-                                        .font(.caption2)
-                                        .foregroundStyle(.white.opacity(0.68))
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-                            if let activeToolStatus, !activeToolStatus.isEmpty {
-                                HStack(alignment: .center, spacing: 6) {
-                                    IOSAIProcessPulseDot(tint: IOSPalette.accent, size: 5)
-                                        .frame(width: 10)
-                                    Text(activeToolStatus)
-                                        .font(.caption2.weight(.medium))
-                                        .foregroundStyle(.white.opacity(0.84))
-                                }
-                            }
-                        }
-                    }
-
-                    if hasReasoning {
-                        if !toolStatusNotes.isEmpty || activeToolStatus != nil {
-                            Rectangle()
-                                .fill(Color.white.opacity(0.08))
-                                .frame(height: 0.5)
-                        }
-                        ScrollView {
-                            Text(reasoning)
-                                .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.62))
-                                .lineSpacing(3)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .frame(maxHeight: 112)
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.white.opacity(0.055))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5)
-                )
-                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
-            }
-        }
-    }
-
-    private func headerPill(showChevron: Bool) -> some View {
-        HStack(spacing: 6) {
-            if isActive {
-                IOSAIProcessPulseDot(tint: IOSPalette.accent, size: 5.5)
-            } else {
-                Image(systemName: hasReasoning ? "sparkles" : "checkmark.circle")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(hasReasoning ? .white.opacity(0.58) : IOSPalette.accent)
-            }
-
-            if isActive {
-                IOSAIShimmerText(
-                    text: summaryTitle,
-                    font: .caption2.weight(.medium),
-                    baseColor: .white.opacity(0.70)
-                )
-                .lineLimit(1)
-            } else {
-                Text(summaryTitle)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.62))
-                    .lineLimit(1)
-            }
-
-            if showChevron {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.42))
-                    .rotationEffect(.degrees(isExpanded ? 180 : 0))
-            }
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4.5)
-        .background(Capsule().fill(Color.white.opacity(0.065)))
     }
 }
 
@@ -1929,6 +1804,7 @@ private struct IOSPlayerCompactRichCards: View {
 /// when the user explicitly turns on「陪看微吐槽」. Completely independent of danmaku!
 struct IOSPlayerWatchAlongBubble: View {
     let cue: AIWatchAlongCue
+    var onTap: (() -> Void)? = nil
     let onDismiss: () -> Void
 
     var body: some View {
@@ -1958,6 +1834,8 @@ struct IOSPlayerWatchAlongBubble: View {
         .overlay(Capsule().fill(Color.black.opacity(0.45)).allowsHitTesting(false))
         .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.7))
         .shadow(color: .black.opacity(0.32), radius: 10, y: 3)
+        .contentShape(Capsule())
+        .onTapGesture { onTap?() }
         .environment(\.colorScheme, .dark)
         .accessibilityIdentifier("ios-player-watchalong-bubble")
     }

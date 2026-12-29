@@ -549,4 +549,87 @@ struct AISyncTests {
         #expect(deviceB.ai.memories.contains(where: { $0.content == "偏好科幻机战" }))
         #expect(deviceB.ai.apiKey(for: profile) == nil)
     }
+
+    @Test("Batch 1 sync hardening: AES-GCM API key encryption with shared token, IPv6 host check, translation deletion sync, and loopback Ollama guard")
+    func batch1SyncHardening() async throws {
+        // 1. Public domains starting with fd/fc must NOT be classified as private IPv6 ULA.
+        #expect(AISyncAPIKeyRiskAssessment.isPrivateOrLocalHost("fd.example.com") == false)
+        #expect(AISyncAPIKeyRiskAssessment.isPrivateOrLocalHost("fc.example.com") == false)
+        #expect(AISyncAPIKeyRiskAssessment.isPrivateOrLocalHost("[fd00::1]") == true)
+        #expect(AISyncAPIKeyRiskAssessment.isPrivateOrLocalHost("fe80::1") == true)
+
+        // 2. Shared non-`doki_` SyncServer token encrypts API keys with AES-256-GCM on wire/DB.
+        let server = MockSyncServer()
+        let (deviceA, suiteA, _) = try makeSignedInDevice(transport: server, token: "shared-home-secret-xyz")
+        let (deviceB, suiteB, _) = try makeSignedInDevice(transport: server, token: "shared-home-secret-xyz")
+        defer {
+            UserDefaults(suiteName: suiteA)?.removePersistentDomain(forName: suiteA)
+            UserDefaults(suiteName: suiteB)?.removePersistentDomain(forName: suiteB)
+        }
+
+        let deepseek = deviceA.ai.profile(for: .deepseek)
+        #expect(deviceA.ai.saveAPIKey("sk-e2e-encrypted-value", for: deepseek) == nil)
+        deviceA.syncCategories.syncAIAPIKeys = true
+        await deviceA.syncServerUnified(reason: .manual, suppressToast: true)
+
+        let storedRow = try #require(await server.storedRow(
+            userKey: "bgm:8842",
+            kind: "ai_api_key",
+            recordKey: deepseek.keychainAccountName
+        ))
+        let storedDTO = try #require(storedRow.dto)
+        let storedPayload = try storedDTO.payload.decode(AISyncAPIKeyPayload.self)
+        #expect(storedPayload.secret.isEmpty)
+        #expect((storedPayload.encryptedSecret?.isEmpty ?? true) == false)
+        #expect(!String(decoding: storedDTO.payload.data, as: UTF8.self).contains("sk-e2e-encrypted-value"))
+
+        deviceB.syncCategories.syncAIAPIKeys = true
+        await deviceB.syncServerUnified(reason: .manual, suppressToast: true)
+        #expect(deviceB.ai.apiKey(for: deepseek) == "sk-e2e-encrypted-value")
+
+        // 3. Clearing translation cache propagates tombstones to SyncServer.
+        let srcText = "葬送のフリーレン テスト"
+        let srcHash = AITranslationLanguageDetector.sourceHash(for: srcText)
+        let trRecordKey = "\(AITranslationEntityType.subjectSynopsis.rawValue)|bgm-999|\(srcHash)"
+        deviceA.ai.applyRemoteTranslation(
+            entityType: AITranslationEntityType.subjectSynopsis.rawValue,
+            entityID: "bgm-999",
+            sourceHash: srcHash,
+            translatedText: "测试译文",
+            updatedAt: .now
+        )
+        deviceA.markPreferenceDirty(kind: .aiTranslation, recordKey: trRecordKey)
+        await deviceA.syncServerUnified(reason: .manual, suppressToast: true)
+        await deviceB.syncServerUnified(reason: .manual, suppressToast: true)
+        #expect(deviceB.ai.cachedTranslation(entityType: .subjectSynopsis, entityID: "bgm-999", sourceText: srcText) == "测试译文")
+
+        deviceA.ai.clearAllTranslationsCache()
+        await deviceA.syncServerUnified(reason: .manual, suppressToast: true)
+        await deviceB.syncServerUnified(reason: .manual, suppressToast: true)
+        #expect(deviceB.ai.cachedTranslation(entityType: .subjectSynopsis, entityID: "bgm-999", sourceText: srcText) == nil)
+
+        // 4. Remote loopback Ollama activeProfileID must not hijack local device's active profile.
+        deviceB.ai.selectProvider(.gemini)
+        let ollamaProfile = AIProviderProfile(
+            id: "profile-ollama-local",
+            providerKind: .ollama,
+            displayName: "Local Ollama",
+            baseURL: "http://127.0.0.1:11434/v1",
+            modelID: "qwen3:8b"
+        )
+        let remoteSettings = AISyncSettingsPayload(
+            activeProfileID: ollamaProfile.id,
+            profiles: [AISyncProfileMetadata(from: ollamaProfile), AISyncProfileMetadata(from: deviceB.ai.activeProfile)],
+            activePersonaID: deviceB.ai.activePersonaID,
+            allowLibraryContext: true,
+            allowProgressContext: true,
+            webSearchSettings: AIWebSearchSettings(),
+            autoTranslateForeignMetadata: false,
+            aiSearchEnabled: false,
+            confirmBeforeSendingScreenshot: true,
+            watchAlongBubblesEnabled: false
+        )
+        deviceB.ai.applyRemoteSettings(remoteSettings, updatedAt: Date.now.addingTimeInterval(60))
+        #expect(deviceB.ai.activeProfile.providerKind == .gemini)
+    }
 }

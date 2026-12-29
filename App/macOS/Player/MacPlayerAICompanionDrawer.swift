@@ -53,7 +53,10 @@ struct MacPlayerAICompanionDrawer: View {
 
     @State private var isCapturingFrame = false
     @State private var isAutoFollowEnabled = true
+    @State private var isNearBottom = true
     @State private var isAwayFromBottom = false
+    @State private var scrollPhase: ScrollPhase = .idle
+    @State private var scrollToBottomTrigger = 0
     @State private var lightboxItem: MacPlayerAIImageLightboxItem?
     @FocusState private var inputFocused: Bool
 
@@ -119,13 +122,6 @@ struct MacPlayerAICompanionDrawer: View {
         .onAppear {
             ai.openPlayerConversation(context: playerContext)
         }
-        .onDisappear {
-            ai.leavePlayerConversation(
-                subjectID: subject.id,
-                episodeSort: episode.sort,
-                fallbackContext: model.aiPageContext(for: subject)
-            )
-        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("mac-player-ai-drawer")
     }
@@ -157,6 +153,13 @@ struct MacPlayerAICompanionDrawer: View {
                     get: { ai.watchAlongBubblesEnabled },
                     set: { ai.watchAlongBubblesEnabled = $0 }
                 ))
+
+                if ai.activeProfile.providerKind != .appleFoundation {
+                    Toggle("深度思考", isOn: Binding(
+                        get: { ai.activeProfile.thinkingEnabled },
+                        set: { enabled in ai.updateActiveProfile { $0.thinkingEnabled = enabled } }
+                    ))
+                }
 
                 Button {
                     triggerEpisodeRecap()
@@ -268,56 +271,123 @@ struct MacPlayerAICompanionDrawer: View {
 
     // MARK: - Feathered Compact Message Stream
 
-    private var compactMessageList: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(slicedMessages) { msg in
-                        MacPlayerAICompactMessageRow(
-                            model: model,
-                            message: msg,
-                            activeStream: ai.activeStream,
-                            reduceMotion: reduceMotion,
-                            onPreviewImage: { img, cap in
-                                lightboxItem = MacPlayerAIImageLightboxItem(image: img, caption: cap)
-                            },
-                            onAskFollowUp: { prompt in
-                                sendPlayerPrompt(prompt)
-                            },
-                            onRetry: { ai.retryLastMessage() }
-                        )
-                        .id(msg.id)
-                    }
+    private struct PlayerScrollSnapshot: Equatable {
+        let isNearBottom: Bool
+        let isAwayFromBottom: Bool
+    }
 
-                    Color.clear
-                        .frame(height: 8)
-                        .id("mac-player-ai-bottom")
-                        .onAppear { isAwayFromBottom = false }
-                        .onDisappear { isAwayFromBottom = true }
+    private var compactMessageList: some View {
+        let currentSlice = slicedMessages
+        let lastID = currentSlice.last?.id
+        return ScrollViewReader { proxy in
+            ZStack(alignment: .bottomTrailing) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(currentSlice) { msg in
+                            MacPlayerAICompactMessageRow(
+                                model: model,
+                                message: msg,
+                                activeStream: (msg.id == lastID && msg.state == .streaming) ? ai.activeStream : nil,
+                                reduceMotion: reduceMotion,
+                                onPreviewImage: { img, cap in
+                                    lightboxItem = MacPlayerAIImageLightboxItem(image: img, caption: cap)
+                                },
+                                onAskFollowUp: { prompt in
+                                    sendPlayerPrompt(prompt)
+                                },
+                                onDelete: {
+                                    ai.deleteMessage(msg.id)
+                                },
+                                onRetry: { ai.retryLastMessage() }
+                            )
+                            .id(msg.id)
+                        }
+
+                        Color.clear
+                            .frame(height: 8)
+                            .id("mac-player-ai-bottom")
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-            }
-            .mask {
-                VStack(spacing: 0) {
-                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 8)
-                    Rectangle().fill(.black)
-                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 8)
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .mask {
+                    VStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                            .frame(height: 8)
+                        Rectangle().fill(.black)
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                            .frame(height: 8)
+                    }
                 }
-            }
-            .onAppear {
-                proxy.scrollTo("mac-player-ai-bottom", anchor: .bottom)
-            }
-            .onChange(of: slicedMessages.count) { _, _ in
-                if isAutoFollowEnabled {
+                .onScrollPhaseChange { _, newPhase in
+                    scrollPhase = newPhase
+                    if newPhase == .interacting {
+                        isAutoFollowEnabled = false
+                    } else if newPhase == .idle && isNearBottom {
+                        isAutoFollowEnabled = true
+                    }
+                }
+                .onScrollGeometryChange(for: PlayerScrollSnapshot.self) { geo in
+                    let visibleHeight = geo.containerSize.height - geo.contentInsets.top - geo.contentInsets.bottom
+                    let maxOffset = max(0, geo.contentSize.height - visibleHeight)
+                    let adjustedOffset = geo.contentOffset.y + geo.contentInsets.top
+                    let dist = max(0, maxOffset - adjustedOffset)
+                    return PlayerScrollSnapshot(
+                        isNearBottom: dist <= 24,
+                        isAwayFromBottom: dist > 120
+                    )
+                } action: { _, newSnap in
+                    isNearBottom = newSnap.isNearBottom
+                    if newSnap.isAwayFromBottom != isAwayFromBottom {
+                        isAwayFromBottom = newSnap.isAwayFromBottom
+                    }
+                    if scrollPhase == .interacting || scrollPhase == .decelerating {
+                        if !newSnap.isNearBottom {
+                            isAutoFollowEnabled = false
+                        }
+                    } else if scrollPhase == .idle && newSnap.isNearBottom {
+                        isAutoFollowEnabled = true
+                    }
+                }
+                .onAppear {
                     proxy.scrollTo("mac-player-ai-bottom", anchor: .bottom)
                 }
-            }
-            .onChange(of: ai.activeStream.textUpdateTick) { _, _ in
-                if isAutoFollowEnabled && !isAwayFromBottom {
-                    proxy.scrollTo("mac-player-ai-bottom", anchor: .bottom)
+                .onChange(of: currentSlice.count) { _, _ in
+                    if isAutoFollowEnabled && scrollPhase == .idle {
+                        proxy.scrollTo("mac-player-ai-bottom", anchor: .bottom)
+                    }
+                }
+                .onChange(of: scrollToBottomTrigger) { _, _ in
+                    isAutoFollowEnabled = true
+                    isAwayFromBottom = false
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                        proxy.scrollTo("mac-player-ai-bottom", anchor: .bottom)
+                    }
+                }
+                .background {
+                    MacPlayerStreamAutoFollowObserver(activeStream: ai.activeStream) {
+                        if ai.isStreaming && isAutoFollowEnabled && scrollPhase == .idle {
+                            proxy.scrollTo("mac-player-ai-bottom", anchor: .bottom)
+                        }
+                    }
+                }
+
+                if isAwayFromBottom {
+                    Button {
+                        scrollToBottomTrigger &+= 1
+                    } label: {
+                        Image(systemName: "arrow.down")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 28, height: 28)
+                            .background(Circle().fill(Color.black.opacity(0.72)))
+                            .overlay(Circle().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.7))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 12)
+                    .padding(.bottom, 10)
+                    .help("回到底部")
                 }
             }
         }
@@ -498,7 +568,15 @@ struct MacPlayerAICompanionDrawer: View {
         }
         let sec = currentTimeSecondsProvider()
         let caption = "\(episodeLabel) · \(String(format: "%02d:%02d", max(0, sec / 60), max(0, sec % 60)))"
-        guard let attachment = SharedAIImageCodec.makeAttachment(from: cgImage, maxLongEdge: 1024, detail: "low", caption: caption) else {
+        let profile = ai.activeProfile
+        let willUseVision = profile.currentModelDescriptor.supportsVision || profile.providerKind == .deepseek
+        guard let attachment = await SharedAIImageCodec.prepareAttachment(
+            from: cgImage,
+            maxLongEdge: 1024,
+            detail: "high",
+            caption: caption,
+            needsOCRFallback: !willUseVision
+        ) else {
             draft.captureFeedback = "画面编码失败，请重试。"
             return
         }
@@ -517,37 +595,64 @@ struct MacPlayerAICompanionDrawer: View {
     }
 }
 
+private struct MacPlayerStreamAutoFollowObserver: View {
+    let activeStream: AIActiveStreamState
+    let onAdvance: () -> Void
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: activeStream.textUpdateTick) { _, _ in
+                onAdvance()
+            }
+    }
+}
+
 // MARK: - Compact Player Message Row & Mini Entity Poster Rail
 
 private struct MacPlayerAICompactMessageRow: View {
     @Bindable var model: AppModel
     let message: AIMessageRecord
-    let activeStream: AIActiveStreamState
+    let activeStream: AIActiveStreamState?
     let reduceMotion: Bool
     let onPreviewImage: (NSImage, String?) -> Void
     let onAskFollowUp: (String) -> Void
+    let onDelete: () -> Void
     let onRetry: () -> Void
 
     @State private var isReasoningExpanded = false
+    @State private var isHoveringRow = false
+    @State private var copiedRecently = false
 
     private var isActiveStreamRow: Bool {
-        activeStream.messageID == message.id && message.state == .streaming
+        activeStream?.messageID == message.id && message.state == .streaming
     }
 
     private var liveText: String {
-        isActiveStreamRow ? activeStream.content : message.visibleText
+        if isActiveStreamRow, let activeStream { return activeStream.content }
+        return message.visibleText
     }
 
     private var liveReasoning: String {
-        isActiveStreamRow ? activeStream.reasoningContent : (message.reasoningContent ?? "")
+        if isActiveStreamRow, let activeStream { return activeStream.reasoningContent }
+        return message.reasoningContent ?? ""
     }
 
     private var liveToolNotes: [String] {
-        isActiveStreamRow ? activeStream.toolStatusNotes : message.toolStatusNotes
+        if isActiveStreamRow, let activeStream { return activeStream.toolStatusNotes }
+        return message.toolStatusNotes
+    }
+
+    private var liveToolTraces: [AIToolTraceRecord] {
+        if isActiveStreamRow, let activeStream { return activeStream.toolTraces }
+        return message.toolTraces
     }
 
     private var liveActiveTool: String? {
-        isActiveStreamRow ? activeStream.activeToolStatus : nil
+        if isActiveStreamRow, let activeStream { return activeStream.activeToolStatus }
+        return nil
     }
 
     var body: some View {
@@ -561,12 +666,42 @@ private struct MacPlayerAICompactMessageRow: View {
             }
             .padding(.vertical, 4)
         } else if message.role == .user {
-            HStack {
-                Spacer(minLength: 28)
+            HStack(alignment: .center, spacing: 6) {
+                Spacer(minLength: 20)
+                HStack(spacing: 4) {
+                    Button {
+                        SharedAIClipboard.copy(message.visibleText)
+                        copiedRecently = true
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .seconds(1.2))
+                            copiedRecently = false
+                        }
+                    } label: {
+                        Image(systemName: copiedRecently ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(copiedRecently ? 0.95 : 0.65))
+                            .frame(width: 22, height: 22)
+                            .background(Color.white.opacity(0.10), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("复制消息")
+
+                    Button(action: onDelete) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.65))
+                            .frame(width: 22, height: 22)
+                            .background(Color.white.opacity(0.10), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("删除消息")
+                }
+                .opacity(isHoveringRow || copiedRecently ? 1 : 0)
+                .allowsHitTesting(isHoveringRow || copiedRecently)
+
                 VStack(alignment: .trailing, spacing: 5) {
                     if let att = message.imageAttachment,
-                       let data = Data(base64Encoded: att.base64Data),
-                       let nsImg = NSImage(data: data) {
+                       let nsImg = SharedAIAttachmentImageCache.image(for: message.id, base64Data: att.base64Data) {
                         Button {
                             onPreviewImage(nsImg, att.caption)
                         } label: {
@@ -587,13 +722,26 @@ private struct MacPlayerAICompactMessageRow: View {
                             .background(Color(dokiHex: "7B3354").opacity(0.92), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                 }
+                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .contextMenu {
+                    Button {
+                        SharedAIClipboard.copy(message.visibleText)
+                    } label: {
+                        Label("复制消息", systemImage: "doc.on.doc")
+                    }
+                    Button(role: .destructive, action: onDelete) {
+                        Label("删除消息", systemImage: "trash")
+                    }
+                }
             }
+            .onHover { isHoveringRow = $0 }
         } else if message.role == .assistant {
             VStack(alignment: .leading, spacing: 7) {
-                if isActiveStreamRow || !liveReasoning.isEmpty || !liveToolNotes.isEmpty {
+                if isActiveStreamRow || !liveReasoning.isEmpty || !liveToolNotes.isEmpty || !liveToolTraces.isEmpty {
                     SharedAIProcessSection(
                         reasoning: liveReasoning,
                         toolStatusNotes: liveToolNotes,
+                        toolTraces: liveToolTraces,
                         activeToolStatus: liveActiveTool,
                         isStreaming: isActiveStreamRow,
                         hasVisibleReply: !liveText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -626,11 +774,60 @@ private struct MacPlayerAICompactMessageRow: View {
                 if !isActiveStreamRow && !message.richCards.isEmpty {
                     compactPlayerCards(message.richCards)
                 }
+
+                if !isActiveStreamRow {
+                    HStack(spacing: 8) {
+                        if !liveText.isEmpty {
+                            Button {
+                                SharedAIClipboard.copy(liveText)
+                                copiedRecently = true
+                                Task { @MainActor in
+                                    try? await Task.sleep(for: .seconds(1.2))
+                                    copiedRecently = false
+                                }
+                            } label: {
+                                Label(copiedRecently ? "已复制" : "复制", systemImage: copiedRecently ? "checkmark" : "doc.on.doc")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.white.opacity(copiedRecently ? 0.95 : 0.62))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Button(action: onDelete) {
+                            Label("删除", systemImage: "trash")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.white.opacity(0.62))
+                        }
+                        .buttonStyle(.plain)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.top, 2)
+                    .opacity(isHoveringRow || copiedRecently ? 1 : 0.45)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHoveringRow || copiedRecently)
+                }
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .onHover { isHoveringRow = $0 }
+            .contextMenu {
+                if !liveText.isEmpty {
+                    Button {
+                        SharedAIClipboard.copy(liveText)
+                    } label: {
+                        Label("复制回复", systemImage: "doc.on.doc")
+                    }
+                }
+                Button {
+                    onAskFollowUp("针对刚才这段再展开说说（注意不要剧透后续）")
+                } label: {
+                    Label("继续展开讲讲", systemImage: "text.bubble")
+                }
+                Divider()
+                Button(role: .destructive, action: onDelete) {
+                    Label("删除消息", systemImage: "trash")
+                }
+            }
         }
     }
 
@@ -647,6 +844,14 @@ private struct MacPlayerAICompactMessageRow: View {
         let studios: [AIStudioCardData] = cards.compactMap {
             if case .studio(let d) = $0 { return d }
             return nil
+        }
+        let specialties: [AIRichCard] = cards.filter {
+            switch $0 {
+            case .sourceCandidate, .sourceDoctor, .seriesRoadmap, .castOverlap, .reviewDraft, .watchReport:
+                return true
+            default:
+                return false
+            }
         }
 
         VStack(alignment: .leading, spacing: 8) {
@@ -741,8 +946,23 @@ private struct MacPlayerAICompactMessageRow: View {
                                             .frame(width: 78, height: 108)
                                     }
                                     if let existing {
-                                        Button {
-                                            model.setFollowState(existing, state: followed ? .planned : .watching)
+                                        let currentFollow = model.resolvedFollowState(for: existing.id)
+                                        Menu {
+                                            Button {
+                                                model.setFollowState(existing, state: .planned)
+                                            } label: {
+                                                Label("想看", systemImage: followed && currentFollow == .planned ? "checkmark" : "bookmark")
+                                            }
+                                            Button {
+                                                model.setFollowState(existing, state: .watching)
+                                            } label: {
+                                                Label("在看", systemImage: followed && currentFollow == .watching ? "checkmark" : "play.circle")
+                                            }
+                                            Button {
+                                                model.setFollowState(existing, state: .completed)
+                                            } label: {
+                                                Label("已看", systemImage: followed && currentFollow == .completed ? "checkmark" : "checkmark.circle")
+                                            }
                                         } label: {
                                             Image(systemName: followed ? "heart.fill" : "plus.circle.fill")
                                                 .font(.caption)
@@ -750,9 +970,12 @@ private struct MacPlayerAICompactMessageRow: View {
                                                 .padding(4)
                                                 .background(.black.opacity(0.55), in: Circle())
                                         }
+                                        .menuStyle(.button)
                                         .buttonStyle(.plain)
+                                        .menuIndicator(.hidden)
+                                        .fixedSize()
                                         .padding(4)
-                                        .help(followed ? "已在追番清单" : "标记为在追")
+                                        .help(followed ? "追番状态：\(currentFollow.title)" : "加入追番清单")
                                     }
                                 }
                                 Text(item.title)
@@ -769,6 +992,76 @@ private struct MacPlayerAICompactMessageRow: View {
                     }
                 }
             }
+
+            if !specialties.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(specialties) { card in
+                        compactSpecialtyCard(card)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func compactSpecialtyCard(_ card: AIRichCard) -> some View {
+        let info: (icon: String, title: String, subtitle: String?, followUp: String?) = {
+            switch card {
+            case .seriesRoadmap(let sr):
+                let chain = sr.steps.prefix(4).map(\.title).joined(separator: " → ")
+                return ("map.fill", "系列路线 · \(sr.seriesTitle)", chain.isEmpty ? nil : chain, nil)
+            case .castOverlap(let co):
+                let names = co.items.prefix(3).map(\.personName).joined(separator: "、")
+                return ("person.2.wave.2.fill", "声优羁绊 · \(co.items.count) 人重合", names.isEmpty ? nil : names, nil)
+            case .watchReport(let wr):
+                return ("chart.bar.xaxis", wr.periodTitle, "已看 \(wr.completedCount) · 在追 \(wr.watchingCount) · 想看 \(wr.plannedCount)", nil)
+            case .sourceDoctor(let sd):
+                return ("stethoscope", "片源诊断 · \(sd.subjectTitle)", sd.headline, nil)
+            case .sourceCandidate(let sc):
+                return ("globe", sc.suggestedName, "实测 \(sc.usableRuleCount) 个可用规则 · \(sc.formatSummary)", nil)
+            case .reviewDraft(let rd):
+                return ("square.and.pencil", "短评草稿 · 《\(rd.subjectTitle)》", rd.draftText, "帮我把这段短评再润色得更精炼一点")
+            default:
+                return ("sparkles", "相关卡片", nil, nil)
+            }
+        }()
+
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: info.icon)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(SharedAITheme.accent)
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(SharedAITheme.accent.opacity(0.18)))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(info.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .lineLimit(1)
+                if let sub = info.subtitle, !sub.isEmpty {
+                    Text(sub)
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.62))
+                        .lineLimit(2)
+                }
+            }
+            Spacer(minLength: 0)
+            if case .reviewDraft(let rd) = card {
+                Button("复制") {
+                    SharedAIClipboard.copy(rd.draftText)
+                    model.showToast("已复制短评草稿")
+                }
+                .font(.caption2.weight(.semibold))
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7.5)
+        .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.55)
         }
     }
 }

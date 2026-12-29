@@ -1,6 +1,9 @@
 import Foundation
 import DokiCore
 import DokiAI
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
 #if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
 import ImageIO
 import UniformTypeIdentifiers
@@ -15,6 +18,7 @@ public enum AISyncMutation: Sendable, Equatable {
     case memoryUpserted(String)
     case memoryDeleted(String)
     case translationUpserted(String)
+    case translationDeleted(String)
     case messageUpserted(String)
     case messageDeleted(String)
     case timelineCleared(Date)
@@ -133,14 +137,95 @@ public struct AISyncTimelineMetaPayload: Codable, Sendable, Equatable {
 }
 
 /// Opt-in self-hosted SyncServer API key record. Stored ONLY in system Keychain on-device.
+/// When a shared (non-per-device) SyncServer token is configured, `encryptedSecret` holds
+/// AES-256-GCM ciphertext derived via HKDF-SHA256 so SQLite backups never expose plaintext keys.
 public struct AISyncAPIKeyPayload: Codable, Sendable, Equatable {
     public var account: String
     public var secret: String
+    public var encryptedSecret: String?
+    public var encryptionVersion: Int?
 
-    public init(account: String, secret: String) {
+    public init(
+        account: String,
+        secret: String,
+        encryptedSecret: String? = nil,
+        encryptionVersion: Int? = nil
+    ) {
         self.account = account
         self.secret = secret
+        self.encryptedSecret = encryptedSecret
+        self.encryptionVersion = encryptionVersion
     }
+}
+
+public enum AISyncAPIKeyCipher {
+    /// Returns true when the configured SyncServer token is a shared server token (not a
+    /// `doki_`-prefixed per-device token that differs across devices), enabling E2E encryption.
+    public static func supportsSharedTokenEncryption(_ token: String?) -> Bool {
+        guard let trimmed = token?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              !trimmed.hasPrefix("doki_") else {
+            return false
+        }
+        return true
+    }
+
+    public static func encrypt(
+        secret: String,
+        account: String,
+        token: String,
+        userKey: String
+    ) -> String? {
+        #if canImport(CryptoKit)
+        guard supportsSharedTokenEncryption(token),
+              let plaintext = secret.data(using: .utf8),
+              let key = deriveKey(token: token, userKey: userKey, account: account),
+              let sealed = try? AES.GCM.seal(plaintext, using: key),
+              let combined = sealed.combined else {
+            return nil
+        }
+        return combined.base64EncodedString()
+        #else
+        return nil
+        #endif
+    }
+
+    public static func decrypt(
+        encryptedBase64: String,
+        account: String,
+        token: String,
+        userKey: String
+    ) -> String? {
+        #if canImport(CryptoKit)
+        guard supportsSharedTokenEncryption(token),
+              let combined = Data(base64Encoded: encryptedBase64),
+              let key = deriveKey(token: token, userKey: userKey, account: account),
+              let box = try? AES.GCM.SealedBox(combined: combined),
+              let plaintext = try? AES.GCM.open(box, using: key) else {
+            return nil
+        }
+        return String(data: plaintext, encoding: .utf8)
+        #else
+        return nil
+        #endif
+    }
+
+    #if canImport(CryptoKit)
+    private static func deriveKey(token: String, userKey: String, account: String) -> SymmetricKey? {
+        guard let ikmData = token.trimmingCharacters(in: .whitespacesAndNewlines).data(using: .utf8),
+              !ikmData.isEmpty,
+              let salt = "doki-ai-apikey-v1|\(userKey)".data(using: .utf8),
+              let info = account.data(using: .utf8) else {
+            return nil
+        }
+        return HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: SymmetricKey(data: ikmData),
+            salt: salt,
+            info: info,
+            outputByteCount: 32
+        )
+    }
+    #endif
 }
 
 // MARK: - Risk Assessment for Opt-In API Key Sync
@@ -186,15 +271,18 @@ public struct AISyncAPIKeyRiskAssessment: Sendable, Equatable {
             return false
         }
         let cleaned = raw.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        let isIPv6Local = cleaned.contains(":") && (
+            cleaned.hasPrefix("fd")
+                || cleaned.hasPrefix("fc")
+                || cleaned.hasPrefix("fe80:")
+        )
         if cleaned == "localhost"
             || cleaned == "::1"
             || cleaned.hasSuffix(".local")
             || cleaned.hasSuffix(".lan")
             || cleaned.hasSuffix(".internal")
             || cleaned.hasSuffix(".ts.net")
-            || cleaned.hasPrefix("fd")
-            || cleaned.hasPrefix("fc")
-            || cleaned.hasPrefix("fe80:") {
+            || isIPv6Local {
             return true
         }
         let parts = cleaned.split(separator: ".").compactMap { Int($0) }
@@ -413,6 +501,15 @@ public extension AppModel {
         persistRemoteAIAPIKeyAccounts()
     }
 
+    func syncRemoteAPIKeyAccountsFromServer(_ accounts: [String]) {
+        remoteAIAPIKeyAccounts = Set(accounts.filter { !$0.isEmpty })
+        persistRemoteAIAPIKeyAccounts()
+    }
+
+    func excludedPreferenceSyncKinds() -> [String]? {
+        syncCategories.syncAIAPIKeys ? nil : [PreferenceSyncKind.aiAPIKey.rawValue]
+    }
+
     func setRemoteAIAPIKeysAvailable(_ available: Bool) {
         if available {
             if remoteAIAPIKeyAccounts.isEmpty {
@@ -519,6 +616,11 @@ public extension AppModel {
         case .translationUpserted(let key):
             guard syncCategories.syncAIConfig else { return }
             markPreferenceDirty(kind: .aiTranslation, recordKey: key)
+            scheduleDebouncedPreferenceSync()
+
+        case .translationDeleted(let key):
+            guard syncCategories.syncAIConfig else { return }
+            markPreferenceDeleted(kind: .aiTranslation, recordKey: key)
             scheduleDebouncedPreferenceSync()
 
         case .messageUpserted(let id):
@@ -713,8 +815,27 @@ public extension AppModel {
         }
 
         if syncCategories.syncAIAPIKeys && !preferRemoteAIAPIKeysOnNextPull {
+            let syncToken = savedProgressSyncToken()
+            let syncUserKey = progressSyncUserKey ?? ""
             for (account, secret) in ai.allSavedAPIKeys() {
-                let payloadObj = AISyncAPIKeyPayload(account: account, secret: secret)
+                let payloadObj: AISyncAPIKeyPayload
+                if let syncToken,
+                   !syncUserKey.isEmpty,
+                   let cipher = AISyncAPIKeyCipher.encrypt(
+                       secret: secret,
+                       account: account,
+                       token: syncToken,
+                       userKey: syncUserKey
+                   ) {
+                    payloadObj = AISyncAPIKeyPayload(
+                        account: account,
+                        secret: "",
+                        encryptedSecret: cipher,
+                        encryptionVersion: 1
+                    )
+                } else {
+                    payloadObj = AISyncAPIKeyPayload(account: account, secret: secret)
+                }
                 guard let encoded = try? AnyCodableJSON.encode(payloadObj) else { continue }
                 let realKeyDate = ai.apiKeyUpdatedAt(forAccount: account) ?? Date(timeIntervalSince1970: 1)
                 entries.append(.init(
@@ -790,12 +911,29 @@ public extension AppModel {
 
         case .aiAPIKey:
             guard let remote = try? payload.decode(AISyncAPIKeyPayload.self),
-                  remote.account == recordKey,
-                  !remote.secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                  remote.account == recordKey else { return }
+            let resolvedSecret: String?
+            if let encrypted = remote.encryptedSecret, !encrypted.isEmpty {
+                if let syncToken = savedProgressSyncToken(),
+                   let syncUserKey = progressSyncUserKey {
+                    resolvedSecret = AISyncAPIKeyCipher.decrypt(
+                        encryptedBase64: encrypted,
+                        account: remote.account,
+                        token: syncToken,
+                        userKey: syncUserKey
+                    )
+                } else {
+                    resolvedSecret = nil
+                }
+            } else {
+                resolvedSecret = remote.secret
+            }
+            guard let finalSecret = resolvedSecret?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !finalSecret.isEmpty else { return }
             applyingRemotePreferences = true
             ai.applyRemoteAPIKey(
                 account: remote.account,
-                secret: remote.secret,
+                secret: finalSecret,
                 updatedAt: updatedAt,
                 forceOverwrite: preferRemoteAIAPIKeysOnNextPull
             )

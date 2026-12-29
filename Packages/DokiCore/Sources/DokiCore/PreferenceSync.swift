@@ -272,17 +272,23 @@ public struct PreferenceSyncRequestDTO: Codable, Sendable {
     public let sinceSeq: Int
     public let entries: [PreferenceSyncEntryDTO]
     public let deletions: [PreferenceSyncDeletionDTO]
+    public let excludeKinds: [String]?
+    public let maxEntries: Int?
 
     public init(
         userKey: String,
         sinceSeq: Int,
         entries: [PreferenceSyncEntryDTO],
-        deletions: [PreferenceSyncDeletionDTO]
+        deletions: [PreferenceSyncDeletionDTO],
+        excludeKinds: [String]? = nil,
+        maxEntries: Int? = nil
     ) {
         self.userKey = userKey
         self.sinceSeq = sinceSeq
         self.entries = entries
         self.deletions = deletions
+        self.excludeKinds = excludeKinds
+        self.maxEntries = maxEntries
     }
 }
 
@@ -294,6 +300,8 @@ public struct PreferenceSyncResponseDTO: Codable, Sendable, Equatable {
     public let deletions: [PreferenceSyncDeletionDTO]
     public let rejectedKeys: [String]?
     public let serverID: String?
+    public let hasMore: Bool?
+    public let remoteAPIKeyAccounts: [String]?
 
     public init(
         userKey: String,
@@ -302,7 +310,9 @@ public struct PreferenceSyncResponseDTO: Codable, Sendable, Equatable {
         entries: [PreferenceSyncEntryDTO] = [],
         deletions: [PreferenceSyncDeletionDTO] = [],
         rejectedKeys: [String]? = nil,
-        serverID: String? = nil
+        serverID: String? = nil,
+        hasMore: Bool? = nil,
+        remoteAPIKeyAccounts: [String]? = nil
     ) {
         self.userKey = userKey
         self.serverSeq = serverSeq
@@ -311,6 +321,8 @@ public struct PreferenceSyncResponseDTO: Codable, Sendable, Equatable {
         self.deletions = deletions
         self.rejectedKeys = rejectedKeys
         self.serverID = serverID
+        self.hasMore = hasMore
+        self.remoteAPIKeyAccounts = remoteAPIKeyAccounts
     }
 }
 
@@ -426,6 +438,8 @@ public enum PreferenceSyncMerger {
         public let sinceSeq: Int
         public let entries: [LocalEntry]
         public let deletions: [PreferenceSyncDeletion]
+        public let excludeKinds: [String]?
+        public let maxEntries: Int?
         var editedAtByKey: [String: Date] = [:]
         var serverID: String?
 
@@ -434,19 +448,25 @@ public enum PreferenceSyncMerger {
             entries: [LocalEntry],
             deletions: [PreferenceSyncDeletion],
             editedAtByKey: [String: Date] = [:],
-            serverID: String? = nil
+            serverID: String? = nil,
+            excludeKinds: [String]? = nil,
+            maxEntries: Int? = nil
         ) {
             self.sinceSeq = sinceSeq
             self.entries = entries
             self.deletions = deletions
             self.editedAtByKey = editedAtByKey
             self.serverID = serverID
+            self.excludeKinds = excludeKinds
+            self.maxEntries = maxEntries
         }
     }
 
     public static func makePushSnapshot(
         userKey: String,
         state: PreferenceSyncState,
+        excludeKinds: [String]? = nil,
+        maxEntries: Int? = nil,
         resolve: (PreferenceSyncKind, String) -> LocalEntry?
     ) -> PushSnapshot {
         let hasSynced = state.lastServerSeqByUser[userKey] != nil
@@ -469,14 +489,23 @@ public enum PreferenceSyncMerger {
             guard let parsed = PreferenceSyncState.parseStorageKey(storageKey) else { return nil }
             return PreferenceSyncDeletion(kind: parsed.kind, recordKey: parsed.recordKey, deletedAt: deletedAt)
         }
-        return PushSnapshot(sinceSeq: sinceSeq, entries: entries, deletions: deletions,
-                            editedAtByKey: state.editedAtByKey ?? [:], serverID: state.serverID)
+        return PushSnapshot(
+            sinceSeq: sinceSeq,
+            entries: entries,
+            deletions: deletions,
+            editedAtByKey: state.editedAtByKey ?? [:],
+            serverID: state.serverID,
+            excludeKinds: excludeKinds,
+            maxEntries: maxEntries
+        )
     }
 
     public static func makePushSnapshot(
         userKey: String,
         state: PreferenceSyncState,
-        allLocal: [LocalEntry]
+        allLocal: [LocalEntry],
+        excludeKinds: [String]? = nil,
+        maxEntries: Int? = nil
     ) -> PushSnapshot {
         let hasSynced = state.lastServerSeqByUser[userKey] != nil
         let sinceSeq = state.lastServerSeqByUser[userKey] ?? 0
@@ -493,8 +522,15 @@ public enum PreferenceSyncMerger {
             guard let parsed = PreferenceSyncState.parseStorageKey(storageKey) else { return nil }
             return PreferenceSyncDeletion(kind: parsed.kind, recordKey: parsed.recordKey, deletedAt: deletedAt)
         }
-        return PushSnapshot(sinceSeq: sinceSeq, entries: entries, deletions: deletions,
-                            editedAtByKey: state.editedAtByKey ?? [:], serverID: state.serverID)
+        return PushSnapshot(
+            sinceSeq: sinceSeq,
+            entries: entries,
+            deletions: deletions,
+            editedAtByKey: state.editedAtByKey ?? [:],
+            serverID: state.serverID,
+            excludeKinds: excludeKinds,
+            maxEntries: maxEntries
+        )
     }
 
     public static func applyResponse(
@@ -573,8 +609,8 @@ public actor PreferenceSyncClient {
             let config = URLSessionConfiguration.ephemeral
             config.httpShouldSetCookies = false
             config.httpCookieStorage = nil
-            config.timeoutIntervalForRequest = 8
-            config.timeoutIntervalForResource = 12
+            config.timeoutIntervalForRequest = 10
+            config.timeoutIntervalForResource = 25
             let session = URLSession(configuration: config)
             self.transport = session
             self.ownedSession = session
@@ -605,7 +641,9 @@ public actor PreferenceSyncClient {
                     updatedAtMs: ProgressSyncMerger.milliseconds(from: $0.updatedAt)
                 )
             },
-            deletions: snapshot.deletions.map(PreferenceSyncDeletionDTO.init(deletion:))
+            deletions: snapshot.deletions.map(PreferenceSyncDeletionDTO.init(deletion:)),
+            excludeKinds: snapshot.excludeKinds,
+            maxEntries: snapshot.maxEntries
         )
         let encoded = try JSONEncoder().encode(body)
 

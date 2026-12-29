@@ -194,13 +194,15 @@ public final class AITranslationService: Sendable {
     ) async throws -> String {
         let trimmed = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
+        // Guard against excessively long raw bios hitting provider output token limits mid-sentence.
+        let boundedInput = trimmed.count > 12_000 ? String(trimmed.prefix(12_000)) : trimmed
 
         let systemPrompt = buildSingleTextSystemPrompt(entityType: entityType, glossary: glossary)
         let request = AICompletionRequest(
             profile: profile,
             apiKey: apiKey,
             systemPrompt: systemPrompt,
-            messages: [AIChatInputMessage(role: .user, text: trimmed)],
+            messages: [AIChatInputMessage(role: .user, text: boundedInput)],
             thinkingEnabled: false,
             tools: [],
             webSearchEnabled: false
@@ -320,7 +322,7 @@ public final class AITranslationService: Sendable {
         ]
         let validGlossary = glossary.filter { !$0.source.isEmpty && !$0.target.isEmpty && $0.source != $0.target }
         if !validGlossary.isEmpty {
-            let pairs = validGlossary.prefix(16).map { "\($0.source) → \($0.target)" }.joined(separator: "；")
+            let pairs = validGlossary.prefix(28).map { "\($0.source) → \($0.target)" }.joined(separator: "；")
             lines.append("【专有名词对照表（必须严格遵循）】\(pairs)")
         }
         return lines.joined(separator: "\n")
@@ -339,7 +341,7 @@ public final class AITranslationService: Sendable {
         ]
         let validGlossary = glossary.filter { !$0.source.isEmpty && !$0.target.isEmpty && $0.source != $0.target }
         if !validGlossary.isEmpty {
-            let pairs = validGlossary.prefix(16).map { "\($0.source) → \($0.target)" }.joined(separator: "；")
+            let pairs = validGlossary.prefix(28).map { "\($0.source) → \($0.target)" }.joined(separator: "；")
             lines.append("【专有名词对照表（必须严格遵循）】\(pairs)")
         }
         return lines.joined(separator: "\n")
@@ -348,7 +350,7 @@ public final class AITranslationService: Sendable {
     // MARK: - Output Parsers
 
     public static func cleanSingleTranslationOutput(_ raw: String) -> String {
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = AIInlineThinkTagSplitter.stripThinkTags(raw)
         if text.hasPrefix("```") {
             let lines = text.components(separatedBy: "\n")
             if lines.count >= 3 && lines.last?.trimmingCharacters(in: .whitespacesAndNewlines) == "```" {
@@ -359,7 +361,8 @@ public final class AITranslationService: Sendable {
     }
 
     public static func parseEpisodeBatchResponse(_ raw: String) throws -> [AITranslationEpisodeResult] {
-        let fencedBlocks = extractMarkdownCodeFences(raw)
+        let strippedRaw = AIInlineThinkTagSplitter.stripThinkTags(raw)
+        let fencedBlocks = extractMarkdownCodeFences(strippedRaw)
         var candidates: [String] = []
         var seen = Set<String>()
         func appendCandidates(from source: String) {
@@ -374,7 +377,7 @@ public final class AITranslationService: Sendable {
         for block in fencedBlocks where !block.isJSONTagged {
             appendCandidates(from: block.content)
         }
-        appendCandidates(from: raw.trimmingCharacters(in: .whitespacesAndNewlines))
+        appendCandidates(from: strippedRaw.trimmingCharacters(in: .whitespacesAndNewlines))
 
         for candidate in candidates {
             guard let data = candidate.data(using: .utf8),

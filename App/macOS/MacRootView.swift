@@ -288,6 +288,7 @@ struct MacRootView: View {
             aiHost.activeVisibleContext = note.object as? AIPageContext
         }
         .onReceive(NotificationCenter.default.publisher(for: .dokiMacToggleAIContextDrawer)) { _ in
+            guard NSApp.keyWindow?.identifier?.rawValue != "doki-mac-player-window" else { return }
             if aiHost.isContextDrawerVisible {
                 closeAIContextDrawer()
             } else if let visibleCtx = aiHost.activeVisibleContext {

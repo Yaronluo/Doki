@@ -87,6 +87,7 @@ struct IOSAIChatView: View {
     @State private var lastAutoScrollAt: ContinuousClock.Instant = .now
     @State private var pendingReviewDraft: AIReviewDraftCardData?
     @State private var copiedMessageID: String?
+    @State private var editingMessage: AIMessageRecord?
     @State private var stagedAttachment: AIImageAttachment?
     @State private var stagedThumbnail: UIImage?
     @State private var selectedPhotoItem: PhotosPickerItem?
@@ -418,6 +419,21 @@ struct IOSAIChatView: View {
                     stagedThumbnail = uiImage
                 }
             }
+        }
+        .sheet(item: $editingMessage) { msg in
+            IOSAIEditMessageSheet(
+                message: msg,
+                scheme: scheme,
+                onCancel: { editingMessage = nil },
+                onSubmit: { updated in
+                    let targetID = msg.id
+                    editingMessage = nil
+                    isAutoFollowEnabled = true
+                    _ = ai.editAndResendMessage(targetID, newText: updated)
+                }
+            )
+            .id(msg.id)
+            .presentationDetents([.medium])
         }
         .task {
             if !isMessageStreamReady {
@@ -934,6 +950,21 @@ struct IOSAIChatView: View {
                                 : "brain.head.profile"
                         )
                     }
+                }
+
+                Menu {
+                    ForEach(AIProviderKind.allCases) { kind in
+                        Button {
+                            ai.selectProvider(kind)
+                        } label: {
+                            Label(
+                                kind.displayName,
+                                systemImage: kind == ai.activeProfile.providerKind ? "checkmark" : "server.rack"
+                            )
+                        }
+                    }
+                } label: {
+                    Label("切换供应商 · \(ai.activeProfile.providerKind.displayName)", systemImage: "arrow.triangle.2.circlepath")
                 }
             }
 
@@ -1569,6 +1600,12 @@ struct IOSAIChatView: View {
                 onRetry: isLastMessage && message.role == .assistant && !ai.isStreaming
                     ? { ai.retryLastMessage() }
                     : nil,
+                onEdit: message.role == .user && !ai.isStreaming
+                    ? {
+                        isInputFocused = false
+                        editingMessage = message
+                    }
+                    : nil,
                 onDelete: message.state != .streaming
                     ? {
                         withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
@@ -2011,6 +2048,12 @@ struct IOSAIChatView: View {
                     Label("选择图片", systemImage: "photo")
                 }
 
+                Button {
+                    pasteClipboardImage()
+                } label: {
+                    Label("粘贴剪贴板图片", systemImage: "doc.on.clipboard")
+                }
+
                 Section("快捷玩法") {
                     creativePlayButtons
                 }
@@ -2122,6 +2165,32 @@ struct IOSAIChatView: View {
         .animation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion), value: canSend)
     }
 
+    private func pasteClipboardImage() {
+        guard let data = SharedAIClipboard.readClipboardImageData(),
+              let uiImage = UIImage(data: data) else {
+            model.showToast("剪贴板中暂无图片")
+            return
+        }
+        isPreparingPhoto = true
+        Task {
+            defer { isPreparingPhoto = false }
+            let profile = ai.activeProfile
+            let willUseVision = profile.currentModelDescriptor.supportsVision || profile.providerKind == .deepseek
+            if let attachment = await IOSPlayerFrameBridge.prepareAttachment(
+                from: uiImage,
+                caption: "剪贴板图片",
+                needsOCRFallback: !willUseVision
+            ) {
+                withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
+                    stagedAttachment = attachment
+                    stagedThumbnail = uiImage
+                }
+            } else {
+                model.showToast("无法解析剪贴板图片")
+            }
+        }
+    }
+
     private func sendPrompt(_ prompt: String, imageAttachment: AIImageAttachment? = nil) {
         guard ai.isActiveProviderReady else { return }
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2204,6 +2273,7 @@ private struct IOSAIMessageRow: View {
     let onCopy: () -> Void
     let onOpenImage: (AIImageAttachment, String) -> Void
     let onRetry: (() -> Void)?
+    let onEdit: (() -> Void)?
     let onDelete: (() -> Void)?
     let onNavigate: (AppRoute) -> Void
     let onPlaySubject: (Subject) -> Void
@@ -2234,6 +2304,7 @@ private struct IOSAIMessageRow: View {
         onCopy: @escaping () -> Void,
         onOpenImage: @escaping (AIImageAttachment, String) -> Void,
         onRetry: (() -> Void)?,
+        onEdit: (() -> Void)? = nil,
         onDelete: (() -> Void)? = nil,
         onNavigate: @escaping (AppRoute) -> Void,
         onPlaySubject: @escaping (Subject) -> Void,
@@ -2259,6 +2330,7 @@ private struct IOSAIMessageRow: View {
         self.onCopy = onCopy
         self.onOpenImage = onOpenImage
         self.onRetry = onRetry
+        self.onEdit = onEdit
         self.onDelete = onDelete
         self.onNavigate = onNavigate
         self.onPlaySubject = onPlaySubject
@@ -2300,6 +2372,13 @@ private struct IOSAIMessageRow: View {
             return stream.toolStatusNotes
         }
         return message.toolStatusNotes
+    }
+
+    private var liveToolTraces: [AIToolTraceRecord] {
+        if isLiveStreamBound, let stream = activeStream, !stream.toolTraces.isEmpty {
+            return stream.toolTraces
+        }
+        return message.toolTraces
     }
 
     private var hasWideMarkdownContent: Bool {
@@ -2374,6 +2453,9 @@ private struct IOSAIMessageRow: View {
                     )
                     .contextMenu {
                         Button("复制", systemImage: "doc.on.doc", action: onCopy)
+                        if let onEdit {
+                            Button("编辑并重发", systemImage: "pencil", action: onEdit)
+                        }
                         if let onDelete {
                             Button("删除", systemImage: "trash", role: .destructive, action: onDelete)
                         }
@@ -2387,9 +2469,11 @@ private struct IOSAIMessageRow: View {
         let reasoning = liveReasoningContent
         let activeTool = liveActiveToolStatus
         let toolNotes = liveToolStatusNotes
+        let toolTraces = liveToolTraces
         let isStreaming = (message.state == .streaming)
         let showProcessSection = !reasoning.isEmpty
             || !toolNotes.isEmpty
+            || !toolTraces.isEmpty
             || activeTool != nil
             || (isStreaming && visibleText.isEmpty)
         let trailingBreathingRoom: CGFloat = hasWideMarkdownContent ? 10 : 34
@@ -2419,15 +2503,17 @@ private struct IOSAIMessageRow: View {
                 HStack(alignment: .top, spacing: 0) {
                     VStack(alignment: .leading, spacing: 10) {
                         if showProcessSection {
-                            IOSAIProcessSection(
+                            SharedAIProcessSection(
                                 reasoning: reasoning,
                                 toolStatusNotes: toolNotes,
+                                toolTraces: toolTraces,
                                 activeToolStatus: activeTool,
                                 isStreaming: isStreaming,
                                 hasVisibleReply: !visibleText.isEmpty,
                                 isExpanded: $isReasoningExpanded,
                                 scheme: scheme,
-                                reduceMotion: reduceMotion
+                                reduceMotion: reduceMotion,
+                                accessibilityID: "ios-ai-reasoning-toggle"
                             )
                         }
 
@@ -2516,14 +2602,14 @@ private struct IOSAIMessageRow: View {
                 .padding(.trailing, 34)
             }
 
-            if message.state != .streaming && onRetry != nil {
+            if message.state != .streaming && (!message.content.isEmpty || onRetry != nil) {
                 HStack(spacing: 0) {
                     if !message.content.isEmpty {
                         Button(action: onCopy) {
                             Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
                                 .font(.caption.weight(.medium))
                                 .contentTransition(.symbolEffect(.replace))
-                                .foregroundStyle(isCopied ? IOSPalette.accent : Color.secondary.opacity(0.7))
+                                .foregroundStyle(isCopied ? IOSPalette.accent : Color.secondary.opacity(onRetry != nil ? 0.72 : 0.48))
                                 .frame(width: 36, height: 28)
                                 .contentShape(Rectangle())
                         }
@@ -2550,309 +2636,6 @@ private struct IOSAIMessageRow: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-// MARK: - Unified Agent Process & Reasoning Section
-
-/// Unified single-header thinking & tool-execution panel modeled after modern AI
-/// chat clients (Claude / ChatGPT / DeepSeek):
-/// 1. Tool execution and reasoning share ONE persistent disclosure block so expanded
-///    reasoning never vanishes and reappears across multi-round tool calls.
-/// 2. Only one calm status line is ever shown while thinking or querying (never stacked
-///    duplicate pulse dots or contradictory "正在生成回复…" placeholders).
-/// 3. Expanded reasoning lives inside a height-capped, paragraph-segmented nested
-///    `ScrollView` that yields immediately on touch so reading never fights the outer
-///    chat stream or triggers whole-text CoreText re-layout jank.
-private struct IOSAIProcessSection: View {
-    let reasoning: String
-    let toolStatusNotes: [String]
-    let activeToolStatus: String?
-    let isStreaming: Bool
-    let hasVisibleReply: Bool
-    @Binding var isExpanded: Bool
-    let scheme: ColorScheme
-    let reduceMotion: Bool
-
-    private var hasReasoning: Bool { !reasoning.isEmpty }
-    private var hasExpandableDetails: Bool {
-        hasReasoning || !toolStatusNotes.isEmpty
-    }
-    private var isActivelyRunningProcess: Bool {
-        isStreaming && (activeToolStatus != nil || !hasVisibleReply)
-    }
-
-    private var summaryTitle: String {
-        let toolCount = toolStatusNotes.count
-        if let activeToolStatus, !activeToolStatus.isEmpty {
-            if isExpanded && hasExpandableDetails {
-                return hasReasoning ? "深度思考与查询中" : "查询资料中"
-            }
-            if toolCount > 0 {
-                return "\(activeToolStatus)（已完成 \(toolCount) 项）"
-            }
-            return activeToolStatus
-        }
-        if isStreaming && !hasVisibleReply {
-            if hasReasoning {
-                return toolCount > 0 ? "深度思考中 · 已完成 \(toolCount) 项查询" : "深度思考中"
-            }
-            if toolCount > 0 {
-                return "正在整理回复 · 已完成 \(toolCount) 项查询"
-            }
-            return "思考中…"
-        }
-        if hasReasoning && toolCount > 0 {
-            return "已深度思考 · 完成 \(toolCount) 项查询"
-        }
-        if hasReasoning {
-            return "已深度思考"
-        }
-        return "已完成 \(toolCount) 项查询"
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if hasExpandableDetails {
-                Button {
-                    withAnimation(IOSAIMotion.animation(.snappy, reduceMotion: reduceMotion)) {
-                        isExpanded.toggle()
-                    }
-                } label: {
-                    headerLabel(showChevron: true)
-                }
-                .buttonStyle(IOSAIPressableStyle(pressedScale: 0.98))
-                .accessibilityIdentifier("ios-ai-reasoning-toggle")
-            } else {
-                headerLabel(showChevron: false)
-            }
-
-            if isExpanded && hasExpandableDetails {
-                expandedBody
-                    .transition(
-                        reduceMotion
-                            ? .opacity
-                            : .opacity.combined(with: .move(edge: .top))
-                    )
-            }
-        }
-    }
-
-    private func headerLabel(showChevron: Bool) -> some View {
-        HStack(spacing: 8) {
-            if isActivelyRunningProcess {
-                IOSAIProcessPulseDot(tint: IOSPalette.accent, size: 6.5)
-            } else {
-                Image(systemName: hasReasoning ? "sparkles" : "checkmark.circle")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(hasReasoning ? Color.secondary : IOSPalette.accent)
-                    .frame(width: 13)
-            }
-
-            if isActivelyRunningProcess {
-                IOSAIShimmerText(
-                    text: summaryTitle,
-                    font: .subheadline.weight(.medium),
-                    baseColor: .secondary
-                )
-                .lineLimit(1)
-            } else {
-                Text(summaryTitle)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            if showChevron {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                    .rotationEffect(.degrees(isExpanded ? 180 : 0))
-            }
-        }
-        .padding(.vertical, 2)
-        .contentShape(Rectangle())
-    }
-
-    private var expandedBody: some View {
-        let hasSteps = !toolStatusNotes.isEmpty || activeToolStatus != nil
-
-        return VStack(alignment: .leading, spacing: 10) {
-            if hasSteps {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(toolStatusNotes.enumerated()), id: \.offset) { _, note in
-                        HStack(alignment: .firstTextBaseline, spacing: 7) {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(IOSPalette.accent)
-                                .frame(width: 12)
-                            Text(note)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-
-                    if let activeToolStatus, !activeToolStatus.isEmpty {
-                        HStack(alignment: .center, spacing: 7) {
-                            IOSAIProcessPulseDot(tint: IOSPalette.accent, size: 5.5)
-                                .frame(width: 12)
-                            Text(activeToolStatus)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.primary.opacity(0.75))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                }
-            }
-
-            if hasSteps && hasReasoning {
-                Rectangle()
-                    .fill(scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
-                    .frame(height: 0.5)
-            }
-
-            if hasReasoning {
-                IOSAIReasoningScrollBox(
-                    reasoning: reasoning,
-                    isStreaming: isStreaming && !hasVisibleReply,
-                    scheme: scheme
-                )
-            }
-        }
-        .padding(.leading, 11)
-        .padding(.vertical, 4)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                .fill(scheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.12))
-                .frame(width: 2)
-        }
-    }
-}
-
-/// Height-capped, paragraph-segmented reasoning viewer that smoothly fits short thoughts
-/// inline and switches seamlessly to bounded independent scrolling for long thoughts.
-///
-/// Uses a single stable `ScrollView` whose height is clamped via `onGeometryChange`:
-/// once content exceeds `maxHeight`, the clamped height stays constant so further
-/// streaming tokens never re-layout the outer chat bubble or fight the outer `ScrollView`.
-private struct IOSAIReasoningScrollBox: View {
-    let reasoning: String
-    let isStreaming: Bool
-    let scheme: ColorScheme
-
-    private struct ClampedMetrics: Equatable {
-        let clampedHeight: CGFloat
-        let isOverflowing: Bool
-    }
-
-    @State private var metrics = ClampedMetrics(clampedHeight: 0, isOverflowing: false)
-    @State private var userTookScrollControl = false
-    @State private var scrollPhase: ScrollPhase = .idle
-
-    private var maxHeight: CGFloat {
-        isStreaming ? 210 : 260
-    }
-
-    private var paragraphs: [String] {
-        reasoning
-            .components(separatedBy: "\n\n")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-    }
-
-    private var resolvedHeight: CGFloat {
-        if metrics.clampedHeight > 0 {
-            return metrics.clampedHeight
-        }
-        // Conservative first-frame estimate before onGeometryChange reports exact height.
-        let approxLines = max(1, (reasoning.count + 22) / 24 + paragraphs.count - 1)
-        return min(maxHeight, max(24, CGFloat(approxLines) * 20))
-    }
-
-    var body: some View {
-        let items = paragraphs
-        let cap = maxHeight
-
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: metrics.isOverflowing) {
-                VStack(alignment: .leading, spacing: 0) {
-                    paragraphStack(items)
-                        .padding(.top, metrics.isOverflowing ? 8 : 0)
-                        .padding(.bottom, metrics.isOverflowing ? 6 : 0)
-                        .padding(.trailing, metrics.isOverflowing ? 6 : 0)
-                    Color.clear
-                        .frame(height: 2)
-                        .id("reasoning-tail")
-                }
-                .onGeometryChange(for: ClampedMetrics.self) { geo in
-                    let natural = ceil(geo.size.height)
-                    return ClampedMetrics(
-                        clampedHeight: min(natural, cap),
-                        isOverflowing: natural > cap + 1
-                    )
-                } action: { _, newMetrics in
-                    metrics = newMetrics
-                }
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(height: resolvedHeight)
-            .mask {
-                if metrics.isOverflowing {
-                    LinearGradient(
-                        stops: [
-                            .init(color: .clear, location: 0.0),
-                            .init(color: .black, location: 0.09),
-                            .init(color: .black, location: 0.94),
-                            .init(color: .black.opacity(0.85), location: 1.0)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                } else {
-                    Rectangle()
-                }
-            }
-            .onScrollPhaseChange { _, newPhase in
-                scrollPhase = newPhase
-                if newPhase == .interacting {
-                    userTookScrollControl = true
-                }
-            }
-            .onAppear {
-                if isStreaming && !userTookScrollControl {
-                    proxy.scrollTo("reasoning-tail", anchor: .bottom)
-                }
-            }
-            .onChange(of: reasoning.count) { _, _ in
-                if isStreaming && !userTookScrollControl && scrollPhase == .idle {
-                    proxy.scrollTo("reasoning-tail", anchor: .bottom)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func paragraphStack(_ items: [String]) -> some View {
-        let stack = VStack(alignment: .leading, spacing: 7) {
-            ForEach(Array(items.enumerated()), id: \.offset) { _, paragraph in
-                Text(paragraph)
-                    .font(.footnote)
-                    .lineSpacing(3.5)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-
-        // Avoid rebuilding UIKit text-selection layers on every streaming chunk;
-        // enable selection once the thought stream settles.
-        if isStreaming {
-            stack
-        } else {
-            stack.textSelection(.enabled)
-        }
     }
 }
 
@@ -3376,6 +3159,64 @@ struct IOSAIModelPickerSheet: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, 24)
         .padding(.bottom, 40)
+    }
+}
+
+// MARK: - Edit & Resend Sheet
+
+private struct IOSAIEditMessageSheet: View {
+    let message: AIMessageRecord
+    let scheme: ColorScheme
+    let onCancel: () -> Void
+    let onSubmit: (String) -> Void
+
+    @State private var draft: String
+
+    init(
+        message: AIMessageRecord,
+        scheme: ColorScheme,
+        onCancel: @escaping () -> Void,
+        onSubmit: @escaping (String) -> Void
+    ) {
+        self.message = message
+        self.scheme = scheme
+        self.onCancel = onCancel
+        self.onSubmit = onSubmit
+        _draft = State(initialValue: message.visibleText)
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                TextEditor(text: $draft)
+                    .font(.body)
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 120)
+                    .padding(8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(IOSPalette.surface(for: scheme))
+                    )
+                Text("重发后会重新生成这条消息之后的回复。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            .padding(16)
+            .navigationTitle("编辑并重发")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消", action: onCancel)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("发送") {
+                        onSubmit(draft)
+                    }
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && message.imageAttachment == nil)
+                }
+            }
+        }
     }
 }
 

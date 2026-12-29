@@ -350,7 +350,20 @@ enum AITranslationGlossaryBuilder {
                 entries.append(AITranslationGlossaryEntry(source: alias, target: subject.title))
             }
         }
-        _ = characters
+        var seenSources = Set(entries.map(\.source))
+        for credit in characters.prefix(12) {
+            let charName = credit.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !charName.isEmpty && seenSources.insert(charName).inserted {
+                let roleNote = credit.relation?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let target = roleNote.isEmpty ? charName : "\(charName)（\(roleNote)）"
+                entries.append(AITranslationGlossaryEntry(source: charName, target: target))
+            }
+            if let actorName = credit.actors?.first?.name.trimmingCharacters(in: .whitespacesAndNewlines),
+               !actorName.isEmpty,
+               seenSources.insert(actorName).inserted {
+                entries.append(AITranslationGlossaryEntry(source: actorName, target: actorName))
+            }
+        }
         return entries
     }
 

@@ -3,6 +3,66 @@
 > 本文件为只读历史归档，近期活跃批次见 [WORK_LOG.md](../handoff/WORK_LOG.md)。
 
 
+## 2026-12-22 · BANGUMI-ARCHIVE-PERF-001 · 自建 VPS 老番 Archive-First / Top-3000 封面预热与客户端防 ECH 抢占优化
+
+- 需求与背景：用户实测自建 VPS 归档源站已明显提速，进一步提出两个优化诉求：① 压榨剩余延迟空间；② 修复「智能路由」频繁切走并锁死在 ECH 的问题。
+- 核心改动（[ADR-300](../architecture/DECISIONS.md)）：
+  1. **VPS 老番与人物 Archive-First（[`scripts/bgm-archive/server.py`](../../scripts/bgm-archive/server.py)）**：区分 180 天内新番/当季在播（1.0s 实时快试）与已完结老番及全部厂牌/人物/角色（冷命中直接 `< 5 ms` 读本地 `archive.db` + 后台异步刷 `live_cache`）；`/calendar` 首次超时即熔断 120s 避免重复等待。
+  2. **Top 3,000 热门封面永久预热（[`scripts/bgm-archive/warm_images.py`](../../scripts/bgm-archive/warm_images.py)）**：新增低优先级 WAL 预热脚本并挂接至每周三 `doki-bgm-archive-ingest.service` 的 `ExecStartPost`，首轮已在线预热 `5,586` 张 `lain.bgm.tv` 封面/头像（`cache.db` 仅 `4.3 MB`）。
+  3. **客户端防 ECH 抢占与设置页直达（[`BangumiRoute.swift`](../../Packages/DokiCore/Sources/DokiCore/BangumiRoute.swift)、[`BangumiRouteTests.swift`](../../Packages/DokiCore/Tests/DokiCoreTests/BangumiRouteTests.swift)、[`SharedExtendedSettingsViews.swift`](../../App/AppleShared/Screens/SharedExtendedSettingsViews.swift)）**：为云端加速/自建主线路引入 `customHedgeDelay = 2.2s` 与 60s 真实故障短冷却 `customSkipUntil`；健康主线路下 ECH 偶发赢下抢跑不再写入 30 分钟 `sticky`；修正 `retryable: false` 的登录 `302` 跳转不触发故障冷却；在设置页主路由策略直接露出「仅优先云端加速」选项。
+- 验证结果：
+  - Python 单测（`test_bgm_archive.py` + `test_tmdb_relay.py`）：**20/20** 全绿。
+  - 共享包全量主机单测（`acceptance.py test BANGUMI-ARCHIVE-PERF-001 --host`）：`DokiCore` **564/564**、`DokiAppCore` **228/228**、`DokiPlayback` **59/59**、`DokiDanmaku` **101/101**、`DokiUI` **8/8**，共 **960/960** 全绿。
+  - Mac 定向测试与安装包：`DokiMacTests/BrowseModelTests` 全绿；已按用户授权构建安装最新 `Personal` 增量 `-O` 包至 `~/Applications/Doki.app`（`100M`）并启动；VPS 端实测冷老番详情 `4.0 ms`、分集 `3.3 ms`，热封面全命中。未重装实体 iPhone/Apple TV。
+  - **追修封面/头像完整性（上线复测）**：针对老番 `/characters`、`/persons` 及长列表冷命中因 `450 ms` 预算仅补全部分头像/封面且被 Cloudflare 长期缓存的问题，已调整 `/subjects/{id}/(characters|persons)` 走 1.2s 实时快试一次取齐全部头像（超时再退本地 Archive），提升单实体/列表补图预算并将超额 ID 送入后台续收；服务端对残缺补图响应输出 `X-Doki-Partial-Images: 1`，`doki-relay-worker.js` 据此限 30s 短缓存且不写入 KV（同步升缓存键至 `v3`）；`warm_images.py` 扩展 `--all-anime` 按年份批量收割全站动画封面并扩大人物/角色预热各至 1,500（线上已入库 `23,500+` 张仅占 `14.5 MB`，复测《偶像大师》29/29 角色头像、`jeki` 204/204 作品封面、番剧库翻页 24/24 全完整；单测 20/20 全绿）。
+
+## 2026-12-22 · BANGUMI-ARCHIVE-ORIGIN-001 · 自建自建 VPS `bangumi/Archive` SQLite/FTS5 + 持久缓存混合源站部署
+
+- 需求与背景：在完成方案一（ADR-298）并实测确认 Bangumi 官方源站自身在搜索、放送表与部分分集/厂牌接口仍频繁 15s 挂起后，用户授权在自建 ARM64 自建 VPS 上部署「`bangumi/Archive` 本地 SQLite/FTS5 + 无限容量磁盘缓存」兼容 `/v0/*` 源站，并要求零侵入现有服务、优先保障使用体验。
+- 核心改动（[ADR-299](../architecture/DECISIONS.md)）：
+  1. **归档建库与 Wiki/枚举解析（[`scripts/bgm-archive/wiki_parser.py`](../../scripts/bgm-archive/wiki_parser.py)、[`mappings.py`](../../scripts/bgm-archive/mappings.py)、[`ingest.py`](../../scripts/bgm-archive/ingest.py)）**：纯 Python 3 标准库流式读取官方 `bangumi/Archive` zip（不解压 2 GB 原始 JSONL），自动同步 `bangumi/common` 平台/关联/职员中文映射与 `bgmlist/bangumi-data` 当季在播表，构建只读 SQLite + FTS5 trigram 索引库并原子替换上线。
+  2. **混合源站服务端（[`scripts/bgm-archive/server.py`](../../scripts/bgm-archive/server.py)）**：
+     - `POST /v0/search/subjects`、`POST /v0/search/persons` 与 `GET /v0/subjects` 目录浏览直走本地 SQLite/FTS5（支持 1–2 字中文短词 `LIKE` 回退及全部 `tag`/`meta_tags`/`air_date`/`rating`/`rating_count`/`sort` 过滤）；
+     - 详情、分集、演职员、厂牌/人物、`/calendar` 与 `/p1/*` 走分离式 WAL `cache.db` 无限持久 SWR → 东京 1.5–2.5s 快速直连试探（按桶 2 次失败熔断 120s）→ 瞬时回退本地 Archive + `bgmlist` 合成日历；
+     - 内置 `lain.bgm.tv` 图片地址自动收割与 450ms 并发 302 补齐（超预算条目转后台续收）；强制 `X-Doki-Origin-Key` 鉴权（无密钥返 `404`）并硬拒绝所有私密用户路径。
+  3. **Cloudflare Worker 智能回源与故障自动回退（[`scripts/cloudflare/doki-relay-worker.js`](../../scripts/cloudflare/doki-relay-worker.js)）**：为无凭据公共 API 请求新增可选 `BGM_ARCHIVE_ORIGIN` + `BGM_ARCHIVE_ORIGIN_KEY` 优先回源（`next.bgm.tv` 自动加 `/next` 前缀），VPS 不可达或重启时自动回退官方 `api.bgm.tv`/`next.bgm.tv`；带认证/会话请求始终直走官方源站。
+  4. **新增单测**：[`scripts/tests/test_bgm_archive.py`](../../scripts/tests/test_bgm_archive.py)（8 项：Wiki 解析、YAML 映射、短词/FTS5/过滤/NSFW 搜索、厂牌作品与人物档案、详情/关联/分集/跨媒介演职员、图片收割、熔断器与密钥鉴权）与 [`scripts/tests/test_tmdb_relay.py`](../../scripts/tests/test_tmdb_relay.py)（新增 `test_bangumi_archive_origin_routes_public_falls_back_on_error_and_never_sees_auth`）。
+- 线上部署与验证结果：
+  - 单测：`python3 -m unittest scripts/tests/test_bgm_archive.py scripts/tests/test_tmdb_relay.py -v` 共 **20/20** 全绿。
+  - 自建 VPS 部署（零改动 `既有服务`/`Caddyfile`/`doki-sync`）：已安装沙箱隔离 systemd 服务 `doki-bgm-archive.service`（`MemoryMax=512M`，监听 `127.0.0.1:8791`）与每周三自动更新定时器 `doki-bgm-archive-ingest.timer`（`Nice=15` + `IOSchedulingClass=idle`）；完整索引 `722,714` 条目（`31,656` 动画、`354,557` 分集、`106,480` 人物、`108,560` 角色、`86,361` 条目关联、`1,120,111` 演职关联、`142` 当季在播），`archive.db` 实占 **484 MB**、常驻内存 **66 MB**（剩余磁盘 103 GB / 可用内存 10 GiB）；复用 `cloudflared-doki` 内部路径接入并已部署 `doki-relay` Worker（`BGM_ARCHIVE_ORIGIN_KEY` 存为 Cloudflare Secret）。
+  - 端到端实网实测（本机经 `doki-relay`）：厂牌 `48406`（204 部作品）、搜索（`芙莉莲` / 短词 `银魂` / 治愈高分筛选）、分集（28 话）、条目详情、关联（55 条）、7 日放送表、热榜 12 项接口 **100% HTTP 200（零 502、零超时）**；热 HTTP/2 耗时 `260 ms`（详情/分集）–`870 ms`（日历），无密钥直访返回 `404`，原有 `doki-sync` 鉴权正常；三端 App 零代码改动自动受益，未执行 Git 提交。
+
+## 2026-12-22 · BANGUMI-ROUTE-TUNING-001 · Bangumi 加速线路持久化 KV 缓存、搜索/目录熔断隔离与同步重试加固（方案一）
+
+- 需求与背景：用户反馈 Bangumi 再次频繁连接失败（如厂牌页作品列表报错、待同步队列积压且各加速/ECH/镜像线路延迟高），要求先落地「方案一」并吸收主流开源项目“持久化只读缓存 + 本地 Stale-First 减少实时打源站”共识，实测效果后再评估是否进入全站切 TMDB 主浏览的「方案二」。
+- 实测根因定位：本机四线对比实测证实 Bangumi 源站自身在 `POST /v0/search/*`（5–15s 超时）与部分写回接口剧烈抖动；叠加 Cloudflare Relay 6s 硬超时误杀与单机房易失缓存、单一全局熔断器（2 次失败拉闸 60–180s 误杀已缓存的厂牌/详情页）、`.auto` 下 ECH 排在 `Official` 后且 `URLSession` 8s 超时打架、幂等写回不可重试及厂牌 `reloadWorks()` 漏传 `force: true`。
+- 核心改动（[ADR-298](../architecture/DECISIONS.md)）：
+  1. **Cloudflare Relay L1+L2 持久化 KV 缓存与超时修正（[`doki-relay-worker.js`](../../scripts/cloudflare/doki-relay-worker.js)、[`test_tmdb_relay.py`](../../scripts/tests/test_tmdb_relay.py)）**：新增可选 `env.BGM_CACHE` KV 持久层（30 天 TTL、内容哈希节流防写超额、L1 未命中回填与跨 POP `STALE` 兜底）；前台回源超时调至 `12_000 ms`（后台 SWR 保持 `8_000 ms`）；扩展 POST 规范化缓存覆盖 `/v0/search/persons`。
+  2. **双桶熔断隔离、ECH 提前抢跑与超时对齐（[`BangumiRoute.swift`](../../Packages/DokiCore/Sources/DokiCore/BangumiRoute.swift)、`Native/ECH/main.go`）**：将 `POST /v0/search/*` 隔离至独立 `.search` 熔断桶防止误杀 `.catalog`；调优默认参数（`circuitFailureThreshold = 3`、`25s→90s`、`hedgeDelay = 0.6s`、`probeTimeout = 3s`、`requestTimeout = 12s`）；配置加速根域且支持 ECH 时按 `Relay → ECH → Official → Mirror` 顺序竞速；对齐 `URLSessionBangumiTransport` 为 `12s`/`20s` 与 Go ECH `ResponseHeaderTimeout = 15s`。
+  3. **本地磁盘 Stale-First、幂等写回转移与厂牌重试修复（[`CatalogClient.swift`](../../Packages/DokiCore/Sources/DokiCore/CatalogClient.swift)、[`DirectBangumi.swift`](../../Packages/DokiCore/Sources/DokiCore/DirectBangumi.swift)、[`StudioProfileModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/StudioProfileModel.swift)）**：扩展 `allowsStaleWhileRevalidate` 覆盖 `/v0/persons/`、`/v0/characters/`、`/calendar`、`/p1/trending`、`/p1/subjects/` 与条目演职员/关联；允许 `PATCH`/`PUT` 及受 400/409 保护的集合 `POST` 在可信主站线路（Relay → ECH → Official）间自动转移；修复 `StudioProfileBrowseModel.reloadWorks()` 显式传 `force: true` 并在重试时同步恢复缺失档案。
+  4. **新增回归单测**：`test_bangumi_kv_l2_cache_hit_backfill_stale_and_post_persons`、`searchCircuitIsolationPreservesCatalogReads`、`autoCustomECHOrderingAndWriteFailover`、`studioReloadWorksBypassesOpenCircuitAndRecovers`。
+- 验证结果：
+  - Relay Worker（`scripts/tests/test_tmdb_relay.py`）：**11/11** 全绿；Go ECH（`go test -C Native/ECH ./...`）：通过。
+  - 共享包全量主机单测（`acceptance.py test BANGUMI-ROUTE-TUNING-001 --host`）：`DokiCore` **562/562**、`DokiAppCore` **228/228**、`DokiPlayback` **59/59**、`DokiDanmaku` **92/92**、`DokiUI` **8/8**，共 **949/949** 全绿。
+  - macOS 定向单测（`scripts/mac-lane.sh --task BANGUMI-ROUTE-TUNING-001 verify --skip-opt-in -- -only-testing:DokiMacTests/BrowseModelTests`）：**13/13** 全绿。
+  - 线上 Relay 部署与真网实测：已创建并绑定远端 KV 命名空间 `BGM_CACHE`，部署 `doki-relay`（`--keep-vars` 保留全部 Secret）；实测 `/v0/subjects/400602`、`/v0/persons/48406`、`/v0/persons/48406/subjects` 全 200（590–936 ms）且 KV 已持久写入；`cua-driver` 后台启动真实联网 Debug `Doki.app` 验证详情页 → 非预置厂牌（Passione 54 部作品）重试穿透恢复与二次切换本地磁盘 SWR 秒开（`.local/artifacts/BANGUMI-ROUTE-TUNING-001/live/09-passione-swr-instant.png`），同时日志如实观测到 Bangumi 源站自身 `POST /v0/search/*` 与部分 `PATCH` 写回仍偶发 12–15s 源站挂起（已验证不会再拖垮厂牌/详情浏览，SyncServer 同步 934 ms 正常）。已按用户确认构建安装 `Personal` 增量 `-O` 包至 `~/Applications/Doki.app`（`100M`）；未重装实体机。
+
+## 2026-12-22 · IOS-ANIMATION-POLISH-001 · iPhone 端首页轮播转场修复与全端动画/滚动精修
+
+- 需求与背景：用户反馈 iPhone 端首页顶部轮播图点击进详情与退出返回动画不丝滑、观感怪异且带抽搐感，要求排查全端其他动画问题并给出方案；经用户确认采用方案 A 并一次性落地方案 1–4。
+- 核心改动（[ADR-297](../architecture/DECISIONS.md)）：
+  1. **首页顶部轮播图改为标准原生 Push/Pop（[`IOSDiscoverView.swift`](../../App/iOS/Screens/IOSDiscoverView.swift)）**：移除 `IOSHeroArtworkBackground` 的 `.matchedTransitionSource`，点击 Hero 清理对应 `zoomCoordinator` 条目走原生推入/右滑跟手返回；保留 ADR-238 导航栏可见性并叠加 `.toolbarBackground(.hidden, for: .navigationBar)` 防止转场期系统栏背景闪烁；小海报/货架卡片继续保留 `.zoom`。
+  2. **主线程同步海报缓存与详情首帧零闪烁（[`IOSDesignTokens.swift`](../../App/iOS/DesignSystem/IOSDesignTokens.swift)、[`IOSDiscoverView.swift`](../../App/iOS/Screens/IOSDiscoverView.swift)、[`IOSSubjectDetailView.swift`](../../App/iOS/Screens/IOSSubjectDetailView.swift)）**：新增 `@MainActor` `IOSHeroPosterCache`（上限 14 张）并在 `IOSHeroArtworkBackground`/`IOSDetailPosterBackdrop` 接入首帧同步命中，消除详情页顶图先空再异步 `0.30s` 二次淡入；同步收窄 `lowerState.showsLowerSections` 动画作用域至下半区独立 `LazyVStack`。
+  3. **全端 Zoom 一致性修复与协调器加固（[`IOSComponents.swift`](../../App/iOS/DesignSystem/IOSComponents.swift)、[`IOSDiscoverCurationCards.swift`](../../App/iOS/Screens/IOSDiscoverCurationCards.swift)、[`IOSBroadcastConsoleComponents.swift`](../../App/iOS/Screens/IOSBroadcastConsoleComponents.swift)、[`IOSStudioProfileView.swift`](../../App/iOS/Screens/IOSStudioProfileView.swift)、[`IOSDiscoveryDestinations.swift`](../../App/iOS/Screens/IOSDiscoveryDestinations.swift)）**：`IOSZoomCoordinator` 升级为按 `subjectID` 隔离 + `1.5s` TTL 注册表，`OptionalZoomDestinationModifier` 在 `init` 同步捕获并在 `onAppear` 锁定源 ID；修复 `IOSStudioTimelineRow` 漏挂 `OptionalZoomSourceModifier` 的孤儿 Zoom Bug，统一 `IOSCreditTimelineRow` 海报源与厂牌 `signatureWorkCard` 22pt 整卡 Zoom；放送页 `IOSBroadcastOnAirStage.stageCard` 改为完整 24pt 圆角卡 Zoom，`IOSScheduleCard`/`IOSWishAlertCard`/`IOSBroadcastWeekBoard.weekPosterTile` 角标收进源容器。
+  4. **滚动回弹性能与细节动画打磨（[`IOSStudioProfileView.swift`](../../App/iOS/Screens/IOSStudioProfileView.swift)、[`IOSDiscoveryDestinations.swift`](../../App/iOS/Screens/IOSDiscoveryDestinations.swift)、[`IOSBroadcastView.swift`](../../App/iOS/Screens/IOSBroadcastView.swift)、[`IOSBroadcastConsoleComponents.swift`](../../App/iOS/Screens/IOSBroadcastConsoleComponents.swift)）**：厂牌页与人物页下拉拉伸改用纯渲染层 `.visualEffect` + 离散 `Int` 档位 `onScrollGeometryChange` 消除 120Hz 整页重建；优化放送页扇形日期转盘点击收起锚点（`.leading`）与过渡节奏；补齐 3 处简介骨架 `reduceMotion` 守卫。
+  5. **回归测试（[`IOSDesignSystemTests.swift`](../../App/iOSTests/IOSDesignSystemTests.swift)、[`BrowseSmokeUITests.swift`](../../App/iOSUITests/BrowseSmokeUITests.swift)）**：新增 `testIOSZoomCoordinatorSupportsPerSubjectRegistrationTTLAndClear` 与 `testIOSHeroPosterCacheSyncLookupAndCapacityEviction`；更新 `testCancelledZoomSwipeBackRestoresDetailNavBar` 同时覆盖首页 Hero 原生 Push/Pop 与 TOP 10 缩放卡片取消侧滑返回（深/浅色双态）。
+- 验证结果：
+  - `scripts/ios-lane.sh --task IOS-ANIMATION-POLISH-001 verify --skip-opt-in -- -only-testing:DokiiOSTests`：**72/72** 全绿（含 `IOSDesignSystemTests` **26/26**）。
+  - `scripts/ios-lane.sh --task IOS-ANIMATION-POLISH-001 verify --skip-opt-in -- -only-testing:DokiiOSUITests/BrowseSmokeUITests/testCancelledZoomSwipeBackRestoresDetailNavBar`：深/浅色双态 **1/1** 全绿。
+  - 视觉实看：审阅 12 张深/浅色 UI 回归图（`.local/artifacts/IOS-ANIMATION-POLISH-001/screens/ios-ui/`）与 4 张真实联网终图（`.local/artifacts/IOS-ANIMATION-POLISH-001/screens/ios-live/`：首页 Hero、详情页《葬送的芙莉莲》、浅色放送页、京都动画厂牌页），全部排版清晰、无空白闪帧/残影/导航栏溢出。
+  - `acceptance.py check IOS-ANIMATION-POLISH-001`、`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check`、`scripts/local-cleanup.sh --check` 全绿；实体 iPhone 未重装，未执行 Git 提交。
+
+
 ## 2026-12-22 · MAC-PLAYER-POLISH-001 · macOS 播放器《影院浮岛 · 零遮字幕版》样式排版美化
 
 - 需求与背景：紧接 `MAC-PLAYER-BUGFIX-001`（已提交推送 `f1a36de`），按用户确认落地 macOS 播放器样式排版美化方案（方案 A：影院浮岛 · 零遮字幕版），解决顶栏与交通灯错位压画面、底部居中弹幕胶囊直接遮挡硬字幕及底栏表面语言割裂问题。

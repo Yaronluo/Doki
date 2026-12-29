@@ -3399,4 +3399,195 @@ struct AICompanionModelTests {
         #expect(app.searchQuery == "保留搜索栏原状态")
         #expect(app.aiSearchResults.isEmpty)
     }
+
+    @Test("Batch 1 core hardening: synced empty image degradation, spoiler guard, tool arg validation, web_search gating, and multi-intent cards")
+    func batch1CoreHardening() async throws {
+        // 1. buildWorkingMessages must degrade synced stripped-base64 images to text notes.
+        let syncedMsg = AIMessageRecord(
+            conversationID: AICompanionModel.unifiedConversationID,
+            role: .user,
+            content: "看看这图",
+            imageAttachment: AIImageAttachment(mimeType: "image/jpeg", base64Data: "", caption: "第 3 话截图"),
+            state: .completed
+        )
+        let working = AICompanionModel.buildWorkingMessages(from: [syncedMsg], maxHistoryCharacters: 8_000)
+        #expect(working.count == 1)
+        #expect(working[0].imageAttachment == nil)
+        #expect(working[0].text.contains("第 3 话截图"))
+
+        // 2. AppModelAIToolExecutor hardening: invalid JSON args, scalar tags, web_search omission, player spoiler redaction.
+        let app = AppModel(
+            defaults: UserDefaults(suiteName: "doki.ai.batch1.hardening.\(UUID().uuidString)")!,
+            environment: .testing(credentials: InMemoryCredentialStore())
+        )
+        app.usesFixtures = true
+        let executor = AppModelAIToolExecutor(model: app)
+
+        // Malformed JSON returns structured invalid_arguments error.
+        let badJSONOut = await executor.execute(
+            AIToolCall(id: "bad-1", name: "browse_anime_catalog", argumentsJSON: "{not-json"),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        #expect(badJSONOut.content.contains("invalid_arguments"))
+
+        // Scalar string tags accepted cleanly by stringArrayArg.
+        let scalarTagOut = await executor.execute(
+            AIToolCall(id: "tag-1", name: "browse_anime_catalog", argumentsJSON: #"{"tags":"科幻, 治愈","limit":3}"#),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        #expect(!scalarTagOut.content.contains("invalid_arguments"))
+
+        // web_search omitted when native search disabled and fallback is githubPublic.
+        app.ai.webSearchSettings.allowNativeWebSearch = false
+        app.ai.webSearchSettings.fallbackProvider = .githubPublic
+        #expect(!executor.availableTools().contains(where: { $0.name == "web_search" }))
+        app.ai.webSearchSettings.allowNativeWebSearch = true
+        #expect(executor.availableTools().contains(where: { $0.name == "web_search" }))
+
+        // Player spoiler redaction hides future-episode synopses on the currently playing subject.
+        let firstSubject = try #require(app.library.subjects.first)
+        let eps = app.episodes(for: firstSubject)
+        if eps.count >= 2 {
+            app.ai.stagePageContext(.player(
+                subjectID: firstSubject.id,
+                subjectTitle: firstSubject.title,
+                episodeID: eps[0].id,
+                episodeLabel: "第 1 话",
+                episodeTitle: eps[0].title,
+                episodeSort: eps[0].sort,
+                currentTimeSeconds: 120
+            ))
+            let detailOut = await executor.execute(
+                AIToolCall(id: "sp-1", name: "get_subject_detail", argumentsJSON: #"{"subject_id":"\#(firstSubject.id)","include_episodes":true}"#),
+                allowLibrary: true,
+                allowProgress: true
+            )
+            if eps.dropFirst().contains(where: { $0.sort > eps[0].sort && !$0.synopsis.isEmpty }) {
+                #expect(detailOut.content.contains("防剧透隐藏"))
+            }
+            if eps.dropFirst().contains(where: { $0.sort > eps[0].sort }) {
+                #expect(detailOut.content.contains("spoiler_guard_redacted"))
+            }
+            #expect(detailOut.content.contains("total_episode_entries"))
+        }
+
+        // get_user_library exposes last_activity_date and accepts activity_period.
+        let libOut = await executor.execute(
+            AIToolCall(id: "lib-yr", name: "get_user_library", argumentsJSON: #"{"filter":"all","activity_period":"year","limit":10}"#),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        #expect(!libOut.content.contains("invalid_arguments"))
+
+        // 3. Multi-intent card preservation: specialty roadmap suppresses overlapping search subject,
+        //    while preserving a distinct catalog recommendation list.
+        let multiIntent = AICompanionModel.selectRelevantCards(
+            [
+                (0, .subject(AISubjectCardData(id: "bgm-1", title: "化物语", section: .search))),
+                (0, .seriesRoadmap(AISeriesRoadmapCardData(seriesTitle: "物语系列", steps: [
+                    .init(id: "bgm-1", title: "化物语", year: 2009)
+                ]))),
+                (1, .subject(AISubjectCardData(id: "bgm-99", title: "命运石之门", section: .catalog, groupLabel: "科幻")))
+            ],
+            replyText: "物语系列建议从《化物语》看起；科幻番另外推荐《命运石之门》！",
+            limit: 10
+        )
+        #expect(multiIntent.contains(where: { if case .seriesRoadmap = $0 { return true }; return false }))
+        #expect(multiIntent.contains(where: { if case .subject(let s) = $0, s.id == "bgm-99" { return true }; return false }))
+        #expect(!multiIntent.contains(where: { if case .subject(let s) = $0, s.id == "bgm-1" { return true }; return false }))
+
+        // 4. editAndResendMessage updates user text, refreshes timestamp, trims subsequent messages, and preserves image attachment.
+        let editSuite = "doki.ai.editresend.\(UUID().uuidString)"
+        let editDefaults = try #require(UserDefaults(suiteName: editSuite))
+        defer { UserDefaults(suiteName: editSuite)?.removePersistentDomain(forName: editSuite) }
+        let editCreds = InMemoryCredentialStore()
+        try editCreds.save(Data("sk-edit-test".utf8), name: AIProviderProfile(providerKind: .deepseek).keychainAccountName)
+        let editDB = DokiUserDB(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("edit-\(UUID().uuidString).sqlite"))
+        let editModel = AICompanionModel(
+            defaults: editDefaults,
+            credentialStore: editCreds,
+            userDBProvider: { editDB },
+            scopeProvider: { "edit-test" },
+            client: AIProviderClient(transport: EmptyEditResendTransport()),
+            unifiedTimelineEnabled: true
+        )
+        let oldTimestamp = Date().addingTimeInterval(-3600)
+        let u1 = AIMessageRecord(
+            id: "u-edit-1",
+            conversationID: AICompanionModel.unifiedConversationID,
+            role: .user,
+            content: "旧问题",
+            imageAttachment: AIImageAttachment(mimeType: "image/jpeg", base64Data: "AAAA", caption: "原图"),
+            state: .completed,
+            createdAt: oldTimestamp
+        )
+        let a1 = AIMessageRecord(
+            id: "a-edit-1",
+            conversationID: AICompanionModel.unifiedConversationID,
+            role: .assistant,
+            content: "旧回答",
+            state: .completed,
+            createdAt: oldTimestamp.addingTimeInterval(5)
+        )
+        editModel.applyRemoteMessage(u1)
+        editModel.applyRemoteMessage(a1)
+        #expect(editModel.editAndResendMessage("u-edit-1", newText: "修改后的新问题") == true)
+        editModel.stopStreaming()
+        let updatedUser = try #require(editModel.messages.first(where: { $0.id == "u-edit-1" }))
+        #expect(updatedUser.content == "修改后的新问题")
+        #expect(updatedUser.imageAttachment?.caption == "原图")
+        #expect(updatedUser.createdAt > oldTimestamp.addingTimeInterval(60))
+        #expect(!editModel.messages.contains(where: { $0.id == "a-edit-1" }))
+
+        // 5. get_watch_report("今年宅力报告") uses entry.activityAt (including Bangumi accountCollectionUpdatedAt),
+        // staying consistent with get_user_library(activity_period: "year").
+        let reportSuite = "doki.ai.watchreport.\(UUID().uuidString)"
+        let reportDefaults = try #require(UserDefaults(suiteName: reportSuite))
+        defer { UserDefaults(suiteName: reportSuite)?.removePersistentDomain(forName: reportSuite) }
+        let reportApp = AppModel(defaults: reportDefaults)
+        reportApp.usesFixtures = true
+        let reportSubjects = reportApp.library.subjects
+        #expect(reportSubjects.count >= 2)
+        for i in reportApp.library.subjects.indices {
+            reportApp.library.subjects[i].followState = .planned
+        }
+        reportApp.library.subjects[0].followState = .completed
+        reportApp.library.subjects[1].followState = .completed
+        let recentSubject = reportApp.library.subjects[0]
+        let oldSubject = reportApp.library.subjects[1]
+        reportApp.accountCollectionUpdatedAt[recentSubject.id] = Date.now.addingTimeInterval(-3600)
+        reportApp.accountCollectionUpdatedAt[oldSubject.id] = Date.now.addingTimeInterval(-450 * 86_400)
+        reportApp.followChangedAt[recentSubject.id] = nil
+        reportApp.followChangedAt[oldSubject.id] = nil
+        let reportExecutor = AppModelAIToolExecutor(model: reportApp)
+        let reportOut = await reportExecutor.execute(
+            AIToolCall(id: "c-report", name: "get_watch_report", argumentsJSON: #"{"period_title":"今年宅力报告"}"#),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        let reportObj = try JSONSerialization.jsonObject(with: Data(reportOut.content.utf8))
+        let reportJSON = try #require(reportObj as? [String: Any])
+        #expect(reportJSON["window_applied"] as? String == "今年")
+        #expect(reportJSON["completed_count"] as? Int == 1)
+    }
+}
+
+private struct EmptyEditResendTransport: AIHTTPTransport {
+    func data(for request: URLRequest) async throws -> AIHTTPResponse {
+        AIHTTPResponse(statusCode: 200, body: Data("{}".utf8))
+    }
+
+    func stream(for request: URLRequest) async throws -> AIHTTPStreamResponse {
+        let chunks = AsyncThrowingStream<Data, any Error> { continuation in
+            continuation.yield(Data("data: {\"choices\":[{\"delta\":{\"content\":\"新回答\"}}]}\n\ndata: [DONE]\n\n".utf8))
+            continuation.finish()
+        }
+        return AIHTTPStreamResponse(
+            statusCode: 200,
+            headers: ["Content-Type": "text/event-stream"],
+            chunks: chunks
+        )
+    }
 }

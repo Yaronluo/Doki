@@ -277,6 +277,77 @@ final class LocalWebRemoteServer {
                 "ready": model.ai.isActiveProviderReady,
             ])
 
+        case ("POST", "/api/ai-test"):
+            await model.ai.testActiveConnection()
+            if let result = model.ai.connectionResult {
+                return json([
+                    "ok": result.ok,
+                    "latencyMs": result.latencyMs,
+                    "detail": result.detail,
+                    "provider": model.ai.activeProfile.providerKind.displayName,
+                    "model": model.ai.activeProfile.modelID,
+                ])
+            }
+            return json(["ok": false, "detail": "未能完成连通性测试"], status: "500 Internal Server Error")
+
+        case ("POST", "/api/ai-ask"):
+            let question = (bodyObj["question"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !question.isEmpty else {
+                return json(["ok": false, "error": "提问内容为空"], status: "400 Bad Request")
+            }
+            guard model.ai.isActiveProviderReady else {
+                return json(["ok": false, "error": "电视端尚未配置 AI 模型"], status: "400 Bad Request")
+            }
+            model.ai.sendMessage(question, pageContext: model.ai.activePageContext)
+            let targetMessageID = model.ai.messages.last(where: { $0.role == .assistant })?.id ?? ""
+            model.showToast("已收到手机提问：\(String(question.prefix(24)))")
+            return json([
+                "ok": true,
+                "sent": question,
+                "messageId": targetMessageID,
+                "status": model.ai.isStreaming ? "streaming" : "completed",
+            ])
+
+        case ("GET", "/api/ai-latest"):
+            let lastUser = model.ai.messages.last(where: { $0.role == .user })?.visibleText ?? ""
+            guard let msg = model.ai.messages.last(where: { $0.role == .assistant }) else {
+                return json([
+                    "ok": true,
+                    "status": "idle",
+                    "persona": model.ai.activePersona.name,
+                    "question": lastUser,
+                    "answer": "",
+                ])
+            }
+            let isLive = model.ai.activeStream.messageID == msg.id && msg.state == .streaming
+            let rawAnswer = isLive ? model.ai.activeStream.content : msg.visibleText
+            let cleanAnswer = AIProtocolMarkupSanitizer.stripInternalToolMarkup(
+                AIInlineThinkTagSplitter.stripThinkTags(rawAnswer)
+            )
+            let stateLabel: String
+            var errorText = ""
+            switch msg.state {
+            case .streaming:
+                stateLabel = "streaming"
+            case .completed:
+                stateLabel = "completed"
+            case .cancelled:
+                stateLabel = "cancelled"
+            case .failed(let err):
+                stateLabel = "failed"
+                errorText = err
+            }
+            return json([
+                "ok": true,
+                "messageId": msg.id,
+                "status": stateLabel,
+                "persona": model.ai.activePersona.name,
+                "question": lastUser,
+                "toolStatus": isLive ? (model.ai.activeStream.activeToolStatus ?? "") : "",
+                "answer": cleanAnswer,
+                "error": errorText,
+            ])
+
         case ("POST", "/api/search"):
             let query = (bodyObj["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !query.isEmpty else { return json(["ok": false, "error": "关键词为空"], status: "400 Bad Request") }
@@ -369,7 +440,7 @@ final class LocalWebRemoteServer {
         }
     }
 
-    private nonisolated static func companionHTML(token: String) -> String {
+    nonisolated static func companionHTML(token: String) -> String {
         """
         <!doctype html>
         <html lang="zh-CN">
@@ -429,6 +500,10 @@ final class LocalWebRemoteServer {
             <label class="chk"><input type="checkbox" id="aiWatchAlong">播放器微吐槽</label>
           </div>
           <button onclick="pushAI()">推送 AI 配置到电视</button>
+          <button class="sec" onclick="testAI()">测试电视端连通性</button>
+          <input id="aiAsk" placeholder="用手机直接向电视端 AI 导览提问（如：这集声优是谁？）" style="margin-top:10px">
+          <button class="sec" onclick="askAI()">发送提问到电视</button>
+          <pre id="aiAnswer" style="margin-top:10px;background:#111317;padding:10px;border-radius:10px;border:1px solid #2e323d;color:#f3f4f6;display:none"></pre>
         </section>
         <section>
           <h2>4. 导入片源 JSON / 弹幕正则 JSON</h2>
@@ -450,6 +525,39 @@ final class LocalWebRemoteServer {
         function pushSearch(){post('/api/search',{query:document.getElementById('search').value});}
         function pushCreds(){post('/api/credentials',{bangumiToken:bgm.value,tmdbToken:tmdb.value,danmakuAppId:dandanId.value,danmakuSecret:dandanSec.value});}
         function pushAI(){post('/api/ai-config',{provider:aiProvider.value,apiKey:aiKey.value,baseURL:aiBaseURL.value,modelID:aiModel.value,aiSearchEnabled:aiSearch.checked,autoTranslate:aiTranslate.checked,watchAlong:aiWatchAlong.checked});}
+        function testAI(){post('/api/ai-test',{});}
+        let aiPollTimer=null;
+        async function pollAILatest(targetId){
+          try{
+            const r=await fetch('/api/ai-latest?t='+T,{headers:{'X-Doki-Token':T}});
+            const j=await r.json();
+            const box=document.getElementById('aiAnswer');
+            box.style.display='block';
+            if(j.status==='failed'){
+              box.textContent='请求失败：'+(j.error||'未知错误');
+              clearInterval(aiPollTimer);aiPollTimer=null;
+              return;
+            }
+            const header=(j.persona||'看板娘')+(j.status==='streaming'?(j.toolStatus?' · '+j.toolStatus:' · 生成中…'):'');
+            box.textContent=header+'\\n\\n'+(j.answer||'正在思考中…');
+            if(j.status!=='streaming' && (!targetId || j.messageId===targetId)){
+              clearInterval(aiPollTimer);aiPollTimer=null;
+            }
+          }catch(e){
+            clearInterval(aiPollTimer);aiPollTimer=null;
+          }
+        }
+        async function askAI(){
+          const q=document.getElementById('aiAsk').value;
+          const r=await fetch('/api/ai-ask?t='+T,{method:'POST',headers:{'Content-Type':'application/json','X-Doki-Token':T},body:JSON.stringify({question:q})});
+          const j=await r.json();
+          document.getElementById('msg').textContent=JSON.stringify(j);
+          if(j.ok){
+            if(aiPollTimer) clearInterval(aiPollTimer);
+            pollAILatest(j.messageId);
+            aiPollTimer=setInterval(()=>pollAILatest(j.messageId),700);
+          }
+        }
         function importRules(){post('/api/rules/import',{json:rulesJson.value});}
         function importRegex(){post('/api/regex/import',{json:rulesJson.value});}
         function restoreBackup(){post('/api/backup',backupJson.value);}

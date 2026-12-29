@@ -62,10 +62,15 @@ struct MacAIChatView: View {
     @State private var pendingReviewDraft: AIReviewDraftCardData?
 
     @State private var isAutoFollowEnabled = true
+    @State private var isNearBottom = true
     @State private var isAwayFromBottom = false
+    @State private var scrollPhase: ScrollPhase = .idle
+    @State private var scrollToBottomTrigger = 0
     @State private var expandedMessageLimit: Int?
     @State private var greetingSeed = Int.random(in: 0..<100)
     @State private var copiedMessageID: String?
+    @State private var editingMessage: AIMessageRecord?
+    @State private var hoveredUserMessageID: String?
     @State private var isStreamReady = false
     @State private var streamHydrationTask: Task<Void, Never>?
 
@@ -162,7 +167,7 @@ struct MacAIChatView: View {
     }
 
     private var bottomScrollInset: CGFloat {
-        let base: CGFloat = isContextDrawer ? 82 : 94
+        let base: CGFloat = isContextDrawer ? 92 : 108
         return stagedThumbnail != nil ? base + 56 : base
     }
 
@@ -333,6 +338,22 @@ struct MacAIChatView: View {
                 .padding(24)
             }
         }
+        .sheet(item: $editingMessage) { msg in
+            MacAIEditMessageSheet(
+                message: msg,
+                accent: MacDesignTokens.accent(for: scheme),
+                onCancel: {
+                    editingMessage = nil
+                },
+                onSubmit: { updatedText in
+                    let targetID = msg.id
+                    editingMessage = nil
+                    isAutoFollowEnabled = true
+                    _ = ai.editAndResendMessage(targetID, newText: updatedText)
+                }
+            )
+            .id(msg.id)
+        }
         .fileImporter(
             isPresented: $showFileImporter,
             allowedContentTypes: [.image],
@@ -341,13 +362,16 @@ struct MacAIChatView: View {
             handleImageImport(result)
         }
         .background {
-            // Hidden keyboard shortcut bridge for ⌘F timeline search
-            Button("") {
-                toggleSearchOverlay()
+            // Only bind ⌘F in full-screen sidebar chat so context drawers never hijack
+            // the main window's `.searchable` field.
+            if !isContextDrawer {
+                Button("") {
+                    toggleSearchOverlay()
+                }
+                .keyboardShortcut("f", modifiers: .command)
+                .opacity(0)
+                .allowsHitTesting(false)
             }
-            .keyboardShortcut("f", modifiers: .command)
-            .opacity(0)
-            .allowsHitTesting(false)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(isContextDrawer ? "mac-ai-context-drawer" : "mac-ai-chat-root")
@@ -451,7 +475,13 @@ struct MacAIChatView: View {
                                     diameter: 26,
                                     helpText: "关闭抽屉 (Esc)",
                                     accessibilityIdentifier: "mac-ai-drawer-close",
-                                    action: onClose
+                                    action: {
+                                        if let textInput = NSApp.keyWindow?.firstResponder as? any NSTextInputClient,
+                                           textInput.hasMarkedText() {
+                                            return
+                                        }
+                                        onClose()
+                                    }
                                 )
                                 .modifier(MacAIConditionalEscapeShortcut(enabled: !showSearchOverlay))
                             }
@@ -891,11 +921,16 @@ struct MacAIChatView: View {
         return current.createdAt.timeIntervalSince(prev.createdAt) >= 300
     }
 
+    private struct MacChatScrollSnapshot: Equatable {
+        let isNearBottom: Bool
+        let isAwayFromBottom: Bool
+    }
+
     private var messageList: some View {
         let displayed = visibleMessages
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 14) {
                     Color.clear
                         .frame(height: topScrollInset)
 
@@ -949,14 +984,42 @@ struct MacAIChatView: View {
                     Color.clear
                         .frame(height: bottomScrollInset)
                         .id("mac-ai-bottom-anchor")
-                        .onAppear { isAwayFromBottom = false }
-                        .onDisappear { isAwayFromBottom = true }
                 }
                 .frame(maxWidth: contentMaxWidth, alignment: .leading)
                 .padding(.horizontal, isContextDrawer ? 14 : 28)
                 .frame(maxWidth: .infinity)
             }
             .scrollEdgeEffectHidden(true, for: .top)
+            .onScrollPhaseChange { _, newPhase in
+                scrollPhase = newPhase
+                if newPhase == .interacting {
+                    isAutoFollowEnabled = false
+                } else if newPhase == .idle && isNearBottom {
+                    isAutoFollowEnabled = true
+                }
+            }
+            .onScrollGeometryChange(for: MacChatScrollSnapshot.self) { geo in
+                let visibleHeight = geo.containerSize.height - geo.contentInsets.top - geo.contentInsets.bottom
+                let maxOffset = max(0, geo.contentSize.height - visibleHeight)
+                let adjustedOffset = geo.contentOffset.y + geo.contentInsets.top
+                let dist = max(0, maxOffset - adjustedOffset)
+                return MacChatScrollSnapshot(
+                    isNearBottom: dist <= 28,
+                    isAwayFromBottom: dist > 140
+                )
+            } action: { _, newSnap in
+                isNearBottom = newSnap.isNearBottom
+                if newSnap.isAwayFromBottom != isAwayFromBottom {
+                    isAwayFromBottom = newSnap.isAwayFromBottom
+                }
+                if scrollPhase == .interacting || scrollPhase == .decelerating {
+                    if !newSnap.isNearBottom {
+                        isAutoFollowEnabled = false
+                    }
+                } else if scrollPhase == .idle && newSnap.isNearBottom {
+                    isAutoFollowEnabled = true
+                }
+            }
             .onAppear {
                 proxy.scrollTo("mac-ai-bottom-anchor", anchor: .bottom)
                 Task { @MainActor in
@@ -965,15 +1028,46 @@ struct MacAIChatView: View {
                 }
             }
             .onChange(of: ai.messages.count) { _, _ in
-                if isAutoFollowEnabled {
+                if isAutoFollowEnabled && scrollPhase == .idle {
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
                         proxy.scrollTo("mac-ai-bottom-anchor", anchor: .bottom)
                     }
                 }
             }
-            .onChange(of: ai.activeStream.textUpdateTick) { _, _ in
-                if isAutoFollowEnabled && !isAwayFromBottom {
+            .onChange(of: ai.messages.last?.richCards.count ?? 0) { _, _ in
+                if isAutoFollowEnabled && scrollPhase == .idle {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(60))
+                        guard isAutoFollowEnabled && scrollPhase == .idle else { return }
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                            proxy.scrollTo("mac-ai-bottom-anchor", anchor: .bottom)
+                        }
+                    }
+                }
+            }
+            .onChange(of: ai.messages.last?.state) { _, _ in
+                if isAutoFollowEnabled && scrollPhase == .idle {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(80))
+                        guard isAutoFollowEnabled && scrollPhase == .idle else { return }
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                            proxy.scrollTo("mac-ai-bottom-anchor", anchor: .bottom)
+                        }
+                    }
+                }
+            }
+            .onChange(of: scrollToBottomTrigger) { _, _ in
+                isAutoFollowEnabled = true
+                isAwayFromBottom = false
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
                     proxy.scrollTo("mac-ai-bottom-anchor", anchor: .bottom)
+                }
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(90))
+                    guard isAutoFollowEnabled && scrollPhase == .idle else { return }
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                        proxy.scrollTo("mac-ai-bottom-anchor", anchor: .bottom)
+                    }
                 }
             }
             .onChange(of: pendingScrollTargetMessageID) { _, targetID in
@@ -983,6 +1077,13 @@ struct MacAIChatView: View {
                     proxy.scrollTo(targetID, anchor: .center)
                 }
                 triggerHighlight(for: targetID)
+            }
+            .background {
+                MacAIStreamAutoFollowObserver(activeStream: ai.activeStream) {
+                    if ai.isStreaming && isAutoFollowEnabled && scrollPhase == .idle {
+                        proxy.scrollTo("mac-ai-bottom-anchor", anchor: .bottom)
+                    }
+                }
             }
         }
     }
@@ -999,7 +1100,7 @@ struct MacAIChatView: View {
                 MacAIAssistantMessageRow(
                     model: model,
                     message: msg,
-                    activeStream: ai.activeStream,
+                    activeStream: (isLastMessage && msg.state == .streaming) ? ai.activeStream : nil,
                     isMultiPersona: isMultiPersonaConversation,
                     isCompact: isContextDrawer,
                     canRetry: isLastMessage && !ai.isStreaming,
@@ -1010,6 +1111,13 @@ struct MacAIChatView: View {
                     onCopy: { copyMessage(msg) },
                     onDelete: { ai.deleteMessage(msg.id) },
                     onRetry: { ai.retryLastMessage() },
+                    onProcessExpandedChange: isLastMessage
+                        ? { expanded in
+                            if expanded {
+                                scrollToBottomTrigger &+= 1
+                            }
+                        }
+                        : nil,
                     onNavigate: onNavigateRoute,
                     onPlaySubject: { subject in
                         Task { await model.playSubjectFromAI(subject) }
@@ -1019,12 +1127,27 @@ struct MacAIChatView: View {
                     },
                     onRetrySourceKeyword: { subjectID, keyword in
                         model.applySourceDoctorKeyword(keyword, for: subjectID)
+                        model.showToast("已应用推荐搜索词「\(keyword)」，请打开播放器或切源重试")
+                        if isContextDrawer {
+                            onClose?()
+                        }
                     },
                     onRequestSourceSearch: { title in
                         send("帮我联网找《\(title)》能播的公开聚合片源订阅，实测后发我")
                     },
                     onApplyReviewDraft: { draft in
-                        pendingReviewDraft = draft
+                        if model.subject(id: draft.subjectID) != nil {
+                            pendingReviewDraft = draft
+                        } else {
+                            Task {
+                                if await model.ensureSubjectLoadedForAI(draft.subjectID) != nil {
+                                    pendingReviewDraft = draft
+                                } else {
+                                    SharedAIClipboard.copy(draft.draftText)
+                                    model.showToast("未找到对应条目，已复制短评草稿到剪贴板")
+                                }
+                            }
+                        }
                     }
                 )
             }
@@ -1070,12 +1193,47 @@ struct MacAIChatView: View {
     }
 
     private func userMessageRow(_ msg: AIMessageRecord) -> some View {
-        HStack {
-            Spacer(minLength: isContextDrawer ? 36 : 96)
+        let isHovering = hoveredUserMessageID == msg.id
+        let isCopied = copiedMessageID == msg.id
+        return HStack(alignment: .center, spacing: 6) {
+            Spacer(minLength: isContextDrawer ? 24 : 72)
+
+            if !ai.isStreaming {
+                HStack(spacing: 2) {
+                    MacAIHoverCircleButton(
+                        systemImage: isCopied ? "checkmark" : "doc.on.doc",
+                        iconSize: 11.5,
+                        iconWeight: .medium,
+                        diameter: 26,
+                        isActive: isCopied,
+                        helpText: isCopied ? "已复制" : "复制消息",
+                        action: { copyMessage(msg) }
+                    )
+                    MacAIHoverCircleButton(
+                        systemImage: "pencil",
+                        iconSize: 11.5,
+                        iconWeight: .medium,
+                        diameter: 26,
+                        helpText: "编辑并重发",
+                        action: { editingMessage = msg }
+                    )
+                    MacAIHoverCircleButton(
+                        systemImage: "trash",
+                        iconSize: 11.5,
+                        iconWeight: .medium,
+                        diameter: 26,
+                        helpText: "删除消息",
+                        action: { ai.deleteMessage(msg.id) }
+                    )
+                }
+                .opacity(isHovering || isCopied ? 1 : 0)
+                .allowsHitTesting(isHovering || isCopied)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovering || isCopied)
+            }
+
             VStack(alignment: .trailing, spacing: 6) {
                 if let attachment = msg.imageAttachment,
-                   let data = Data(base64Encoded: attachment.base64Data),
-                   let nsImage = NSImage(data: data) {
+                   let nsImage = SharedAIAttachmentImageCache.image(for: msg.id, base64Data: attachment.base64Data) {
                     Button {
                         imagePreviewPayload = MacAIImagePreviewPayload(image: nsImage, caption: attachment.caption)
                     } label: {
@@ -1096,7 +1254,6 @@ struct MacAIChatView: View {
                     Text(msg.visibleText)
                         .font(.callout)
                         .foregroundStyle(SharedAIChatStyle.userBubbleText(scheme: scheme))
-                        .textSelection(.enabled)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 9)
                         .background(
@@ -1105,11 +1262,19 @@ struct MacAIChatView: View {
                         )
                 }
             }
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .contextMenu {
                 Button {
                     copyMessage(msg)
                 } label: {
                     Label("复制消息", systemImage: "doc.on.doc")
+                }
+                if !ai.isStreaming {
+                    Button {
+                        editingMessage = msg
+                    } label: {
+                        Label("编辑并重发", systemImage: "pencil")
+                    }
                 }
                 Button(role: .destructive) {
                     ai.deleteMessage(msg.id)
@@ -1118,13 +1283,18 @@ struct MacAIChatView: View {
                 }
             }
         }
+        .onHover { hovering in
+            if hovering {
+                hoveredUserMessageID = msg.id
+            } else if hoveredUserMessageID == msg.id {
+                hoveredUserMessageID = nil
+            }
+        }
     }
 
     private var scrollToBottomButton: some View {
         Button {
-            isAutoFollowEnabled = true
-            isAwayFromBottom = false
-            pendingScrollTargetMessageID = "mac-ai-bottom-anchor"
+            scrollToBottomTrigger &+= 1
         } label: {
             Image(systemName: "arrow.down")
                 .font(.caption.weight(.bold))
@@ -1462,59 +1632,56 @@ struct MacAIChatView: View {
 
     @ViewBuilder
     private func composerTrailingAction(canSend: Bool, diameter: CGFloat) -> some View {
-        if ai.isStreaming {
-            Button {
-                ai.stopStreaming()
-            } label: {
-                Image(systemName: "stop.fill")
-                    .font(.system(size: 10.5, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: diameter, height: diameter)
-                    .background(Color.red.opacity(0.88), in: Circle())
-                    .shadow(color: Color.red.opacity(0.28), radius: 5, y: 2)
+        HStack(spacing: 4) {
+            if !ai.isStreaming && ai.activeProfile.providerKind != .appleFoundation && ai.isActiveProviderReady {
+                MacAIHoverCircleButton(
+                    systemImage: "brain",
+                    iconSize: 13.5,
+                    iconWeight: .medium,
+                    diameter: diameter,
+                    isActive: ai.activeProfile.thinkingEnabled,
+                    helpText: ai.activeProfile.thinkingEnabled ? "深度思考已开启（点击关闭）" : "深度思考已关闭（点击开启）",
+                    accessibilityIdentifier: "mac-ai-composer-thinking"
+                ) {
+                    ai.updateActiveProfile { $0.thinkingEnabled.toggle() }
+                }
             }
-            .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.90, pressedOpacity: 0.90))
-            .help("停止生成")
-            .accessibilityIdentifier("mac-ai-stop-button")
-        } else if canSend {
-            Button {
-                submitCurrentInput()
-            } label: {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 12.5, weight: .bold))
-                    .foregroundStyle(Color.white)
-                    .frame(width: diameter, height: diameter)
-                    .background(SharedAITheme.sparkleGradient, in: Circle())
-                    .shadow(color: MacDesignTokens.accent(for: scheme).opacity(0.32), radius: 6, y: 2)
+
+            if ai.isStreaming {
+                Button {
+                    ai.stopStreaming()
+                } label: {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: diameter, height: diameter)
+                        .background(Color.red.opacity(0.88), in: Circle())
+                        .shadow(color: Color.red.opacity(0.28), radius: 5, y: 2)
+                }
+                .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.90, pressedOpacity: 0.90))
+                .help("停止生成")
+                .accessibilityIdentifier("mac-ai-stop-button")
+            } else {
+                Button {
+                    submitCurrentInput()
+                } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundStyle(canSend ? Color.white : MacAIStyle.inactiveSendForeground(for: scheme))
+                        .frame(width: diameter, height: diameter)
+                        .background(
+                            canSend
+                                ? AnyShapeStyle(SharedAITheme.sparkleGradient)
+                                : AnyShapeStyle(MacAIStyle.inactiveSendFill(for: scheme)),
+                            in: Circle()
+                        )
+                        .shadow(color: canSend ? MacDesignTokens.accent(for: scheme).opacity(0.32) : .clear, radius: 6, y: 2)
+                }
+                .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.90, pressedOpacity: 0.90))
+                .disabled(!canSend)
+                .help("发送 (Enter)")
+                .accessibilityIdentifier("mac-ai-send-button")
             }
-            .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.90, pressedOpacity: 0.90))
-            .help("发送 (Enter)")
-            .accessibilityIdentifier("mac-ai-send-button")
-        } else if ai.activeProfile.providerKind != .appleFoundation && ai.isActiveProviderReady {
-            MacAIHoverCircleButton(
-                systemImage: "brain",
-                iconSize: 13.5,
-                iconWeight: .medium,
-                diameter: diameter,
-                isActive: ai.activeProfile.thinkingEnabled,
-                helpText: ai.activeProfile.thinkingEnabled ? "深度思考已开启（点击关闭）" : "深度思考已关闭（点击开启）",
-                accessibilityIdentifier: "mac-ai-composer-thinking"
-            ) {
-                ai.updateActiveProfile { $0.thinkingEnabled.toggle() }
-            }
-        } else {
-            Button {
-                submitCurrentInput()
-            } label: {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(MacAIStyle.inactiveSendForeground(for: scheme))
-                    .frame(width: diameter, height: diameter)
-                    .background(MacAIStyle.inactiveSendFill(for: scheme), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .disabled(true)
-            .accessibilityIdentifier("mac-ai-send-button")
         }
     }
 
@@ -1545,7 +1712,8 @@ struct MacAIChatView: View {
         inputText = ""
         stagedAttachment = nil
         stagedThumbnail = nil
-        send(trimmed, attachment: attachment)
+        let finalPrompt = trimmed.isEmpty && attachment != nil ? "帮我看看这张图片里的内容" : trimmed
+        send(finalPrompt, attachment: attachment)
     }
 
     private func send(_ prompt: String, attachment: AIImageAttachment? = nil) {
@@ -1674,13 +1842,50 @@ struct MacAIChatView: View {
     }
 
     private func stageImageData(_ data: Data, caption: String?) {
-        guard let attachment = SharedAIImageCodec.makeAttachment(from: data, caption: caption),
-              let thumb = NSImage(data: data) else {
+        guard let thumb = NSImage(data: data) else {
             model.showToast("无法解析该图片格式")
             return
         }
-        stagedAttachment = attachment
-        stagedThumbnail = thumb
+        let profile = ai.activeProfile
+        let willUseVision = profile.currentModelDescriptor.supportsVision || profile.providerKind == .deepseek
+        if willUseVision {
+            guard let attachment = SharedAIImageCodec.makeAttachment(from: data, caption: caption) else {
+                model.showToast("无法解析该图片格式")
+                return
+            }
+            stagedAttachment = attachment
+            stagedThumbnail = thumb
+        } else {
+            // Run offline Vision OCR asynchronously for text-only models (e.g. Ollama/text-only).
+            stagedThumbnail = thumb
+            Task {
+                if let attachment = await SharedAIImageCodec.prepareAttachment(
+                    from: data,
+                    caption: caption,
+                    needsOCRFallback: true
+                ) {
+                    stagedAttachment = attachment
+                } else {
+                    stagedThumbnail = nil
+                    model.showToast("无法解析该图片格式")
+                }
+            }
+        }
+    }
+}
+
+private struct MacAIStreamAutoFollowObserver: View {
+    let activeStream: AIActiveStreamState
+    let onAdvance: () -> Void
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: activeStream.textUpdateTick) { _, _ in
+                onAdvance()
+            }
     }
 }
 
@@ -1689,7 +1894,7 @@ struct MacAIChatView: View {
 private struct MacAIAssistantMessageRow: View {
     @Bindable var model: AppModel
     let message: AIMessageRecord
-    let activeStream: AIActiveStreamState
+    let activeStream: AIActiveStreamState?
     let isMultiPersona: Bool
     let isCompact: Bool
     let canRetry: Bool
@@ -1700,6 +1905,7 @@ private struct MacAIAssistantMessageRow: View {
     let onCopy: () -> Void
     let onDelete: () -> Void
     let onRetry: () -> Void
+    var onProcessExpandedChange: ((Bool) -> Void)? = nil
     let onNavigate: (AppRoute) -> Void
     let onPlaySubject: (Subject) -> Void
     let onPreviewSubscriptions: ([AISourceCandidateCardData]) -> Void
@@ -1711,27 +1917,36 @@ private struct MacAIAssistantMessageRow: View {
     @State private var isHoveringRow = false
 
     private var isActiveStreamRow: Bool {
-        activeStream.messageID == message.id && message.state == .streaming
+        activeStream?.messageID == message.id && message.state == .streaming
     }
 
     private var liveText: String {
-        isActiveStreamRow ? activeStream.content : message.visibleText
+        if isActiveStreamRow, let activeStream { return activeStream.content }
+        return message.visibleText
     }
 
     private var liveReasoning: String {
-        isActiveStreamRow ? activeStream.reasoningContent : (message.reasoningContent ?? "")
+        if isActiveStreamRow, let activeStream { return activeStream.reasoningContent }
+        return message.reasoningContent ?? ""
     }
 
     private var liveToolNotes: [String] {
-        isActiveStreamRow ? activeStream.toolStatusNotes : message.toolStatusNotes
+        if isActiveStreamRow, let activeStream { return activeStream.toolStatusNotes }
+        return message.toolStatusNotes
+    }
+
+    private var liveToolTraces: [AIToolTraceRecord] {
+        if isActiveStreamRow, let activeStream { return activeStream.toolTraces }
+        return message.toolTraces
     }
 
     private var liveActiveTool: String? {
-        isActiveStreamRow ? activeStream.activeToolStatus : nil
+        if isActiveStreamRow, let activeStream { return activeStream.activeToolStatus }
+        return nil
     }
 
     private var showsProcessSection: Bool {
-        isActiveStreamRow || !liveReasoning.isEmpty || !liveToolNotes.isEmpty
+        isActiveStreamRow || !liveReasoning.isEmpty || !liveToolNotes.isEmpty || !liveToolTraces.isEmpty
     }
 
     private var persona: AIPersona {
@@ -1756,6 +1971,7 @@ private struct MacAIAssistantMessageRow: View {
                         SharedAIProcessSection(
                             reasoning: liveReasoning,
                             toolStatusNotes: liveToolNotes,
+                            toolTraces: liveToolTraces,
                             activeToolStatus: liveActiveTool,
                             isStreaming: isActiveStreamRow,
                             hasVisibleReply: !liveText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -1763,6 +1979,9 @@ private struct MacAIAssistantMessageRow: View {
                             scheme: scheme,
                             reduceMotion: reduceMotion
                         )
+                        .onChange(of: isReasoningExpanded) { _, expanded in
+                            onProcessExpandedChange?(expanded)
+                        }
                     }
 
                     if !liveText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -2041,6 +2260,61 @@ private struct MacAIMainChatToolbarModifier: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+private struct MacAIEditMessageSheet: View {
+    let message: AIMessageRecord
+    let accent: Color
+    let onCancel: () -> Void
+    let onSubmit: (String) -> Void
+
+    @State private var draft: String
+
+    init(
+        message: AIMessageRecord,
+        accent: Color,
+        onCancel: @escaping () -> Void,
+        onSubmit: @escaping (String) -> Void
+    ) {
+        self.message = message
+        self.accent = accent
+        self.onCancel = onCancel
+        self.onSubmit = onSubmit
+        _draft = State(initialValue: message.visibleText)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("编辑并重新发送")
+                .font(.headline)
+            TextEditor(text: $draft)
+                .font(.callout)
+                .frame(minHeight: 96, maxHeight: 180)
+                .padding(6)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
+                }
+            Text("重发后将重新生成这条消息之后的回复。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("取消", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                Button("保存并重发") {
+                    onSubmit(draft)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(accent)
+                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && message.imageAttachment == nil)
+                .keyboardShortcut(.return, modifiers: .command)
+            }
+        }
+        .padding(18)
+        .frame(minWidth: 420, idealWidth: 480)
     }
 }
 

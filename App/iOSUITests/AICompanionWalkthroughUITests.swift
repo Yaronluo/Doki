@@ -616,4 +616,49 @@ final class AICompanionWalkthroughUITests: XCTestCase {
             snap("\(prefix)-search-ai-top-row")
         }
     }
+
+    @MainActor
+    func testIOSEditMessageSheetPrefillsOriginalText() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchEnvironment["DOKI_UI_TESTING"] = "1"
+        app.launchEnvironment["DOKI_TEST_CREDENTIAL_NAMESPACE"] = "ai-edit-sheet-check"
+        app.launchArguments = [
+            "--demo-fixtures", "--demo-skip-auth", "--demo-light",
+            "--demo-open-ai-chat", "--demo-ai-sample-messages", "--demo-ai-related-cards"
+        ]
+        app.launch()
+        defer { app.terminate() }
+
+        XCTAssertTrue(
+            app.descendants(matching: .any)["ios-ai-chat-root"].waitForExistence(timeout: 15),
+            "AI chat root should appear"
+        )
+        let originalPrompt = "按本篇→续作→剧场版的顺序帮我梳理一下补番路线"
+        let userBubble = app.staticTexts[originalPrompt].firstMatch
+        XCTAssertTrue(userBubble.waitForExistence(timeout: 8), "Seeded user message bubble should appear")
+
+        userBubble.press(forDuration: 1.2)
+        let editMenuItem = app.buttons["编辑并重发"].firstMatch
+        XCTAssertTrue(editMenuItem.waitForExistence(timeout: 5), "Long-press context menu should offer 编辑并重发")
+        editMenuItem.tap()
+
+        let sheetNav = app.navigationBars["编辑并重发"].firstMatch
+        XCTAssertTrue(sheetNav.waitForExistence(timeout: 5), "Edit message sheet should present")
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5), "TextEditor should appear in edit sheet")
+        let editorValue = (editor.value as? String) ?? ""
+        XCTAssertEqual(
+            editorValue.trimmingCharacters(in: .whitespacesAndNewlines),
+            originalPrompt,
+            "Edit sheet TextEditor must be prefilled with original user message text"
+        )
+        let submitBtn = sheetNav.buttons["发送"].firstMatch
+        XCTAssertTrue(submitBtn.waitForExistence(timeout: 3), "Submit button should exist")
+        XCTAssertTrue(submitBtn.isEnabled, "Submit button must be enabled immediately for prefilled text")
+        snap("80-ios-edit-sheet-prefilled")
+
+        let cancelBtn = sheetNav.buttons["取消"].firstMatch
+        if cancelBtn.exists { cancelBtn.tap() }
+    }
 }

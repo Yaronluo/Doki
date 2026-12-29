@@ -15,6 +15,7 @@ import DokiAppCore
 struct SharedAIProcessSection: View {
     let reasoning: String
     let toolStatusNotes: [String]
+    var toolTraces: [AIToolTraceRecord] = []
     let activeToolStatus: String?
     let isStreaming: Bool
     let hasVisibleReply: Bool
@@ -22,17 +23,21 @@ struct SharedAIProcessSection: View {
     let scheme: ColorScheme
     let reduceMotion: Bool
     var onDarkPlayerSurface: Bool = false
+    var accessibilityID: String = "ai-reasoning-toggle"
 
-    private var hasReasoning: Bool { !reasoning.isEmpty }
+    private var hasReasoning: Bool { !reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var completedToolCount: Int {
+        !toolTraces.isEmpty ? toolTraces.count : toolStatusNotes.count
+    }
     private var hasExpandableDetails: Bool {
-        hasReasoning || !toolStatusNotes.isEmpty
+        hasReasoning || completedToolCount > 0
     }
     private var isActivelyRunningProcess: Bool {
         isStreaming && (activeToolStatus != nil || !hasVisibleReply)
     }
 
     private var summaryTitle: String {
-        let toolCount = toolStatusNotes.count
+        let toolCount = completedToolCount
         if let activeToolStatus, !activeToolStatus.isEmpty {
             if isExpanded && hasExpandableDetails {
                 return hasReasoning ? "深度思考与查询中" : "查询资料中"
@@ -71,7 +76,7 @@ struct SharedAIProcessSection: View {
                     headerLabel(showChevron: true)
                 }
                 .buttonStyle(SharedAIPressableStyle(pressedScale: 0.98))
-                .accessibilityIdentifier("ai-reasoning-toggle")
+                .accessibilityIdentifier(accessibilityID)
             } else {
                 headerLabel(showChevron: false)
             }
@@ -126,24 +131,69 @@ struct SharedAIProcessSection: View {
         .contentShape(Rectangle())
     }
 
+    private func formatDuration(_ ms: Int) -> String {
+        if ms >= 1000 {
+            return String(format: "%.1fs", Double(ms) / 1000.0)
+        }
+        return "\(max(1, ms))ms"
+    }
+
     private var expandedBody: some View {
-        let hasSteps = !toolStatusNotes.isEmpty || activeToolStatus != nil
+        let hasSteps = completedToolCount > 0 || activeToolStatus != nil
         let secondaryTone: Color = onDarkPlayerSurface ? Color.white.opacity(0.68) : .secondary
+        let tertiaryTone: Color = onDarkPlayerSurface ? Color.white.opacity(0.44) : .secondary.opacity(0.65)
         let activeTone: Color = onDarkPlayerSurface ? Color.white.opacity(0.88) : .primary.opacity(0.75)
 
         return VStack(alignment: .leading, spacing: 10) {
             if hasSteps {
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(toolStatusNotes.enumerated()), id: \.offset) { _, note in
-                        HStack(alignment: .firstTextBaseline, spacing: 7) {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(SharedAITheme.accent)
-                                .frame(width: 12)
-                            Text(note)
-                                .font(.caption)
-                                .foregroundStyle(secondaryTone)
-                                .fixedSize(horizontal: false, vertical: true)
+                    if !toolTraces.isEmpty {
+                        ForEach(toolTraces) { trace in
+                            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                                switch trace.status {
+                                case .succeeded:
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(SharedAITheme.accent)
+                                        .frame(width: 12)
+                                case .failed:
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(.orange)
+                                        .frame(width: 12)
+                                case .empty:
+                                    Image(systemName: "minus.circle")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundStyle(tertiaryTone)
+                                        .frame(width: 12)
+                                case .running:
+                                    SharedAIProcessPulseDot(tint: SharedAITheme.accent, size: 5.5)
+                                        .frame(width: 12)
+                                }
+                                Text(trace.summaryNote?.isEmpty == false ? trace.summaryNote! : trace.label)
+                                    .font(.caption)
+                                    .foregroundStyle(trace.status == .failed ? .orange : secondaryTone)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if let ms = trace.durationMs, ms > 0 {
+                                    Spacer(minLength: 6)
+                                    Text(formatDuration(ms))
+                                        .font(.system(size: 10).monospacedDigit())
+                                        .foregroundStyle(tertiaryTone)
+                                }
+                            }
+                        }
+                    } else {
+                        ForEach(Array(toolStatusNotes.enumerated()), id: \.offset) { _, note in
+                            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(SharedAITheme.accent)
+                                    .frame(width: 12)
+                                Text(note)
+                                    .font(.caption)
+                                    .foregroundStyle(secondaryTone)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     }
 

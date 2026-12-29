@@ -649,6 +649,124 @@ class SyncServerTests(unittest.TestCase):
         self.assertEqual(row["payload_json"], "{}")
         self.assertEqual(row["deleted_at_ms"], 3100)
 
+    def test_exclude_kinds_hides_api_key_secrets_and_returns_slot_names(self) -> None:
+        self._request(
+            "/v2/sync",
+            method="POST",
+            body={
+                "userKey": "bgm:77",
+                "preferences": {
+                    "sinceSeq": 0,
+                    "entries": [
+                        {
+                            "kind": "ai_settings",
+                            "recordKey": "global",
+                            "payload": {"activeProfileID": "profile-deepseek"},
+                            "updatedAtMs": 1000,
+                        },
+                        {
+                            "kind": "ai_api_key",
+                            "recordKey": "ai.key.profile-deepseek",
+                            "payload": {"account": "ai.key.profile-deepseek", "secret": "sk-do-not-leak"},
+                            "updatedAtMs": 1001,
+                        },
+                    ],
+                },
+            },
+        )
+        # Device with api key sync disabled sends excludeKinds: ["ai_api_key"].
+        status, res = self._request(
+            "/v2/sync",
+            method="POST",
+            body={
+                "userKey": "bgm:77",
+                "preferences": {
+                    "sinceSeq": 0,
+                    "entries": [],
+                    "deletions": [],
+                    "excludeKinds": ["ai_api_key"],
+                },
+            },
+        )
+        self.assertEqual(status, 200)
+        pref = res["preferences"]
+        returned_kinds = {e["kind"] for e in pref["entries"]}
+        self.assertNotIn("ai_api_key", returned_kinds)
+        self.assertIn("ai_settings", returned_kinds)
+        self.assertEqual(pref["remoteAPIKeyAccounts"], ["ai.key.profile-deepseek"])
+
+    def test_ai_timeline_meta_scrubs_old_messages_and_pagination_works(self) -> None:
+        # Push 3 AI messages at t=100, t=200, t=500
+        self._request(
+            "/v1/sync/preferences",
+            method="POST",
+            body={
+                "userKey": "bgm:88",
+                "sinceSeq": 0,
+                "entries": [
+                    {"kind": "ai_message", "recordKey": "m1", "payload": {"content": "old-1"}, "updatedAtMs": 100},
+                    {"kind": "ai_message", "recordKey": "m2", "payload": {"content": "old-2"}, "updatedAtMs": 200},
+                    {"kind": "ai_message", "recordKey": "m3", "payload": {"content": "keep-3"}, "updatedAtMs": 500},
+                ],
+            },
+        )
+        # Push ai_timeline_meta clearing <= 300
+        self._request(
+            "/v1/sync/preferences",
+            method="POST",
+            body={
+                "userKey": "bgm:88",
+                "sinceSeq": 3,
+                "entries": [
+                    {
+                        "kind": "ai_timeline_meta",
+                        "recordKey": "global",
+                        "payload": {"clearedBeforeMs": 300},
+                        "updatedAtMs": 400,
+                    }
+                ],
+            },
+        )
+        # m1 & m2 must be scrubbed on disk; m3 intact.
+        m1 = self.store._conn.execute(
+            "SELECT payload_json, deleted_at_ms FROM preference_records WHERE user_key = 'bgm:88' AND record_key = 'm1'"
+        ).fetchone()
+        m3 = self.store._conn.execute(
+            "SELECT payload_json, deleted_at_ms FROM preference_records WHERE user_key = 'bgm:88' AND record_key = 'm3'"
+        ).fetchone()
+        self.assertEqual(m1["payload_json"], "{}")
+        self.assertEqual(m1["deleted_at_ms"], 300)
+        self.assertIsNone(m3["deleted_at_ms"])
+
+        # Stale message at t=250 must not resurrect past clearedBeforeMs=300
+        _, stale_res = self._request(
+            "/v1/sync/preferences",
+            method="POST",
+            body={
+                "userKey": "bgm:88",
+                "sinceSeq": 999,
+                "entries": [
+                    {"kind": "ai_message", "recordKey": "m-stale", "payload": {"content": "nope"}, "updatedAtMs": 250}
+                ],
+            },
+        )
+        self.assertEqual(stale_res["accepted"], 0)
+
+        # Pagination with maxEntries=2 splits results cleanly with hasMore=True
+        _, page1 = self._request(
+            "/v1/sync/preferences",
+            method="POST",
+            body={"userKey": "bgm:88", "sinceSeq": 0, "entries": [], "deletions": [], "maxEntries": 2},
+        )
+        self.assertTrue(page1.get("hasMore"))
+        self.assertEqual(len(page1["entries"]) + len(page1["deletions"]), 2)
+        _, page2 = self._request(
+            "/v1/sync/preferences",
+            method="POST",
+            body={"userKey": "bgm:88", "sinceSeq": page1["serverSeq"], "entries": [], "deletions": [], "maxEntries": 10},
+        )
+        self.assertFalse(page2.get("hasMore", False))
+
 
 if __name__ == "__main__":
     unittest.main()

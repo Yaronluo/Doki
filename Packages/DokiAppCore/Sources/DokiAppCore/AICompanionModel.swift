@@ -18,6 +18,7 @@ public final class AIActiveStreamState {
     public var reasoningContent: String = ""
     public var activeToolStatus: String?
     public var toolStatusNotes: [String] = []
+    public var toolTraces: [AIToolTraceRecord] = []
     public var textUpdateTick: Int = 0
     public var reasoningUpdateTick: Int = 0
 
@@ -29,6 +30,7 @@ public final class AIActiveStreamState {
         self.reasoningContent = ""
         self.activeToolStatus = nil
         self.toolStatusNotes = []
+        self.toolTraces = []
         self.textUpdateTick = 0
         self.reasoningUpdateTick = 0
     }
@@ -38,12 +40,14 @@ public final class AIActiveStreamState {
             || !content.isEmpty
             || !reasoningContent.isEmpty
             || activeToolStatus != nil
-            || !toolStatusNotes.isEmpty else { return }
+            || !toolStatusNotes.isEmpty
+            || !toolTraces.isEmpty else { return }
         messageID = nil
         content = ""
         reasoningContent = ""
         activeToolStatus = nil
         toolStatusNotes = []
+        toolTraces = []
         textUpdateTick = 0
         reasoningUpdateTick = 0
     }
@@ -510,6 +514,7 @@ public final class AICompanionModel {
         if trimmed.isEmpty {
             credentialStore.clear(profile.keychainAccountName)
             credentialCache[profile.keychainAccountName] = .some(nil)
+            recordAPIKeyTimestamp(nil, forAccount: profile.keychainAccountName)
             credentialRevision &+= 1
             connectionTestGeneration &+= 1
             modelDiscoveryGeneration &+= 1
@@ -1042,7 +1047,9 @@ public final class AICompanionModel {
             )
             guard gen == translationGeneration else { return }
             persistChunk(results)
-            seasonTranslationAttemptedKeys.insert(batchKey)
+            if results.count >= pending.count {
+                seasonTranslationAttemptedKeys.insert(batchKey)
+            }
         } catch is CancellationError {
             // Cancelled cleanly.
         } catch let error as AIError where error == .cancelled {
@@ -1066,6 +1073,10 @@ public final class AICompanionModel {
 
     public func clearAllTranslationsCache() {
         translationGeneration &+= 1
+        userDBProvider().flush()
+        let existingKeys = userDBProvider()
+            .loadRecentAITranslations(limit: 2_000)
+            .map(\.syncRecordKey)
         userDBProvider().clearAllAITranslations()
         translationCache.removeAll()
         translationMissCache.removeAll()
@@ -1074,6 +1085,9 @@ public final class AICompanionModel {
         translationErrors.removeAll()
         showingOriginalTranslationKeys.removeAll()
         translationCacheRevision &+= 1
+        for recordKey in existingKeys {
+            emitSyncMutation(.translationDeleted(recordKey))
+        }
     }
 
     // MARK: - Batch 5: Local Bond Memories CRUD
@@ -1350,6 +1364,12 @@ public final class AICompanionModel {
         allEpisodes: [Episode],
         pageContext: AIPageContext
     ) {
+        guard allowProgressContext else {
+            let bubbleText = "前情回顾：无剧透开看导览"
+            let introPrompt = "用户开启了进度隐私保护，未共享具体观看集数。请仅基于《\(subject.title)》的公开基础设定与人物介绍做一段 1 分钟无剧透开看导览，严禁剧透任何后续剧情、反转或结局。"
+            sendMessage(introPrompt, displayText: bubbleText, pageContext: pageContext)
+            return
+        }
         // Exclude specials (OP/ED/PV/SP/总集篇 etc.) and only include regular earlier episodes.
         let prior = allEpisodes
             .filter { ep in
@@ -1360,11 +1380,12 @@ public final class AICompanionModel {
             .sorted { $0.sort < $1.sort }
             .suffix(6)
         let currentEpNumber = max(1, Int(currentEpisode.sort.rounded(.down)))
+        let spoilerRule = "【防剧透硬约束】用户目前正准备看第 \(currentEpNumber) 话，严禁剧透第 \(currentEpNumber) 话及之后的任何剧情、反转、结局或未登场角色。"
         let priorSummary: String
         let bubbleText: String
         if prior.isEmpty {
             bubbleText = "前情回顾：开看导览"
-            priorSummary = "用户即将观看《\(subject.title)》第 \(currentEpNumber) 集，还没有前作分集内容。请结合《\(subject.title)》的基础世界观设定做一段 1 分钟开看导览。"
+            priorSummary = "用户即将观看《\(subject.title)》第 \(currentEpNumber) 集，还没有前作分集内容。请结合《\(subject.title)》的基础世界观设定做一段 1 分钟开看导览。\n\(spoilerRule)"
         } else {
             let lines = prior.map { ep in
                 let syn = ep.synopsis.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1373,6 +1394,7 @@ public final class AICompanionModel {
             bubbleText = "前情回顾：看到第 \(currentEpNumber) 集之前"
             priorSummary = """
             请帮我快速回顾《\(subject.title)》到当前第 \(currentEpNumber) 话之前的前情提要（1 分钟读完，分 3 个要点）。
+            \(spoilerRule)
             已看前集资料：
             \(lines)
             """
@@ -1692,6 +1714,41 @@ public final class AICompanionModel {
         pruneRedundantTopicDividers(scope: scope)
     }
 
+    /// Edits a previous user message in place, discards all subsequent messages from the
+    /// timeline (memory, SQLite, and sync tombstones), and triggers a fresh assistant turn.
+    @discardableResult
+    public func editAndResendMessage(_ id: String, newText: String) -> Bool {
+        reloadForCurrentScopeIfNeeded()
+        guard let conversationID = activeConversationID else { return false }
+        let scope = currentScope()
+        hydratePendingMessageLoadIfNeeded(conversationID: conversationID, scope: scope)
+        guard let idx = messages.firstIndex(where: { $0.id == id && $0.role == .user }) else { return false }
+        let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || messages[idx].imageAttachment != nil else { return false }
+        guard isActiveProviderReady else {
+            lastChatError = "尚未配置当前 AI 模型凭据，请先在「设置 → 看板娘」完成配置。"
+            return false
+        }
+        if isStreaming {
+            stopStreaming()
+        }
+        if idx + 1 < messages.count {
+            let tail = Array(messages[(idx + 1)...])
+            messages.removeSubrange((idx + 1)...)
+            for dropped in tail {
+                userDBProvider().deleteAIMessage(id: dropped.id, scope: scope)
+                emitSyncMutation(.messageDeleted(dropped.id))
+            }
+        }
+        messages[idx].content = trimmed.isEmpty ? "帮我看看这张图片里的内容" : trimmed
+        messages[idx].displayContent = nil
+        messages[idx].createdAt = .now
+        persistMessage(messages[idx], scope: scope)
+        lastChatError = nil
+        startAssistantTurn(conversationID: conversationID, scope: scope, pageContext: activePageContext)
+        return true
+    }
+
     /// Returns the watch-along slice of the unified timeline belonging to a specific anime.
     public func playerMessages(forSubjectID subjectID: String) -> [AIMessageRecord] {
         messages.filter { msg in
@@ -1956,7 +2013,21 @@ public final class AICompanionModel {
                     resetsModelContext: true
                 )
             }
-        } else if isTimeGap {
+        } else if case .broadcast(_, let dateLabel, _) = effectiveContext {
+            let label = "关于\(dateLabel)放送"
+            let latestDividerLabel = messages.last(where: { $0.isTopicDivider })?.content
+            if latestDividerLabel != label || isTimeGap {
+                newDivider = AIMessageRecord(
+                    conversationID: conversationID,
+                    role: .system,
+                    content: label,
+                    state: .completed,
+                    createdAt: now.addingTimeInterval(-0.001),
+                    topicDividerKind: .contextSwitch,
+                    resetsModelContext: true
+                )
+            }
+        } else if isTimeGap || lastReal.isPlayerMessage == true || lastReal.contextSubjectID != nil {
             newDivider = AIMessageRecord(
                 conversationID: conversationID,
                 role: .system,
@@ -2280,6 +2351,20 @@ public final class AICompanionModel {
             let removed = messages.removeLast()
             userDBProvider().deleteAIMessage(id: removed.id, scope: scope)
         }
+        // If a stray context-breaking divider sits at the very tail with no user turn after it,
+        // pop it so we don't dispatch an empty `workingMessages` array to the provider.
+        while let last = messages.last, last.breaksModelContext {
+            let removed = messages.removeLast()
+            userDBProvider().deleteAIMessage(id: removed.id, scope: scope)
+            emitSyncMutation(.messageDeleted(removed.id))
+        }
+        let activeSliceAfterReset: ArraySlice<AIMessageRecord> = {
+            if let lastReset = messages.lastIndex(where: { $0.breaksModelContext }) {
+                return messages[(lastReset + 1)...]
+            }
+            return messages[...]
+        }()
+        guard activeSliceAfterReset.contains(where: { $0.role == .user }) else { return }
         lastChatError = nil
         startAssistantTurn(conversationID: conversationID, scope: scope, pageContext: activePageContext)
     }
@@ -2492,24 +2577,38 @@ public final class AICompanionModel {
         let key = apiKey(for: profile)
         let effectivePersona = activePersona
 
+        let tools: [AIToolDefinition] = (profile.providerKind != .appleFoundation && profile.currentModelDescriptor.supportsToolCalling)
+            ? (toolExecutor?.availableTools() ?? [])
+            : []
+
         let systemPrompt = effectivePersona.buildSystemPrompt(
             pageContext: pageContext,
             memories: memories,
-            allowProgressContext: allowProgressContext
+            allowProgressContext: allowProgressContext,
+            supportsToolCalling: !tools.isEmpty
         )
 
+        let maxHistoryChars = profile.providerKind == .appleFoundation ? 3_200 : 24_000
         var workingMessages = Self.buildWorkingMessages(
             from: messages,
-            maxHistoryCharacters: 24_000,
+            maxHistoryCharacters: maxHistoryChars,
             personaName: { [personas] id in
                 guard let id else { return "" }
                 return personas.first(where: { $0.id == id })?.name ?? ""
             }
         )
 
-        let tools: [AIToolDefinition] = (profile.providerKind != .appleFoundation && profile.currentModelDescriptor.supportsToolCalling)
-            ? (toolExecutor?.availableTools() ?? [])
-            : []
+        let hasLiveVisionImage = workingMessages.contains { msg in
+            msg.allImageAttachments.contains { !$0.base64Data.isEmpty }
+        }
+        let effectiveModelID: String = {
+            if profile.providerKind == .deepseek,
+               hasLiveVisionImage,
+               !profile.currentModelDescriptor.supportsVision {
+                return "deepseek-flash"
+            }
+            return profile.modelID
+        }()
 
         let assistantID = UUID().uuidString
         let turnMeta = Self.contextMetadata(for: pageContext)
@@ -2519,10 +2618,11 @@ public final class AICompanionModel {
             role: .assistant,
             content: "",
             reasoningContent: nil,
-            modelID: profile.modelID,
+            modelID: effectiveModelID,
             providerKind: profile.providerKind,
             personaID: effectivePersona.id,
             toolStatusNotes: [],
+            toolTraces: [],
             richCards: [],
             state: .streaming,
             createdAt: .now,
@@ -2547,17 +2647,22 @@ public final class AICompanionModel {
             guard let self else { return }
             var currentTargetMsgID = assistantID
             var collectedCards: [(round: Int, card: AIRichCard)] = []
+            var toolTraces: [AIToolTraceRecord] = []
+            var totalInputTokens = 0
+            var totalOutputTokens = 0
+            var hasUsage = false
             do {
                 var toolCallCache: [String: AIToolExecutionOutput] = [:]
                 var toolNotes: [String] = []
                 var hasToolHistory = false
                 var clearedFillerText: String?
+                var memoryWritesThisTurn = 0
 
                 for round in 0..<Self.maxToolRounds {
                     try Task.checkCancellation()
                     let isFinalRound = round == Self.maxToolRounds - 1
                     let roundSystemPrompt = isFinalRound && hasToolHistory
-                        ? systemPrompt + "\n【系统提示】工具信息已收集完毕，请直接整合以上工具结果用自然语言完整回复用户，不要再调用新工具。"
+                        ? systemPrompt + "\n【系统提示】工具信息已收集完毕，本轮禁止再调用工具或输出任何工具调用标签（包括 DSML/XML/JSON 调用块），请直接用自然语言整合以上工具结果完整回复用户。"
                         : systemPrompt
                     // Keep `tools` present whenever tool_use/tool_result history exists (DeepSeek, OpenAI,
                     // Anthropic & Gemini all expect consistent tool schemas across a tool loop) and use
@@ -2581,6 +2686,7 @@ public final class AICompanionModel {
                     var roundText = ""
                     var roundReasoning = ""
                     var roundReasoningSignature: String?
+                    var roundReasoningBlocks: [AIReasoningBlock] = []
                     var roundRedactedReasoning: [String] = []
                     var roundToolCalls: [AIToolCall] = []
                     let previousDisplayed = self.activeStream.messageID == assistantID
@@ -2617,6 +2723,8 @@ public final class AICompanionModel {
                             }
                         case .reasoningSignature(let sig):
                             roundReasoningSignature = (roundReasoningSignature ?? "") + sig
+                        case .reasoningBlock(let block):
+                            roundReasoningBlocks.append(block)
                         case .redactedReasoning(let data):
                             roundRedactedReasoning.append(data)
                         case .textDelta(let delta):
@@ -2634,7 +2742,11 @@ public final class AICompanionModel {
                             }
                         case .toolCall(let call):
                             roundToolCalls.append(call)
-                        case .usage, .finished:
+                        case .usage(let usage):
+                            hasUsage = true
+                            totalInputTokens += max(0, usage.inputTokens)
+                            totalOutputTokens += max(0, usage.outputTokens)
+                        case .finished:
                             break
                         }
                     }
@@ -2655,7 +2767,10 @@ public final class AICompanionModel {
                             let existing = self.messages[idx].content
                             if !existing.isEmpty, existing.hasSuffix(roundText) {
                                 clearedFillerText = roundText
-                                let trimmed = String(existing.dropLast(roundText.count))
+                                var trimmed = String(existing.dropLast(roundText.count))
+                                while trimmed.hasSuffix("\n") {
+                                    trimmed.removeLast()
+                                }
                                 self.messages[idx].content = trimmed
                                 if self.activeStream.messageID == assistantID {
                                     self.activeStream.content = trimmed
@@ -2666,14 +2781,15 @@ public final class AICompanionModel {
                     }
 
                     hasToolHistory = true
-                    // Preserve `roundReasoning` (+ signatures) so DeepSeek/Anthropic/Gemini thinking
-                    // multi-turn tool loops stay valid (no HTTP 400).
+                    // Preserve `roundReasoning` (+ per-block signatures) so DeepSeek/Anthropic/Gemini
+                    // thinking multi-turn tool loops stay valid (no HTTP 400).
                     workingMessages.append(
                         AIChatInputMessage(
                             role: .assistant,
                             text: roundText,
                             reasoningContent: roundReasoning.isEmpty ? nil : roundReasoning,
                             reasoningSignature: roundReasoningSignature,
+                            reasoningBlocks: roundReasoningBlocks,
                             redactedReasoningData: roundRedactedReasoning,
                             toolCalls: roundToolCalls
                         )
@@ -2701,9 +2817,23 @@ public final class AICompanionModel {
                     var cachedByCallID: [String: AIToolExecutionOutput] = [:]
                     var inRoundSeenKeys = Set<String>()
                     for call in roundToolCalls {
-                        let cacheable = call.name != "save_user_memory"
+                        if call.name == "save_user_memory" {
+                            if memoryWritesThisTurn >= 2 {
+                                cachedByCallID[call.id] = AIToolExecutionOutput(
+                                    toolCallID: call.id,
+                                    toolName: call.name,
+                                    content: #"{"skipped":true,"reason":"memory_write_limit_reached","hint":"单轮最多保存 2 条长期记忆，请合并后再记录。"}"#,
+                                    summaryNote: nil,
+                                    cards: []
+                                )
+                                continue
+                            }
+                            memoryWritesThisTurn += 1
+                            callsToRun.append(call)
+                            continue
+                        }
                         let cacheKey = Self.canonicalToolCallKey(name: call.name, argumentsJSON: call.argumentsJSON)
-                        if cacheable, let cached = toolCallCache[cacheKey] {
+                        if let cached = toolCallCache[cacheKey] {
                             cachedByCallID[call.id] = AIToolExecutionOutput(
                                 toolCallID: call.id,
                                 toolName: call.name,
@@ -2711,7 +2841,7 @@ public final class AICompanionModel {
                                 summaryNote: nil,
                                 cards: []
                             )
-                        } else if cacheable && !inRoundSeenKeys.insert(cacheKey).inserted {
+                        } else if !inRoundSeenKeys.insert(cacheKey).inserted {
                             // Duplicate identical call emitted twice in the same round: run once and reuse below.
                             continue
                         } else {
@@ -2719,7 +2849,7 @@ public final class AICompanionModel {
                         }
                     }
 
-                    let executedOutputs = await self.executeToolCallsConcurrently(
+                    let executedResults = await self.executeToolCallsConcurrently(
                         callsToRun,
                         allowLibrary: allowLibrary,
                         allowProgress: allowProgress,
@@ -2729,15 +2859,28 @@ public final class AICompanionModel {
                     guard gen == self.streamingGeneration else { return }
 
                     var executedByKey: [String: AIToolExecutionOutput] = [:]
-                    for (call, output) in zip(callsToRun, executedOutputs) {
+                    for (call, result) in zip(callsToRun, executedResults) {
+                        let output = result.output
+                        let traceStatus = Self.classifyToolTraceStatus(output: output)
+                        toolTraces.append(AIToolTraceRecord(
+                            id: call.id,
+                            toolName: call.name,
+                            label: Self.friendlyToolStatus(for: call.name),
+                            summaryNote: output.summaryNote,
+                            status: traceStatus,
+                            durationMs: result.durationMs
+                        ))
                         if call.name != "save_user_memory" {
+                            let skipCache = call.name == "web_search" && traceStatus != .succeeded
                             let cacheKey = Self.canonicalToolCallKey(name: call.name, argumentsJSON: call.argumentsJSON)
-                            toolCallCache[cacheKey] = output
+                            if !skipCache {
+                                toolCallCache[cacheKey] = output
+                            }
                             executedByKey[cacheKey] = output
                         }
                     }
 
-                    let executedByID = Dictionary(uniqueKeysWithValues: executedOutputs.map { ($0.toolCallID, $0) })
+                    let executedByID = Dictionary(uniqueKeysWithValues: executedResults.map { ($0.output.toolCallID, $0.output) })
                     let outputs: [AIToolExecutionOutput] = roundToolCalls.compactMap { call in
                         if let cached = cachedByCallID[call.id] { return cached }
                         if let ran = executedByID[call.id] { return ran }
@@ -2780,20 +2923,97 @@ public final class AICompanionModel {
                     self.pendingCollectedCards = collectedCards
                     if self.activeStream.messageID == assistantID {
                         self.activeStream.toolStatusNotes = toolNotes
+                        self.activeStream.toolTraces = toolTraces
                     }
                     if let idx = self.messages.firstIndex(where: { $0.id == assistantID }) {
                         // Stage rich cards until the written reply finishes so anime cards never
                         // pop in ahead of the assistant's text or jump while text streams above them.
                         self.messages[idx].toolStatusNotes = toolNotes
+                        self.messages[idx].toolTraces = toolTraces
                     }
                 }
 
                 self.flushPendingStreamBuffers(expectedGeneration: gen, expectedConversationID: conversationID)
                 guard gen == self.streamingGeneration else { return }
 
+                // If the model spent its final round emitting only leaked internal tool markup
+                // (e.g. DeepSeek DSML) after collecting valid tool results, run one clean no-tool
+                // synthesis fallback so the user receives a natural-language answer instead of
+                // empty/XML failure.
+                if hasToolHistory,
+                   let idx = self.messages.firstIndex(where: { $0.id == assistantID }) {
+                    let sanitized = AIProtocolMarkupSanitizer.stripInternalToolMarkup(self.messages[idx].content)
+                    if sanitized != self.messages[idx].content {
+                        self.messages[idx].content = sanitized
+                        if self.activeStream.messageID == assistantID {
+                            self.activeStream.content = sanitized
+                            self.activeStream.textUpdateTick &+= 1
+                        }
+                    }
+                    if sanitized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        let toolDigest = workingMessages
+                            .filter { $0.role == .tool }
+                            .suffix(6)
+                            .map { msg -> String in
+                                let name = msg.toolName ?? "tool"
+                                return "[\(name)] \(String(msg.text.prefix(1_200)))"
+                            }
+                            .joined(separator: "\n")
+                        var fallbackMessages = workingMessages.filter { $0.role != .tool && $0.toolCalls.isEmpty }
+                        if !toolDigest.isEmpty {
+                            fallbackMessages.append(
+                                AIChatInputMessage(
+                                    role: .user,
+                                    text: "【站内与联网工具已返回以下核实结果，工具调用已全部结束，禁止输出任何工具调用代码或 DSML 标签】\n\(toolDigest)\n\n请直接基于以上信息用自然语言回答用户刚才的问题。"
+                                )
+                            )
+                        }
+                        if !fallbackMessages.isEmpty {
+                            let fallbackRequest = AICompletionRequest(
+                                profile: profile,
+                                apiKey: key,
+                                systemPrompt: systemPrompt + "\n【系统提示】请直接用自然语言总结回复，严禁输出任何工具调用或 XML/DSML 标签。",
+                                messages: fallbackMessages,
+                                thinkingEnabled: false,
+                                tools: [],
+                                toolChoice: nil
+                            )
+                            for try await event in self.client.streamCompletion(fallbackRequest) {
+                                guard gen == self.streamingGeneration,
+                                      self.activeConversationID == conversationID else { return }
+                                switch event {
+                                case .textDelta(let delta) where !delta.isEmpty:
+                                    self.enqueueStreamDelta(
+                                        messageID: assistantID,
+                                        conversationID: conversationID,
+                                        generation: gen,
+                                        textDelta: delta,
+                                        needsRoundSeparator: false
+                                    )
+                                case .usage(let usage):
+                                    hasUsage = true
+                                    totalInputTokens += max(0, usage.inputTokens)
+                                    totalOutputTokens += max(0, usage.outputTokens)
+                                default:
+                                    break
+                                }
+                            }
+                            self.flushPendingStreamBuffers(expectedGeneration: gen, expectedConversationID: conversationID)
+                            guard gen == self.streamingGeneration else { return }
+                        }
+                    }
+                }
+
+                let turnUsage: AIUsage? = hasUsage
+                    ? AIUsage(inputTokens: totalInputTokens, outputTokens: totalOutputTokens)
+                    : nil
+
                 var primaryReplyText = ""
                 if let idx = self.messages.firstIndex(where: { $0.id == assistantID }) {
-                    var content = self.messages[idx].content
+                    var content = AIProtocolMarkupSanitizer.stripInternalToolMarkup(self.messages[idx].content)
+                    if content != self.messages[idx].content {
+                        self.messages[idx].content = content
+                    }
                     // If the model only emitted transitional filler before tools and never produced
                     // a final synthesis text, restore the filler rather than showing an empty bubble.
                     if content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -2809,6 +3029,8 @@ public final class AICompanionModel {
                         let failure = AIError.emptyResponse.localizedDescription
                         self.messages[idx].state = .failed(failure)
                         self.messages[idx].toolStatusNotes = toolNotes
+                        self.messages[idx].toolTraces = toolTraces
+                        self.messages[idx].usage = turnUsage
                         self.messages[idx].richCards = curatedCards
                         self.lastChatError = failure
                         self.persistMessage(self.messages[idx], scope: scope)
@@ -2823,6 +3045,8 @@ public final class AICompanionModel {
                     primaryReplyText = content
                     self.messages[idx].state = .completed
                     self.messages[idx].toolStatusNotes = toolNotes
+                    self.messages[idx].toolTraces = toolTraces
+                    self.messages[idx].usage = turnUsage
                     self.messages[idx].richCards = curatedCards
                     self.pendingCollectedCards.removeAll(keepingCapacity: false)
                     self.persistMessage(self.messages[idx], scope: scope)
@@ -2844,7 +3068,7 @@ public final class AICompanionModel {
                         conversationID: conversationID,
                         role: .assistant,
                         content: "",
-                        modelID: profile.modelID,
+                        modelID: effectiveModelID,
                         providerKind: profile.providerKind,
                         personaID: partner.id,
                         state: .streaming,
@@ -2858,7 +3082,8 @@ public final class AICompanionModel {
                     let teaPrompt = partner.buildSystemPrompt(
                         pageContext: pageContext,
                         memories: self.memories,
-                        allowProgressContext: self.allowProgressContext
+                        allowProgressContext: self.allowProgressContext,
+                        supportsToolCalling: false
                     ) + "\n【双角色茶话会模式】刚才「\(effectivePersona.name)」已经回复了用户。请你以「\(partner.name)」的口吻自然接话、吐槽或补充不同视角，保持简短有趣（2-4 句话），不要重复对方已经说过的信息。"
                     // Exclude the primary persona's just-finished reply (`assistantID`) from the
                     // partner's `assistant` history so the partner never mistakes it for its own
@@ -2870,7 +3095,7 @@ public final class AICompanionModel {
                     let partnerHistorySource = self.messages.filter { $0.id != partnerMsgID && $0.id != assistantID }
                     let cleanHistory = Self.buildWorkingMessages(
                         from: partnerHistorySource,
-                        maxHistoryCharacters: 24_000,
+                        maxHistoryCharacters: maxHistoryChars,
                         personaName: { [personas = self.personas] id in
                             guard let id else { return "" }
                             return personas.first(where: { $0.id == id })?.name ?? ""
@@ -2891,17 +3116,26 @@ public final class AICompanionModel {
                         tools: [],
                         webSearchEnabled: false
                     )
+                    var partnerUsage: AIUsage?
                     for try await event in self.client.streamCompletion(partnerReq) {
                         guard gen == self.streamingGeneration,
                               self.activeConversationID == conversationID else { return }
                         guard self.messages.contains(where: { $0.id == partnerMsgID }) else { return }
-                        if case .textDelta(let delta) = event, !delta.isEmpty {
+                        switch event {
+                        case .textDelta(let delta) where !delta.isEmpty:
                             self.enqueueStreamDelta(
                                 messageID: partnerMsgID,
                                 conversationID: conversationID,
                                 generation: gen,
                                 textDelta: delta
                             )
+                        case .usage(let u):
+                            partnerUsage = AIUsage(
+                                inputTokens: (partnerUsage?.inputTokens ?? 0) + max(0, u.inputTokens),
+                                outputTokens: (partnerUsage?.outputTokens ?? 0) + max(0, u.outputTokens)
+                            )
+                        default:
+                            break
                         }
                     }
                     self.flushPendingStreamBuffers(expectedGeneration: gen, expectedConversationID: conversationID)
@@ -2913,6 +3147,7 @@ public final class AICompanionModel {
                             self.messages.remove(at: pidx)
                         } else {
                             self.messages[pidx].state = .completed
+                            self.messages[pidx].usage = partnerUsage
                             self.persistMessage(self.messages[pidx], scope: scope)
                         }
                     }
@@ -2947,6 +3182,12 @@ public final class AICompanionModel {
                                 limit: 10
                             )
                         }
+                        if currentTargetMsgID == assistantID {
+                            self.messages[idx].toolTraces = toolTraces
+                            if hasUsage {
+                                self.messages[idx].usage = AIUsage(inputTokens: totalInputTokens, outputTokens: totalOutputTokens)
+                            }
+                        }
                         self.messages[idx].state = .cancelled
                         self.persistMessage(self.messages[idx], scope: scope)
                     } else {
@@ -2966,14 +3207,18 @@ public final class AICompanionModel {
                 let message = error.localizedDescription
                 self.lastChatError = message
                 if let idx = self.messages.firstIndex(where: { $0.id == currentTargetMsgID }) {
-                    if currentTargetMsgID == assistantID,
-                       self.messages[idx].richCards.isEmpty,
-                       !collectedCards.isEmpty {
-                        self.messages[idx].richCards = Self.selectRelevantCards(
-                            collectedCards,
-                            replyText: self.messages[idx].content,
-                            limit: 10
-                        )
+                    if currentTargetMsgID == assistantID {
+                        if self.messages[idx].richCards.isEmpty, !collectedCards.isEmpty {
+                            self.messages[idx].richCards = Self.selectRelevantCards(
+                                collectedCards,
+                                replyText: self.messages[idx].content,
+                                limit: 10
+                            )
+                        }
+                        self.messages[idx].toolTraces = toolTraces
+                        if hasUsage {
+                            self.messages[idx].usage = AIUsage(inputTokens: totalInputTokens, outputTokens: totalOutputTokens)
+                        }
                     }
                     self.messages[idx].state = .failed(message)
                     self.persistMessage(self.messages[idx], scope: scope)
@@ -3009,9 +3254,11 @@ public final class AICompanionModel {
         }
         let recentWindowStart = max(0, eligibleHistory.count - 6)
         var retainedImageIDs = Set<String>()
-        for msg in eligibleHistory[recentWindowStart...].reversed() where msg.role == .user && msg.imageAttachment != nil {
-            retainedImageIDs.insert(msg.id)
-            if retainedImageIDs.count >= 2 { break }
+        for msg in eligibleHistory[recentWindowStart...].reversed() where msg.role == .user {
+            if let att = msg.imageAttachment, !att.base64Data.isEmpty {
+                retainedImageIDs.insert(msg.id)
+                if retainedImageIDs.count >= 2 { break }
+            }
         }
         // Only attach `[已展示卡片: ...]` anchors to the latest 2 assistant turns so stale
         // cards from many turns ago do not pollute fresh topic reasoning.
@@ -3128,21 +3375,77 @@ public final class AICompanionModel {
         return result
     }
 
-    private func executeSingleTool(
+    private struct ToolRunOutcome: Sendable {
+        let output: AIToolExecutionOutput
+        let durationMs: Int
+    }
+
+    public static let perToolTimeoutSeconds: Double = 15
+
+    private func invokeToolExecutor(
         _ call: AIToolCall,
         allowLibrary: Bool,
         allowProgress: Bool,
         scope: String
-    ) async -> AIToolExecutionOutput {
-        guard !Task.isCancelled, let toolExecutor else {
-            return AIToolExecutionOutput(toolCallID: call.id, toolName: call.name, content: "{}")
+    ) async -> ToolRunOutcome {
+        let start = Date()
+        guard let executor = toolExecutor else {
+            return ToolRunOutcome(
+                output: AIToolExecutionOutput(toolCallID: call.id, toolName: call.name, content: "{}"),
+                durationMs: 0
+            )
         }
-        return await toolExecutor.execute(
+        let output = await executor.execute(
             call,
             allowLibrary: allowLibrary,
             allowProgress: allowProgress,
             scope: scope
         )
+        let elapsedMs = max(0, Int(Date().timeIntervalSince(start) * 1000))
+        return ToolRunOutcome(output: output, durationMs: elapsedMs)
+    }
+
+    private func executeSingleTool(
+        _ call: AIToolCall,
+        allowLibrary: Bool,
+        allowProgress: Bool,
+        scope: String
+    ) async -> ToolRunOutcome {
+        guard !Task.isCancelled, toolExecutor != nil else {
+            return ToolRunOutcome(
+                output: AIToolExecutionOutput(toolCallID: call.id, toolName: call.name, content: "{}"),
+                durationMs: 0
+            )
+        }
+        let timeoutSec = Self.perToolTimeoutSeconds
+        return await withTaskGroup(of: ToolRunOutcome?.self) { group in
+            group.addTask {
+                await self.invokeToolExecutor(
+                    call,
+                    allowLibrary: allowLibrary,
+                    allowProgress: allowProgress,
+                    scope: scope
+                )
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(timeoutSec))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            if let first {
+                return first
+            }
+            return ToolRunOutcome(
+                output: AIToolExecutionOutput(
+                    toolCallID: call.id,
+                    toolName: call.name,
+                    content: #"{"error":"tool_timeout","message":"工具查询超时，请尝试其他工具或直接基于已有信息回答。"}"#,
+                    summaryNote: "查询超时"
+                ),
+                durationMs: Int(timeoutSec * 1000)
+            )
+        }
     }
 
     private func executeToolCallsConcurrently(
@@ -3150,25 +3453,41 @@ public final class AICompanionModel {
         allowLibrary: Bool,
         allowProgress: Bool,
         scope: String
-    ) async -> [AIToolExecutionOutput] {
-        await withTaskGroup(of: (Int, AIToolExecutionOutput).self) { group in
+    ) async -> [ToolRunOutcome] {
+        await withTaskGroup(of: (Int, ToolRunOutcome).self) { group in
             for (index, call) in calls.enumerated() {
                 group.addTask {
-                    let output = await self.executeSingleTool(
+                    let result = await self.executeSingleTool(
                         call,
                         allowLibrary: allowLibrary,
                         allowProgress: allowProgress,
                         scope: scope
                     )
-                    return (index, output)
+                    return (index, result)
                 }
             }
-            var ordered = Array<AIToolExecutionOutput?>(repeating: nil, count: calls.count)
-            for await (index, output) in group {
-                ordered[index] = output
+            var ordered = Array<ToolRunOutcome?>(repeating: nil, count: calls.count)
+            for await (index, result) in group {
+                ordered[index] = result
             }
             return ordered.compactMap { $0 }
         }
+    }
+
+    private static func classifyToolTraceStatus(output: AIToolExecutionOutput) -> AIToolTraceRecord.Status {
+        let raw = output.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.contains("\"error\"") {
+            return .failed
+        }
+        if output.toolName == "web_search",
+           (raw.contains("\"results\":[]") || raw.contains("\"results\": []")) && !raw.contains("\"summary\"") {
+            return .empty
+        }
+        if let note = output.summaryNote,
+           note.contains("未找到") || note.contains("暂未返回") || note.contains("未授权") {
+            return .empty
+        }
+        return .succeeded
     }
 
     private func hydratePendingMessageLoadIfNeeded(conversationID: String, scope: String) {
@@ -3585,12 +3904,36 @@ public final class AICompanionModel {
 
         // Stage A: When high-information specialty cards exist (roadmap, cast overlap, watch report,
         // source doctor, source candidates, review draft), suppress redundant loose subject panels
-        // that merely echo the same titles underneath.
+        // (`.detail`/`.search`/`.library` echoes or IDs already inside the specialty card), while
+        // preserving distinct `.catalog`/`.recommendation`/`.broadcast` discovery lists.
         let hasSpecialty = survivors.contains { isSpecialtyCard($0.card) }
         if hasSpecialty {
+            var specialtyCoveredSubjectIDs = Set<String>()
+            for item in survivors {
+                switch item.card {
+                case .seriesRoadmap(let sr):
+                    for step in sr.steps { specialtyCoveredSubjectIDs.insert(step.id) }
+                case .castOverlap(let co):
+                    for ov in co.items {
+                        for w in ov.sharedWorks { specialtyCoveredSubjectIDs.insert(w.id) }
+                    }
+                case .reviewDraft(let rd):
+                    specialtyCoveredSubjectIDs.insert(rd.subjectID)
+                case .sourceDoctor(let sd):
+                    if let sid = sd.subjectID { specialtyCoveredSubjectIDs.insert(sid) }
+                default:
+                    break
+                }
+            }
             survivors.removeAll { item in
-                if case .subject = item.card { return true }
-                return false
+                guard case .subject(let s) = item.card else { return false }
+                if specialtyCoveredSubjectIDs.contains(s.id) { return true }
+                switch s.section {
+                case .catalog, .recommendation, .broadcast:
+                    return false
+                default:
+                    return true
+                }
             }
         }
 
@@ -3654,6 +3997,9 @@ public final class AICompanionModel {
                 case .subject(var s):
                     if s.section == .credit && SubjectSearch.key(s.groupLabel ?? "") == ownerKey {
                         consolidated.append(item)
+                    } else if s.section == .catalog || s.section == .recommendation || s.section == .broadcast {
+                        // Preserve distinct discovery/recommendation/broadcast lists from multi-intent turns.
+                        consolidated.append(item)
                     } else if mentionedIDs.contains(item.card.id) && s.section != .library {
                         // Fold mentioned detail/search works into the same person archive card.
                         s.section = .credit
@@ -3694,6 +4040,9 @@ public final class AICompanionModel {
                     consolidated.append(item)
                 case .subject(var s):
                     if s.section == .studio && SubjectSearch.key(s.groupLabel ?? "") == ownerKey {
+                        consolidated.append(item)
+                    } else if s.section == .catalog || s.section == .recommendation || s.section == .broadcast {
+                        // Preserve distinct discovery/recommendation/broadcast lists from multi-intent turns.
                         consolidated.append(item)
                     } else if mentionedIDs.contains(item.card.id) {
                         s.section = .studio
@@ -3953,7 +4302,7 @@ public final class AICompanionModel {
         guard !trimmed.isEmpty else {
             return AISearchExpansion(summary: nil, candidates: [])
         }
-        let cacheKey = "\(scope.rawValue)|\(SubjectSearch.key(trimmed))"
+        let cacheKey = "v\(AISearchExpanderService.promptVersion)|\(scope.rawValue)|\(SubjectSearch.key(trimmed))"
         let now = Date()
         if !force,
            let cached = aiSearchCache[cacheKey],
@@ -4130,12 +4479,21 @@ public final class AICompanionModel {
             profiles = merged
         }
         var targetProfileID = remote.activeProfileID
-        #if os(tvOS)
-        if let chosen = profiles.first(where: { $0.id == targetProfileID }),
-           chosen.providerKind == .appleFoundation {
-            targetProfileID = profiles.first(where: { $0.providerKind != .appleFoundation })?.id ?? activeProfileID
+        if let chosen = profiles.first(where: { $0.id == targetProfileID }) {
+            #if os(tvOS)
+            if chosen.providerKind == .appleFoundation {
+                targetProfileID = profiles.first(where: { $0.providerKind != .appleFoundation })?.id ?? activeProfileID
+            }
+            #endif
+            // Never let a Mac/remote device's loopback Ollama endpoint (`localhost`/`127.0.0.1`)
+            // hijack this device's active profile when another profile is already active locally.
+            if chosen.providerKind == .ollama,
+               targetProfileID != activeProfileID,
+               let host = URL(string: chosen.baseURL)?.host?.lowercased(),
+               host == "localhost" || host == "127.0.0.1" || host == "::1" {
+                targetProfileID = activeProfileID
+            }
         }
-        #endif
         if profiles.contains(where: { $0.id == targetProfileID }) {
             activeProfileID = targetProfileID
         }
@@ -4341,6 +4699,22 @@ public final class AICompanionModel {
                 }
                 return lhs.id < rhs.id
             }
+            // Deduplicate adjacent identical topic dividers produced when two devices
+            // independently switch into the same context around the same time.
+            var deduped: [AIMessageRecord] = []
+            deduped.reserveCapacity(messages.count)
+            for msg in messages {
+                if msg.isTopicDivider,
+                   let prev = deduped.last,
+                   prev.isTopicDivider,
+                   prev.topicDividerKind == msg.topicDividerKind,
+                   prev.content == msg.content,
+                   prev.contextSubjectID == msg.contextSubjectID {
+                    continue
+                }
+                deduped.append(msg)
+            }
+            messages = deduped
         }
         persistMessage(incoming, scope: scope)
     }

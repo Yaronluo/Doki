@@ -648,15 +648,21 @@ public struct UnifiedSyncPreferencesPartDTO: Codable, Sendable {
     public let sinceSeq: Int
     public let entries: [PreferenceSyncEntryDTO]
     public let deletions: [PreferenceSyncDeletionDTO]
+    public let excludeKinds: [String]?
+    public let maxEntries: Int?
 
     public init(
         sinceSeq: Int,
         entries: [PreferenceSyncEntryDTO],
-        deletions: [PreferenceSyncDeletionDTO]
+        deletions: [PreferenceSyncDeletionDTO],
+        excludeKinds: [String]? = nil,
+        maxEntries: Int? = nil
     ) {
         self.sinceSeq = sinceSeq
         self.entries = entries
         self.deletions = deletions
+        self.excludeKinds = excludeKinds
+        self.maxEntries = maxEntries
     }
 }
 
@@ -716,8 +722,8 @@ public actor ProgressSyncClient {
             let config = URLSessionConfiguration.ephemeral
             config.httpShouldSetCookies = false
             config.httpCookieStorage = nil
-            config.timeoutIntervalForRequest = 8
-            config.timeoutIntervalForResource = 12
+            config.timeoutIntervalForRequest = 10
+            config.timeoutIntervalForResource = 25
             let session = URLSession(configuration: config)
             self.transport = session
             self.ownedSession = session
@@ -820,7 +826,9 @@ public actor ProgressSyncClient {
                         updatedAtMs: ProgressSyncMerger.milliseconds(from: $0.updatedAt)
                     )
                 },
-                deletions: snap.deletions.map(PreferenceSyncDeletionDTO.init(deletion:))
+                deletions: snap.deletions.map(PreferenceSyncDeletionDTO.init(deletion:)),
+                excludeKinds: snap.excludeKinds,
+                maxEntries: snap.maxEntries
             )
         }
         let body = UnifiedSyncRequestDTO(userKey: userKey, progress: progressPart, preferences: prefPart)
@@ -890,7 +898,8 @@ public actor ProgressSyncClient {
         userKey: String,
         progressSinceSeq: Int?,
         preferencesSinceSeq: Int?,
-        expectedServerID: String? = nil
+        expectedServerID: String? = nil,
+        excludePreferenceKinds: [String]? = nil
     ) async throws -> UnifiedSyncResponseDTO {
         let candidates = configuration.candidateBaseURLs
         guard !candidates.isEmpty else { throw ProgressSyncError.invalidConfiguration }
@@ -907,6 +916,9 @@ public actor ProgressSyncClient {
                 }
                 if let preferencesSinceSeq {
                     items.append(URLQueryItem(name: "preferences_since_seq", value: String(preferencesSinceSeq)))
+                }
+                if let excludePreferenceKinds, !excludePreferenceKinds.isEmpty {
+                    items.append(URLQueryItem(name: "exclude_kinds", value: excludePreferenceKinds.joined(separator: ",")))
                 }
                 components.queryItems = items
                 var req = URLRequest(url: components.url!)

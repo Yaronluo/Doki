@@ -955,13 +955,27 @@ struct IOSPlayerScreen: View {
                 VStack {
                     HStack {
                         Spacer()
-                        IOSPlayerWatchAlongBubble(cue: cue) {
-                            watchAlongDismissTask?.cancel()
-                            watchAlongDismissTask = nil
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                activeWatchAlongCue = nil
+                        IOSPlayerWatchAlongBubble(
+                            cue: cue,
+                            onTap: {
+                                watchAlongDismissTask?.cancel()
+                                watchAlongDismissTask = nil
+                                if aiCompanionDraft.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    aiCompanionDraft.inputText = "聊聊你刚才说的「\(cue.text)」"
+                                }
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    activeWatchAlongCue = nil
+                                    showAICompanion = true
+                                }
+                            },
+                            onDismiss: {
+                                watchAlongDismissTask?.cancel()
+                                watchAlongDismissTask = nil
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    activeWatchAlongCue = nil
+                                }
                             }
-                        }
+                        )
                     }
                     .padding(.top, showControls ? (topSafeInset + 64) : (topSafeInset + 48))
                     .padding(.trailing, max(16, horizontalSafeInset + 8))

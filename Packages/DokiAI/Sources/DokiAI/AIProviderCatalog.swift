@@ -444,7 +444,7 @@ public enum AIProviderKind: String, Codable, Sendable, CaseIterable, Identifiabl
                 AIModelDescriptor(
                     id: "apple-system-language-model",
                     displayName: "Apple 端侧系统语言模型",
-                    contextWindow: 32_000,
+                    contextWindow: 4_096,
                     supportsVision: false,
                     supportsNativeWebSearch: false,
                     supportsThinking: false,

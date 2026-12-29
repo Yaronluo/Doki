@@ -50,8 +50,13 @@ struct TVPlayerAIGuidePanel: View {
         }
     }
 
+    private enum FocusTarget: Hashable {
+        case preset(Preset)
+        case stop
+    }
+
     @State private var selectedPreset: Preset? = nil
-    @FocusState private var focusedPreset: Preset?
+    @FocusState private var focusedTarget: FocusTarget?
 
     private var ai: AICompanionModel { data.model.ai }
 
@@ -68,7 +73,11 @@ struct TVPlayerAIGuidePanel: View {
     }
 
     private var latestReplyMessage: AIMessageRecord? {
-        ai.playerMessages(forSubjectID: data.subject.id).last { $0.role == .assistant }
+        let epScoped = ai.playerMessages(forSubjectID: data.subject.id)
+        return epScoped.last(where: {
+            $0.role == .assistant
+                && ($0.contextEpisodeLabel == nil || $0.contextEpisodeLabel == data.episodeLabel)
+        })
     }
 
     private var activeAnswerText: String {
@@ -110,10 +119,39 @@ struct TVPlayerAIGuidePanel: View {
                         .font(.system(size: 23, weight: .bold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
+                    Spacer(minLength: 6)
+                    if ai.isStreaming {
+                        let isStopFocused = focusedTarget == .stop
+                        Button {
+                            ai.stopStreaming()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "stop.circle.fill")
+                                    .font(.system(size: 15, weight: .semibold))
+                                Text("停止")
+                                    .font(.system(size: 16, weight: .semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .frame(height: 34)
+                            .background(Color.red.opacity(isStopFocused ? 0.95 : 0.78), in: Capsule())
+                            .overlay {
+                                Capsule()
+                                    .strokeBorder(isStopFocused ? Color.white.opacity(0.95) : Color.clear, lineWidth: 2)
+                            }
+                            .scaleEffect(isStopFocused ? 1.04 : 1.0)
+                            .animation(.easeOut(duration: 0.14), value: isStopFocused)
+                        }
+                        .buttonStyle(.plain)
+                        .focused($focusedTarget, equals: .stop)
+                        .accessibilityLabel("停止生成")
+                        .accessibilityIdentifier("tv-player-ai-stop")
+                    }
                 }
 
                 VStack(spacing: 8) {
                     ForEach(Preset.allCases) { preset in
+                        let isFocused = focusedTarget == .preset(preset)
                         Button {
                             trigger(preset)
                         } label: {
@@ -133,22 +171,22 @@ struct TVPlayerAIGuidePanel: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(
                                 selectedPreset == preset
-                                    ? DokiTheme.accent.opacity(focusedPreset == preset ? 0.62 : 0.42)
-                                    : Color.white.opacity(focusedPreset == preset ? 0.24 : 0.09),
+                                    ? DokiTheme.accent.opacity(isFocused ? 0.62 : 0.42)
+                                    : Color.white.opacity(isFocused ? 0.24 : 0.09),
                                 in: RoundedRectangle(cornerRadius: 14, style: .continuous)
                             )
                             .overlay {
                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                                     .strokeBorder(
-                                        focusedPreset == preset ? Color.white.opacity(0.92) : Color.clear,
+                                        isFocused ? Color.white.opacity(0.92) : Color.clear,
                                         lineWidth: 2
                                     )
                             }
-                            .scaleEffect(focusedPreset == preset ? 1.02 : 1.0)
-                            .animation(.easeOut(duration: 0.14), value: focusedPreset == preset)
+                            .scaleEffect(isFocused ? 1.02 : 1.0)
+                            .animation(.easeOut(duration: 0.14), value: isFocused)
                         }
                         .buttonStyle(.plain)
-                        .focused($focusedPreset, equals: preset)
+                        .focused($focusedTarget, equals: .preset(preset))
                         .disabled(!ai.isActiveProviderReady)
                         .accessibilityIdentifier("tv-player-ai-preset-\(preset.rawValue)")
                     }
@@ -246,23 +284,32 @@ struct TVPlayerAIGuidePanel: View {
         case .castAndStaff:
             ai.sendMessage(
                 "用简洁精炼的客厅大屏口吻（150字以内），无剧透介绍《\(data.subject.title)》\(data.episodeLabel) 的声优与制作看点",
+                displayText: "客厅导览：\(data.episodeLabel) 声优与制作看点",
                 pageContext: playerContext
             )
         case .roadmap:
             ai.sendMessage(
                 "用简洁精炼的条列方式（150字以内），说明《\(data.subject.title)》所属系列的推荐观看顺序",
+                displayText: "客厅导览：《\(data.subject.title)》系列观看顺序",
                 pageContext: playerContext
             )
         case .mood:
             ai.sendMessage(
                 "用轻松简短的一段话（120字以内），无剧透聊聊《\(data.subject.title)》看到 \(data.episodeLabel) 的观感与亮点",
+                displayText: "客厅导览：聊聊 \(data.episodeLabel) 氛围与亮点",
                 pageContext: playerContext
             )
         }
     }
 
     private func cleanedAnswer(_ raw: String) -> String {
-        raw
+        var text = AIInlineThinkTagSplitter.stripThinkTags(raw)
+        // Strip Markdown links `[label](url)` -> `label` for clean 10-foot reading.
+        if let regex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\([^\)]+\)"#) {
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            text = regex.stringByReplacingMatches(in: text, range: range, withTemplate: "$1")
+        }
+        return text
             .replacingOccurrences(of: "**", with: "")
             .replacingOccurrences(of: "### ", with: "")
             .replacingOccurrences(of: "## ", with: "")

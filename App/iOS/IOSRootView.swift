@@ -133,7 +133,8 @@ struct IOSRootView: View {
                     IOSCatalogView(
                         model: model,
                         zoomNamespace: catalogZoom,
-                        zoomCoordinator: catalogZoomCoordinator
+                        zoomCoordinator: catalogZoomCoordinator,
+                        onOpenAIChat: { aiOverlay.isPresented = true }
                     )
                     .iosBrowseDestinations(
                         model: model,
@@ -187,6 +188,7 @@ struct IOSRootView: View {
             #if os(iOS)
             .tabBarMinimizeBehavior(.onScrollDown)
             #endif
+            .accessibilityHidden(aiOverlay.isPresented)
             .environment(\.dokiPushRoute) { @MainActor route in
                 pushRouteOnActiveTab(route)
             }
@@ -600,7 +602,7 @@ private struct IOSAIChatOverlayHost: View {
             .presentationDetents([.medium, .large], selection: $overlay.contextSheetDetent)
             .presentationDragIndicator(.visible)
             .presentationBackground(.clear)
-            .presentationBackgroundInteraction(.enabled(upThrough: .large))
+            .presentationBackgroundInteraction(.enabled(upThrough: .medium))
             .environment(\.dokiOnPlayStarted) { @MainActor in
                 onPlayStarted()
             }

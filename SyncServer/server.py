@@ -722,11 +722,31 @@ class SyncStore:
         }
     )
 
+    @classmethod
+    def _parse_exclude_kinds(cls, raw: Any) -> set[str]:
+        if raw is None:
+            return set()
+        items: list[str] = []
+        if isinstance(raw, str):
+            items = [part.strip() for part in raw.split(",") if part.strip()]
+        elif isinstance(raw, list):
+            items = [item.strip() for item in raw if isinstance(item, str) and item.strip()]
+        return {k for k in items if k in cls.PREFERENCE_KINDS}
+
+    @staticmethod
+    def _parse_max_entries(raw: Any) -> int | None:
+        val = _opt_int(raw)
+        if val is None or val <= 0:
+            return None
+        return min(val, 2000)
+
     def pull_v2(
         self,
         user_key: str,
         progress_since_seq: int | None = None,
         preferences_since_seq: int | None = None,
+        exclude_kinds: set[str] | None = None,
+        max_entries: int | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             result: dict[str, Any] = {
@@ -737,7 +757,12 @@ class SyncStore:
             if progress_since_seq is not None:
                 result["progress"] = self._read_changes(user_key, progress_since_seq)
             if preferences_since_seq is not None:
-                result["preferences"] = self._read_preference_changes(user_key, preferences_since_seq)
+                result["preferences"] = self._read_preference_changes(
+                    user_key,
+                    preferences_since_seq,
+                    exclude_kinds=exclude_kinds,
+                    max_entries=max_entries,
+                )
             return result
 
     def sync_v2(
@@ -766,12 +791,45 @@ class SyncStore:
                     since_seq=preferences_req["since_seq"],
                     entries=preferences_req["entries"],
                     deletions=preferences_req["deletions"],
+                    exclude_kinds=preferences_req.get("exclude_kinds"),
+                    max_entries=preferences_req.get("max_entries"),
                 )
             return result
 
-    def pull_preferences(self, user_key: str, since_seq: int) -> dict[str, Any]:
+    def pull_preferences(
+        self,
+        user_key: str,
+        since_seq: int,
+        exclude_kinds: set[str] | None = None,
+        max_entries: int | None = None,
+    ) -> dict[str, Any]:
         with self._lock:
-            return self._read_preference_changes(user_key, since_seq)
+            return self._read_preference_changes(
+                user_key,
+                since_seq,
+                exclude_kinds=exclude_kinds,
+                max_entries=max_entries,
+            )
+
+    def _current_ai_timeline_clear_ms(self, user_key: str) -> int | None:
+        row = self._conn.execute(
+            """
+            SELECT payload_json FROM preference_records
+            WHERE user_key = ? AND kind = 'ai_timeline_meta' AND record_key = 'global' AND deleted_at_ms IS NULL
+            """,
+            (user_key,),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            payload = json.loads(row["payload_json"])
+        except Exception:
+            return None
+        if isinstance(payload, dict):
+            val = _opt_int(payload.get("clearedBeforeMs"))
+            if val is not None and val > 0:
+                return val
+        return None
 
     def push_and_pull_preferences(
         self,
@@ -779,6 +837,8 @@ class SyncStore:
         since_seq: int,
         entries: list[dict[str, Any]],
         deletions: list[dict[str, Any]],
+        exclude_kinds: set[str] | None = None,
+        max_entries: int | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
@@ -792,12 +852,21 @@ class SyncStore:
                     (user_key,),
                 ).fetchone()
                 next_seq = int(state_row["next_seq"])
+                timeline_clear_ms = self._current_ai_timeline_clear_ms(user_key)
+                accepted_timeline_clear_ms: int | None = None
 
                 for raw in entries:
                     parsed = self._parse_preference_entry(raw)
                     if parsed is None:
                         if isinstance(raw, dict) and isinstance(raw.get("kind"), str) and isinstance(raw.get("recordKey"), str):
                             rejected.add(raw["kind"] + "|" + raw["recordKey"])
+                        continue
+                    # Do not let stale AI chat messages resurrect past an active timeline clear watermark.
+                    if (
+                        parsed["kind"] == "ai_message"
+                        and timeline_clear_ms is not None
+                        and parsed["updated_at_ms"] <= timeline_clear_ms
+                    ):
                         continue
                     touched.add((parsed["kind"], parsed["record_key"]))
                     existing = self._conn.execute(
@@ -809,6 +878,7 @@ class SyncStore:
                         (user_key, parsed["kind"], parsed["record_key"]),
                     ).fetchone()
 
+                    did_accept_entry = False
                     if existing is None:
                         next_seq += 1
                         self._conn.execute(
@@ -828,33 +898,69 @@ class SyncStore:
                             ),
                         )
                         accepted += 1
-                        continue
-
-                    existing_deleted = existing["deleted_at_ms"]
-                    existing_updated = int(existing["updated_at_ms"])
-                    if existing_deleted is not None:
-                        if parsed["updated_at_ms"] <= int(existing_deleted):
+                        did_accept_entry = True
+                    else:
+                        existing_deleted = existing["deleted_at_ms"]
+                        existing_updated = int(existing["updated_at_ms"])
+                        if existing_deleted is not None:
+                            if parsed["updated_at_ms"] <= int(existing_deleted):
+                                continue
+                        elif parsed["updated_at_ms"] <= existing_updated:
                             continue
-                    elif parsed["updated_at_ms"] <= existing_updated:
-                        continue
 
-                    next_seq += 1
-                    self._conn.execute(
+                        next_seq += 1
+                        self._conn.execute(
+                            """
+                            UPDATE preference_records
+                            SET payload_json = ?, updated_at_ms = ?, deleted_at_ms = NULL, server_seq = ?
+                            WHERE user_key = ? AND kind = ? AND record_key = ?
+                            """,
+                            (
+                                parsed["payload_json"],
+                                parsed["updated_at_ms"],
+                                next_seq,
+                                user_key,
+                                parsed["kind"],
+                                parsed["record_key"],
+                            ),
+                        )
+                        accepted += 1
+                        did_accept_entry = True
+
+                    if did_accept_entry and parsed["kind"] == "ai_timeline_meta":
+                        try:
+                            meta_obj = json.loads(parsed["payload_json"])
+                        except Exception:
+                            meta_obj = None
+                        if isinstance(meta_obj, dict):
+                            cleared_ms = _opt_int(meta_obj.get("clearedBeforeMs"))
+                            if cleared_ms is not None and cleared_ms > 0:
+                                if timeline_clear_ms is None or cleared_ms > timeline_clear_ms:
+                                    timeline_clear_ms = cleared_ms
+                                if accepted_timeline_clear_ms is None or cleared_ms > accepted_timeline_clear_ms:
+                                    accepted_timeline_clear_ms = cleared_ms
+
+                # Server-side privacy scrub: once a timeline clear watermark is accepted, wipe
+                # payload_json for all older ai_message rows so cleared chat history never stays
+                # on disk or floods newly joined devices over the wire.
+                if accepted_timeline_clear_ms is not None:
+                    rows_to_scrub = self._conn.execute(
                         """
-                        UPDATE preference_records
-                        SET payload_json = ?, updated_at_ms = ?, deleted_at_ms = NULL, server_seq = ?
-                        WHERE user_key = ? AND kind = ? AND record_key = ?
+                        SELECT record_key FROM preference_records
+                        WHERE user_key = ? AND kind = 'ai_message' AND deleted_at_ms IS NULL AND updated_at_ms <= ?
                         """,
-                        (
-                            parsed["payload_json"],
-                            parsed["updated_at_ms"],
-                            next_seq,
-                            user_key,
-                            parsed["kind"],
-                            parsed["record_key"],
-                        ),
-                    )
-                    accepted += 1
+                        (user_key, accepted_timeline_clear_ms),
+                    ).fetchall()
+                    for scrub_row in rows_to_scrub:
+                        next_seq += 1
+                        self._conn.execute(
+                            """
+                            UPDATE preference_records
+                            SET payload_json = '{}', deleted_at_ms = ?, server_seq = ?
+                            WHERE user_key = ? AND kind = 'ai_message' AND record_key = ?
+                            """,
+                            (accepted_timeline_clear_ms, next_seq, user_key, scrub_row["record_key"]),
+                        )
 
                 for raw in deletions:
                     parsed_del = self._parse_preference_deletion(raw)
@@ -924,7 +1030,13 @@ class SyncStore:
                 self._conn.rollback()
                 raise
 
-            payload = self._read_preference_changes(user_key, since_seq, touched)
+            payload = self._read_preference_changes(
+                user_key,
+                since_seq,
+                touched,
+                exclude_kinds=exclude_kinds,
+                max_entries=max_entries,
+            )
             payload["accepted"] = accepted
             payload["rejectedKeys"] = sorted(rejected)
             return payload
@@ -936,13 +1048,19 @@ class SyncStore:
         )
 
     def _read_preference_changes(
-        self, user_key: str, since_seq: int, touched: set[tuple[str, str]] | None = None
+        self,
+        user_key: str,
+        since_seq: int,
+        touched: set[tuple[str, str]] | None = None,
+        exclude_kinds: set[str] | None = None,
+        max_entries: int | None = None,
     ) -> dict[str, Any]:
         state = self._conn.execute(
             "SELECT next_seq FROM preference_sync_state WHERE user_key = ?",
             (user_key,),
         ).fetchone()
         server_seq = int(state["next_seq"]) if state is not None else 0
+        excluded = exclude_kinds or set()
 
         rows = self._conn.execute(
             """
@@ -955,12 +1073,23 @@ class SyncStore:
 
         present = {(row["kind"], row["record_key"]) for row in rows}
         for kind, record_key in sorted((touched or set()) - present):
+            if kind in excluded:
+                continue
             row = self._conn.execute(
                 "SELECT * FROM preference_records WHERE user_key = ? AND kind = ? AND record_key = ?",
                 (user_key, kind, record_key),
             ).fetchone()
             if row is not None:
                 rows.append(row)
+
+        if excluded:
+            rows = [row for row in rows if row["kind"] not in excluded]
+
+        has_more = False
+        if max_entries is not None and max_entries > 0 and len(rows) > max_entries:
+            rows = rows[:max_entries]
+            server_seq = int(rows[-1]["server_seq"])
+            has_more = True
 
         entries: list[dict[str, Any]] = []
         deletions: list[dict[str, Any]] = []
@@ -987,13 +1116,26 @@ class SyncStore:
                     }
                 )
 
-        return {
+        result: dict[str, Any] = {
             "userKey": user_key,
             "serverID": self.server_id,
             "serverSeq": server_seq,
             "entries": entries,
             "deletions": deletions,
         }
+        if has_more:
+            result["hasMore"] = True
+        if "ai_api_key" in excluded:
+            key_rows = self._conn.execute(
+                """
+                SELECT record_key FROM preference_records
+                WHERE user_key = ? AND kind = 'ai_api_key' AND deleted_at_ms IS NULL
+                ORDER BY record_key ASC
+                """,
+                (user_key,),
+            ).fetchall()
+            result["remoteAPIKeyAccounts"] = [str(r["record_key"]) for r in key_rows]
+        return result
 
     def _parse_preference_entry(self, raw: Any) -> dict[str, Any] | None:
         if not isinstance(raw, dict):
@@ -1167,7 +1309,21 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
             except ValueError:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_since_seq"})
                 return
-            payload = self.server.store.pull_preferences(user_key, since_seq)  # type: ignore[attr-defined]
+            exclude_raw = (qs.get("exclude_kinds") or [""])[0]
+            exclude_kinds = SyncStore._parse_exclude_kinds(exclude_raw)
+            max_entries_raw = (qs.get("max_entries") or [""])[0].strip()
+            max_entries: int | None = None
+            if max_entries_raw:
+                try:
+                    max_entries = SyncStore._parse_max_entries(int(max_entries_raw))
+                except ValueError:
+                    max_entries = None
+            payload = self.server.store.pull_preferences(  # type: ignore[attr-defined]
+                user_key,
+                since_seq,
+                exclude_kinds=exclude_kinds,
+                max_entries=max_entries,
+            )
             self._send_json(HTTPStatus.OK, payload)
             return
 
@@ -1195,10 +1351,20 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
             except ValueError:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_since_seq"})
                 return
+            exclude_kinds = SyncStore._parse_exclude_kinds((qs.get("exclude_kinds") or [""])[0])
+            max_entries_raw = (qs.get("max_entries") or [""])[0].strip()
+            max_entries_v2: int | None = None
+            if max_entries_raw:
+                try:
+                    max_entries_v2 = SyncStore._parse_max_entries(int(max_entries_raw))
+                except ValueError:
+                    max_entries_v2 = None
             payload = self.server.store.pull_v2(  # type: ignore[attr-defined]
                 user_key=user_key,
                 progress_since_seq=progress_since,
                 preferences_since_seq=preferences_since,
+                exclude_kinds=exclude_kinds,
+                max_entries=max_entries_v2,
             )
             self._send_json(HTTPStatus.OK, payload)
             return
@@ -1290,6 +1456,8 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
                     "since_seq": pref_since if pref_since is not None and pref_since >= 0 else 0,
                     "entries": pref_entries,
                     "deletions": pref_deletions,
+                    "exclude_kinds": SyncStore._parse_exclude_kinds(raw_preferences.get("excludeKinds")),
+                    "max_entries": SyncStore._parse_max_entries(raw_preferences.get("maxEntries")),
                 }
             payload = self.server.store.sync_v2(  # type: ignore[attr-defined]
                 user_key=user_key,
@@ -1329,6 +1497,8 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
                 since_seq=since_seq,
                 entries=entries,
                 deletions=deletions,
+                exclude_kinds=SyncStore._parse_exclude_kinds(body.get("excludeKinds")),
+                max_entries=SyncStore._parse_max_entries(body.get("maxEntries")),
             )
             self._send_json(HTTPStatus.OK, payload)
             return

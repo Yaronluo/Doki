@@ -215,7 +215,7 @@ public final class AISearchExpanderService: Sendable {
     }
 
     private static func extractJSONObject(from raw: String) -> String {
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = AIInlineThinkTagSplitter.stripThinkTags(raw)
         if text.hasPrefix("```") {
             if let firstNewline = text.firstIndex(of: "\n") {
                 text = String(text[text.index(after: firstNewline)...])

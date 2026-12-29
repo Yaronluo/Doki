@@ -121,6 +121,7 @@ struct IOSCatalogView: View {
     @Bindable var model: AppModel
     var zoomNamespace: Namespace.ID
     var zoomCoordinator: IOSZoomCoordinator
+    var onOpenAIChat: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiPureBlackDark) private var pureBlack
@@ -316,6 +317,21 @@ struct IOSCatalogView: View {
         .navigationTitle("片库")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
+            if let onOpenAIChat {
+                ToolbarItem(placement: .topBarTrailing) {
+                    IOSAIToolbarButton(
+                        persona: model.ai.activePersona,
+                        isStreaming: model.ai.isStreaming,
+                        accessibilityLabel: "问看板娘",
+                        accessibilityIdentifier: "ios-catalog-open-ai",
+                        action: onOpenAIChat
+                    )
+                }
+                .sharedBackgroundVisibility(.hidden)
+
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            }
+
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
                     listMode.toggle()

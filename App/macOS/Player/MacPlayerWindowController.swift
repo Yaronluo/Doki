@@ -105,6 +105,7 @@ final class MacPlayerWindowController: NSObject, NSWindowDelegate {
         )
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
+        window.identifier = NSUserInterfaceItemIdentifier("doki-mac-player-window")
         window.isMovableByWindowBackground = true
         window.backgroundColor = .black
         window.appearance = NSAppearance(named: .darkAqua)

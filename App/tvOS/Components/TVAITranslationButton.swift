@@ -22,7 +22,7 @@ enum TVAITranslationHelper {
         return cached
     }
 
-    static func glossary(for subject: Subject) -> [AITranslationGlossaryEntry] {
+    static func glossary(for subject: Subject, characters: [CatalogCredit] = []) -> [AITranslationGlossaryEntry] {
         var entries: [AITranslationGlossaryEntry] = []
         if !subject.originalTitle.isEmpty && subject.originalTitle != subject.title {
             entries.append(AITranslationGlossaryEntry(source: subject.originalTitle, target: subject.title))
@@ -31,6 +31,20 @@ enum TVAITranslationHelper {
             for alias in aliases.prefix(6)
             where AITranslationLanguageDetector.needsTranslation(alias, shortTitleMode: true) && alias != subject.title {
                 entries.append(AITranslationGlossaryEntry(source: alias, target: subject.title))
+            }
+        }
+        var seenSources = Set(entries.map(\.source))
+        for credit in characters.prefix(12) {
+            let charName = credit.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !charName.isEmpty && seenSources.insert(charName).inserted {
+                let roleNote = credit.relation?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let target = roleNote.isEmpty ? charName : "\(charName)（\(roleNote)）"
+                entries.append(AITranslationGlossaryEntry(source: charName, target: target))
+            }
+            if let actorName = credit.actors?.first?.name.trimmingCharacters(in: .whitespacesAndNewlines),
+               !actorName.isEmpty,
+               seenSources.insert(actorName).inserted {
+                entries.append(AITranslationGlossaryEntry(source: actorName, target: actorName))
             }
         }
         return entries

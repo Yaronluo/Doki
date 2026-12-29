@@ -14,6 +14,7 @@ private struct AIToolCallAccumulator {
 
     private var openAIByIndex: [Int: Partial] = [:]
     private var anthropicByIndex: [Int: Partial] = [:]
+    private var anthropicThinkingByIndex: [Int: String] = [:]
     private var anthropicSignatureByIndex: [Int: String] = [:]
     private var responsesByItemID: [String: Partial] = [:]
     private var completedResponseItemIDs: Set<String> = []
@@ -31,8 +32,18 @@ private struct AIToolCallAccumulator {
             resolvedIndex = (openAIByIndex.keys.max() ?? -1) + 1
         } else if let lastKey = openAIByIndex.keys.max() {
             // Providers such as some Ollama/OneAPI proxies omit `index` (and often `id`):
-            // streamed name fragments and argument continuations belong to the latest call.
-            resolvedIndex = lastKey
+            // if the latest slot already holds a complete JSON object and a new tool name arrives,
+            // open a fresh slot instead of merging two distinct tool calls together.
+            if let existing = openAIByIndex[lastKey],
+               !existing.name.isEmpty,
+               !trimmedName.isEmpty,
+               trimmedName != existing.name,
+               !trimmedName.hasPrefix(existing.name),
+               Self.isCompleteJSONObject(existing.arguments) {
+                resolvedIndex = lastKey + 1
+            } else {
+                resolvedIndex = lastKey
+            }
         } else {
             resolvedIndex = 0
         }
@@ -52,6 +63,16 @@ private struct AIToolCallAccumulator {
         }
         if let argumentsDelta, !argumentsDelta.isEmpty { current.arguments += argumentsDelta }
         openAIByIndex[resolvedIndex] = current
+    }
+
+    private static func isCompleteJSONObject(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("{"), trimmed.hasSuffix("}"),
+              let data = trimmed.data(using: .utf8),
+              (try? JSONSerialization.jsonObject(with: data)) is [String: Any] else {
+            return false
+        }
+        return true
     }
 
     mutating func drainOpenAI() -> [AIToolCall] {
@@ -81,22 +102,31 @@ private struct AIToolCallAccumulator {
         return AIToolCall(id: item.id, name: item.name, argumentsJSON: args.isEmpty ? "{}" : args)
     }
 
+    mutating func appendAnthropicThinking(index: Int, delta: String) {
+        anthropicThinkingByIndex[index, default: ""] += delta
+    }
+
     mutating func appendAnthropicSignature(index: Int, delta: String) {
         anthropicSignatureByIndex[index, default: ""] += delta
     }
 
-    mutating func finishAnthropicSignature(index: Int) -> String? {
-        guard let sig = anthropicSignatureByIndex.removeValue(forKey: index), !sig.isEmpty else { return nil }
-        return sig
+    mutating func finishAnthropicThinkingBlock(index: Int) -> AIReasoningBlock? {
+        let thinking = anthropicThinkingByIndex.removeValue(forKey: index) ?? ""
+        guard let sig = anthropicSignatureByIndex.removeValue(forKey: index), !sig.isEmpty else {
+            return nil
+        }
+        return AIReasoningBlock(thinking: thinking, signature: sig)
     }
 
-    mutating func drainAnthropicSignatures() -> [String] {
-        let sigs = anthropicSignatureByIndex.keys.sorted().compactMap { key -> String? in
-            guard let sig = anthropicSignatureByIndex[key], !sig.isEmpty else { return nil }
-            return sig
+    mutating func drainAnthropicThinkingBlocks() -> [AIReasoningBlock] {
+        let keys = Set(anthropicSignatureByIndex.keys).union(anthropicThinkingByIndex.keys).sorted()
+        var blocks: [AIReasoningBlock] = []
+        for key in keys {
+            if let block = finishAnthropicThinkingBlock(index: key) {
+                blocks.append(block)
+            }
         }
-        anthropicSignatureByIndex.removeAll()
-        return sigs
+        return blocks
     }
 
     mutating func startResponseCall(itemID: String, callID: String, name: String) {
@@ -144,9 +174,117 @@ public final class AIProviderClient: Sendable {
     public static let anthropicAPIVersion = "2026-10-21"
 
     private let transport: any AIHTTPTransport
+    private let maxRetries: Int
+    private let retryBaseDelay: Duration
 
-    public init(transport: any AIHTTPTransport = URLSessionAIHTTPTransport()) {
+    public init(
+        transport: any AIHTTPTransport = URLSessionAIHTTPTransport(),
+        maxRetries: Int = 2,
+        retryBaseDelay: Duration = .milliseconds(450)
+    ) {
         self.transport = transport
+        self.maxRetries = max(0, maxRetries)
+        self.retryBaseDelay = retryBaseDelay
+    }
+
+    private static func isRetryableHTTPStatus(_ code: Int) -> Bool {
+        code == 429 || code == 500 || code == 502 || code == 503 || code == 504
+    }
+
+    private static func retryDelay(
+        attempt: Int,
+        baseDelay: Duration,
+        retryAfterHeader: String?
+    ) -> Duration {
+        if let raw = retryAfterHeader?.trimmingCharacters(in: .whitespacesAndNewlines),
+           let seconds = Double(raw), seconds > 0 {
+            return .milliseconds(Int(min(4.0, seconds) * 1000))
+        }
+        let scale = 1 << min(attempt, 3)
+        let baseMs = Double(baseDelay.components.seconds) * 1000.0
+            + Double(baseDelay.components.attoseconds) / 1_000_000_000_000_000.0
+        let totalMs = min(4000.0, max(0.0, baseMs * Double(scale)))
+        return .milliseconds(Int(totalMs.rounded()))
+    }
+
+    private func streamWithRetry(for urlRequest: URLRequest, secret: String?) async throws -> AIHTTPStreamResponse {
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            do {
+                let response = try await transport.stream(for: urlRequest)
+                if (200..<300).contains(response.statusCode) {
+                    return response
+                }
+                var errorBody = Data()
+                for try await chunk in response.chunks {
+                    errorBody.append(chunk)
+                    if errorBody.count > 16_384 { break }
+                }
+                if attempt < maxRetries, Self.isRetryableHTTPStatus(response.statusCode) {
+                    let delay = Self.retryDelay(
+                        attempt: attempt,
+                        baseDelay: retryBaseDelay,
+                        retryAfterHeader: response.headers["retry-after"]
+                    )
+                    attempt += 1
+                    if delay > .zero {
+                        try await Task.sleep(for: delay)
+                    }
+                    continue
+                }
+                let detail = Self.extractErrorDetail(from: errorBody, secret: secret)
+                throw AIError.httpStatus(response.statusCode, detail)
+            } catch let error as AIError {
+                if case .networkFailure = error, attempt < maxRetries {
+                    let delay = Self.retryDelay(attempt: attempt, baseDelay: retryBaseDelay, retryAfterHeader: nil)
+                    attempt += 1
+                    if delay > .zero {
+                        try await Task.sleep(for: delay)
+                    }
+                    continue
+                }
+                throw error
+            } catch is CancellationError {
+                throw AIError.cancelled
+            }
+        }
+    }
+
+    private func dataWithRetry(for urlRequest: URLRequest) async throws -> AIHTTPResponse {
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            do {
+                let response = try await transport.data(for: urlRequest)
+                if (200..<300).contains(response.statusCode)
+                    || attempt >= maxRetries
+                    || !Self.isRetryableHTTPStatus(response.statusCode) {
+                    return response
+                }
+                let delay = Self.retryDelay(
+                    attempt: attempt,
+                    baseDelay: retryBaseDelay,
+                    retryAfterHeader: response.headers["retry-after"]
+                )
+                attempt += 1
+                if delay > .zero {
+                    try await Task.sleep(for: delay)
+                }
+            } catch let error as AIError {
+                if case .networkFailure = error, attempt < maxRetries {
+                    let delay = Self.retryDelay(attempt: attempt, baseDelay: retryBaseDelay, retryAfterHeader: nil)
+                    attempt += 1
+                    if delay > .zero {
+                        try await Task.sleep(for: delay)
+                    }
+                    continue
+                }
+                throw error
+            } catch is CancellationError {
+                throw AIError.cancelled
+            }
+        }
     }
 
     // MARK: - Streaming Chat Completion
@@ -161,20 +299,10 @@ public final class AIProviderClient: Sendable {
             let task = Task {
                 do {
                     let urlRequest = try buildCompletionRequest(request)
-                    let response = try await transport.stream(for: urlRequest)
-
-                    guard (200..<300).contains(response.statusCode) else {
-                        var errorBody = Data()
-                        for try await chunk in response.chunks {
-                            errorBody.append(chunk)
-                            if errorBody.count > 16_384 { break }
-                        }
-                        let detail = Self.extractErrorDetail(from: errorBody, secret: request.apiKey)
-                        throw AIError.httpStatus(response.statusCode, detail)
-                    }
+                    let response = try await streamWithRetry(for: urlRequest, secret: request.apiKey)
 
                     // Some OpenAI-compatible gateways/proxies return HTTP 200 with `application/json`
-                    // (e.g. `{"error":{"message":"..."}}`) instead of `text/event-stream`.
+                    // (either an error JSON or a valid non-streaming completion payload).
                     let contentType = response.headers["content-type"]?.lowercased() ?? ""
                     if contentType.contains("application/json") && !contentType.contains("text/event-stream") {
                         var jsonBody = Data()
@@ -193,16 +321,80 @@ public final class AIProviderClient: Sendable {
                             let detail = Self.extractErrorDetail(from: jsonBody, secret: request.apiKey)
                             throw AIError.networkFailure(detail)
                         }
+                        if let fallbackEvents = try parseNonStreamingJSONFallback(jsonBody, format: format), !fallbackEvents.isEmpty {
+                            var emittedFallback = false
+                            for ev in fallbackEvents {
+                                switch ev {
+                                case .textDelta(let t) where !t.isEmpty:
+                                    emittedFallback = true
+                                    continuation.yield(ev)
+                                case .toolCall:
+                                    emittedFallback = true
+                                    continuation.yield(ev)
+                                case .reasoningDelta(let r) where !r.isEmpty:
+                                    continuation.yield(ev)
+                                case .reasoningSignature, .reasoningBlock, .redactedReasoning, .usage:
+                                    continuation.yield(ev)
+                                case .finished, .textDelta, .reasoningDelta:
+                                    break
+                                }
+                            }
+                            if emittedFallback {
+                                continuation.yield(.finished)
+                                continuation.finish()
+                                return
+                            }
+                        }
                         let fallbackDetail = Self.extractErrorDetail(from: jsonBody, secret: request.apiKey)
                         throw AIError.networkFailure(fallbackDetail.isEmpty ? "上游返回了非流式 JSON 响应" : fallbackDetail)
                     }
 
                     var parser = AISSEParser()
                     var toolAccumulator = AIToolCallAccumulator()
+                    var thinkSplitter = AIInlineThinkTagSplitter()
+                    var markupSanitizer = AIProtocolMarkupSanitizer()
                     var emittedOutput = false
                     var emittedReasoning = false
                     var reachedHardStreamEnd = false
                     var anthropicInputTokens = 0
+
+                    func emitSanitizedText(_ text: String) {
+                        let cleaned = markupSanitizer.feed(text)
+                        if !cleaned.isEmpty {
+                            emittedOutput = true
+                            continuation.yield(.textDelta(cleaned))
+                        }
+                    }
+
+                    func yieldProcessed(_ ev: AIStreamEvent) {
+                        switch ev {
+                        case .textDelta(let text) where !text.isEmpty:
+                            if format == .openAICompatible {
+                                for part in thinkSplitter.feed(text) where !part.text.isEmpty {
+                                    if part.isReasoning {
+                                        emittedReasoning = true
+                                        continuation.yield(.reasoningDelta(part.text))
+                                    } else {
+                                        emitSanitizedText(part.text)
+                                    }
+                                }
+                            } else {
+                                emitSanitizedText(text)
+                            }
+                        case .reasoningDelta(let text) where !text.isEmpty:
+                            emittedReasoning = true
+                            continuation.yield(ev)
+                        case .reasoningSignature, .reasoningBlock, .redactedReasoning:
+                            continuation.yield(ev)
+                        case .toolCall:
+                            emittedOutput = true
+                            continuation.yield(ev)
+                        case .usage:
+                            continuation.yield(ev)
+                        case .finished, .textDelta, .reasoningDelta:
+                            break
+                        }
+                    }
 
                     func handleSSE(_ sse: AISSEEvent) throws {
                         let parsed = try parseSSEEvent(
@@ -213,25 +405,7 @@ public final class AIProviderClient: Sendable {
                             anthropicInputTokens: &anthropicInputTokens
                         )
                         for ev in parsed.events {
-                            switch ev {
-                            case .textDelta(let text) where !text.isEmpty:
-                                emittedOutput = true
-                                continuation.yield(ev)
-                            case .reasoningDelta(let text) where !text.isEmpty:
-                                emittedReasoning = true
-                                continuation.yield(ev)
-                            case .reasoningSignature, .redactedReasoning:
-                                continuation.yield(ev)
-                            case .toolCall:
-                                emittedOutput = true
-                                continuation.yield(ev)
-                            case .usage:
-                                continuation.yield(ev)
-                            case .finished:
-                                break
-                            default:
-                                break
-                            }
+                            yieldProcessed(ev)
                         }
                         if parsed.hardEnd {
                             reachedHardStreamEnd = true
@@ -254,8 +428,25 @@ public final class AIProviderClient: Sendable {
                         }
                     }
 
-                    for pendingSig in toolAccumulator.drainAnthropicSignatures() {
-                        continuation.yield(.reasoningSignature(pendingSig))
+                    if format == .openAICompatible {
+                        for part in thinkSplitter.finish() where !part.text.isEmpty {
+                            if part.isReasoning {
+                                emittedReasoning = true
+                                continuation.yield(.reasoningDelta(part.text))
+                            } else {
+                                emitSanitizedText(part.text)
+                            }
+                        }
+                    }
+                    let trailingCleaned = markupSanitizer.finish()
+                    if !trailingCleaned.isEmpty {
+                        emittedOutput = true
+                        continuation.yield(.textDelta(trailingCleaned))
+                    }
+
+                    for pendingBlock in toolAccumulator.drainAnthropicThinkingBlocks() {
+                        continuation.yield(.reasoningBlock(pendingBlock))
+                        continuation.yield(.reasoningSignature(pendingBlock.signature))
                     }
                     for pendingCall in toolAccumulator.drainRemaining() {
                         emittedOutput = true
@@ -328,15 +519,30 @@ public final class AIProviderClient: Sendable {
             }
 
             if profile.providerKind.supportsModelDiscovery {
-                let models = try await fetchModels(profile: profile, apiKey: apiKey)
-                let elapsed = Self.elapsedMs(since: start)
-                let countText = models.isEmpty ? "接口可达" : "接口正常 · 已拉取 \(models.count) 个模型"
-                return AIConnectionCheckResult(
-                    ok: true,
-                    latencyMs: elapsed,
-                    detail: "\(countText) · \(elapsed) ms",
-                    discoveredModelCount: models.count
-                )
+                do {
+                    let models = try await fetchModels(profile: profile, apiKey: apiKey)
+                    let elapsed = Self.elapsedMs(since: start)
+                    let countText = models.isEmpty ? "接口可达" : "接口正常 · 已拉取 \(models.count) 个模型"
+                    return AIConnectionCheckResult(
+                        ok: true,
+                        latencyMs: elapsed,
+                        detail: "\(countText) · \(elapsed) ms",
+                        discoveredModelCount: models.count
+                    )
+                } catch let error as AIError {
+                    // Some gateways (e.g. Volcano Ark endpoint IDs or scoped proxies) disable GET /models
+                    // with 404/405 while chat completions work fine; avoid falsely failing the test.
+                    if case .httpStatus(let code, _) = error, (code == 404 || code == 405) {
+                        let elapsed = Self.elapsedMs(since: start)
+                        return AIConnectionCheckResult(
+                            ok: true,
+                            latencyMs: elapsed,
+                            detail: "接口可达（未开放模型列表接口，将使用手动/预设模型）· \(elapsed) ms",
+                            discoveredModelCount: 0
+                        )
+                    }
+                    throw error
+                }
             }
 
             let elapsed = Self.elapsedMs(since: start)
@@ -373,7 +579,7 @@ public final class AIProviderClient: Sendable {
         }
         try validateCredentialsAndEndpoint(profile: profile, apiKey: apiKey)
         let request = try buildModelsRequest(profile: profile, apiKey: apiKey)
-        let response = try await transport.data(for: request)
+        let response = try await dataWithRetry(for: request)
         guard (200..<300).contains(response.statusCode) else {
             let detail = Self.extractErrorDetail(from: response.body, secret: apiKey)
             throw AIError.httpStatus(response.statusCode, detail)
@@ -389,7 +595,9 @@ public final class AIProviderClient: Sendable {
         let modelID = req.profile.modelID.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawModel = modelID.isEmpty ? req.profile.providerKind.defaultModelID : modelID
         let currentDescriptor = req.profile.currentModelDescriptor
-        let hasImageAttachment = req.messages.contains { $0.role == .user && !$0.allImageAttachments.isEmpty }
+        let hasImageAttachment = req.messages.contains { msg in
+            msg.role == .user && msg.allImageAttachments.contains { !$0.base64Data.isEmpty }
+        }
         // Official DeepSeek rule: deepseek-v4-pro does not support Vision; auto-route image turns to deepseek-flash.
         let effectiveModel: String = {
             if hasImageAttachment, req.profile.providerKind == .deepseek, !currentDescriptor.supportsVision {
@@ -469,14 +677,15 @@ public final class AIProviderClient: Sendable {
                     payloadMessages.append(entry)
                 default:
                     let images = message.role == .user ? message.allImageAttachments : []
+                    let validVisionImages = images.filter { !$0.base64Data.isEmpty }
                     if !images.isEmpty {
                         let captionMergedText = Self.textWithImageCaptions(message.text, images: images)
-                        if effectiveSupportsVision {
+                        if effectiveSupportsVision && !validVisionImages.isEmpty {
                             var parts: [[String: Any]] = []
                             if !captionMergedText.isEmpty {
                                 parts.append(["type": "text", "text": captionMergedText])
                             }
-                            for image in images {
+                            for image in validVisionImages {
                                 let dataURL = "data:\(image.mimeType);base64,\(image.base64Data)"
                                 parts.append([
                                     "type": "image_url",
@@ -510,6 +719,12 @@ public final class AIProviderClient: Sendable {
                 "messages": payloadMessages,
                 "stream": true
             ]
+            switch req.profile.providerKind {
+            case .deepseek, .openrouter, .siliconflow, .qwen, .kimi, .grok, .ollama:
+                body["stream_options"] = ["include_usage": true]
+            default:
+                break
+            }
 
             var toolEntries: [[String: Any]] = req.tools.map { tool in
                 [
@@ -546,15 +761,23 @@ public final class AIProviderClient: Sendable {
                 body["thinking"] = [
                     "type": effectiveThinking ? "enabled" : "disabled"
                 ]
-            case .zhipu, .doubao:
+            case .zhipu, .doubao, .kimi:
                 if currentDescriptor.supportsThinking {
                     body["thinking"] = [
                         "type": effectiveThinking ? "enabled" : "disabled"
                     ]
                 }
-            case .qwen:
+            case .qwen, .siliconflow:
                 if currentDescriptor.supportsThinking {
                     body["enable_thinking"] = effectiveThinking
+                }
+            case .ollama:
+                if currentDescriptor.supportsThinking {
+                    body["think"] = effectiveThinking
+                }
+            case .openrouter:
+                if currentDescriptor.supportsThinking && !effectiveThinking {
+                    body["reasoning"] = ["enabled": false]
                 }
             default:
                 break
@@ -594,14 +817,15 @@ public final class AIProviderClient: Sendable {
                     }
                 default:
                     let images = message.role == .user ? message.allImageAttachments : []
+                    let validVisionImages = images.filter { !$0.base64Data.isEmpty }
                     if !images.isEmpty {
                         let captionMergedText = Self.textWithImageCaptions(message.text, images: images)
-                        if effectiveSupportsVision {
+                        if effectiveSupportsVision && !validVisionImages.isEmpty {
                             var parts: [[String: Any]] = []
                             if !captionMergedText.isEmpty {
                                 parts.append(["type": "input_text", "text": captionMergedText])
                             }
-                            for image in images {
+                            for image in validVisionImages {
                                 let dataURL = "data:\(image.mimeType);base64,\(image.base64Data)"
                                 parts.append([
                                     "type": "input_image",
@@ -658,10 +882,9 @@ public final class AIProviderClient: Sendable {
                 ]
             } else if currentDescriptor.supportsThinking {
                 // Reasoning-capable models still think by default on Responses API; lower effort
-                // for fast non-thinking tasks such as translation and watch-along cues.
+                // and omit reasoning summary for fast non-thinking tasks (translation, search, cues).
                 body["reasoning"] = [
-                    "effort": "low",
-                    "summary": "auto"
+                    "effort": "low"
                 ]
             }
             urlReq.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -707,8 +930,17 @@ public final class AIProviderClient: Sendable {
                 case .assistant where !msg.toolCalls.isEmpty:
                     var blocks: [[String: Any]] = []
                     // Anthropic requires a valid cryptographic `signature` on every echoed
-                    // `thinking` block; omit unsigned thinking blocks to avoid HTTP 400.
-                    if let sig = msg.reasoningSignature, !sig.isEmpty {
+                    // `thinking` block; echo each preserved block verbatim so multi-block turns
+                    // never concatenate or corrupt cryptographic signatures.
+                    if !msg.reasoningBlocks.isEmpty {
+                        for rb in msg.reasoningBlocks where !rb.signature.isEmpty {
+                            blocks.append([
+                                "type": "thinking",
+                                "thinking": rb.thinking,
+                                "signature": rb.signature
+                            ])
+                        }
+                    } else if let sig = msg.reasoningSignature, !sig.isEmpty {
                         blocks.append([
                             "type": "thinking",
                             "thinking": msg.reasoningContent ?? "",
@@ -735,11 +967,12 @@ public final class AIProviderClient: Sendable {
                     appendAnthropicMessage(role: "assistant", blocks: blocks)
                 default:
                     let images = msg.role == .user ? msg.allImageAttachments : []
+                    let validVisionImages = images.filter { !$0.base64Data.isEmpty }
                     if !images.isEmpty {
                         let captionMergedText = Self.textWithImageCaptions(msg.text, images: images)
-                        if effectiveSupportsVision {
+                        if effectiveSupportsVision && !validVisionImages.isEmpty {
                             var blocks: [[String: Any]] = []
-                            for image in images {
+                            for image in validVisionImages {
                                 blocks.append([
                                     "type": "image",
                                     "source": [
@@ -797,6 +1030,15 @@ public final class AIProviderClient: Sendable {
                 }
             }
             if effectiveThinking {
+                let budgetTokens: Int = switch req.profile.thinkingEffort {
+                case .low: 1024
+                case .medium: 2048
+                case .high: 4096
+                }
+                body["thinking"] = [
+                    "type": "enabled",
+                    "budget_tokens": budgetTokens
+                ]
                 body["output_config"] = [
                     "effort": req.profile.thinkingEffort.rawValue
                 ]
@@ -875,11 +1117,12 @@ public final class AIProviderClient: Sendable {
                     appendGeminiContent(role: "model", parts: parts)
                 default:
                     let images = msg.role == .user ? msg.allImageAttachments : []
+                    let validVisionImages = images.filter { !$0.base64Data.isEmpty }
                     if !images.isEmpty {
                         let captionMergedText = Self.textWithImageCaptions(msg.text, images: images)
-                        if effectiveSupportsVision {
+                        if effectiveSupportsVision && !validVisionImages.isEmpty {
                             var parts: [[String: Any]] = []
-                            for image in images {
+                            for image in validVisionImages {
                                 parts.append([
                                     "inlineData": [
                                         "mimeType": image.mimeType,
@@ -898,7 +1141,7 @@ public final class AIProviderClient: Sendable {
                     } else {
                         appendGeminiContent(
                             role: msg.role == .assistant ? "model" : "user",
-                            parts: [["text": msg.text]]
+                            parts: [["text": msg.text.isEmpty ? " " : msg.text]]
                         )
                     }
                 }
@@ -1249,7 +1492,7 @@ public final class AIProviderClient: Sendable {
             let hardEnd = ((json["type"] as? String) ?? sse.event) == "message_stop"
             return (evs, hardEnd)
         case .geminiGenerateContent:
-            return (parseGeminiJSON(json), false)
+            return (try parseGeminiJSON(json), false)
         case .appleFoundationModels:
             return ([], false)
         }
@@ -1421,6 +1664,9 @@ public final class AIProviderClient: Sendable {
             guard let delta = json["delta"] as? [String: Any] else { return [] }
             let deltaType = delta["type"] as? String
             if deltaType == "thinking_delta", let thinking = delta["thinking"] as? String, !thinking.isEmpty {
+                if let idx = json["index"] as? Int {
+                    accumulator.appendAnthropicThinking(index: idx, delta: thinking)
+                }
                 return [.reasoningDelta(thinking)]
             }
             if deltaType == "signature_delta", let signature = delta["signature"] as? String, !signature.isEmpty {
@@ -1441,8 +1687,9 @@ public final class AIProviderClient: Sendable {
         case "content_block_stop":
             var events: [AIStreamEvent] = []
             if let idx = json["index"] as? Int {
-                if let sig = accumulator.finishAnthropicSignature(index: idx) {
-                    events.append(.reasoningSignature(sig))
+                if let block = accumulator.finishAnthropicThinkingBlock(index: idx) {
+                    events.append(.reasoningBlock(block))
+                    events.append(.reasoningSignature(block.signature))
                 }
                 if let call = accumulator.finishAnthropic(index: idx) {
                     events.append(.toolCall(call))
@@ -1450,7 +1697,11 @@ public final class AIProviderClient: Sendable {
             }
             return events
         case "message_stop":
-            var events: [AIStreamEvent] = accumulator.drainAnthropicSignatures().map(AIStreamEvent.reasoningSignature)
+            var events: [AIStreamEvent] = []
+            for block in accumulator.drainAnthropicThinkingBlocks() {
+                events.append(.reasoningBlock(block))
+                events.append(.reasoningSignature(block.signature))
+            }
             events.append(contentsOf: accumulator.drainRemaining().map(AIStreamEvent.toolCall))
             events.append(.finished)
             return events
@@ -1460,18 +1711,18 @@ public final class AIProviderClient: Sendable {
         return []
     }
 
-    private func parseGeminiJSON(_ json: [String: Any]) -> [AIStreamEvent] {
+    private func parseGeminiJSON(_ json: [String: Any]) throws -> [AIStreamEvent] {
         var events: [AIStreamEvent] = []
-        // Surface safety/policy blocks instead of a generic "empty response".
+        var blockReason: String?
         if let feedback = json["promptFeedback"] as? [String: Any],
            let reason = feedback["blockReason"] as? String, !reason.isEmpty {
-            events.append(.textDelta("【Gemini 安全策略拦截】\(reason)"))
+            blockReason = reason
         }
         if let candidates = json["candidates"] as? [[String: Any]],
            let first = candidates.first {
             if let finishReason = first["finishReason"] as? String,
                ["SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"].contains(finishReason) {
-                events.append(.textDelta("【Gemini 响应被拦截：\(finishReason)】"))
+                blockReason = blockReason ?? finishReason
             }
             if let content = first["content"] as? [String: Any],
                let parts = content["parts"] as? [[String: Any]] {
@@ -1511,7 +1762,123 @@ public final class AIProviderClient: Sendable {
            let out = usage["candidatesTokenCount"] as? Int {
             events.append(.usage(AIUsage(inputTokens: prompt, outputTokens: out)))
         }
+        let hasSubstantiveOutput = events.contains {
+            switch $0 {
+            case .textDelta(let t) where !t.isEmpty: true
+            case .toolCall: true
+            default: false
+            }
+        }
+        if let blockReason, !hasSubstantiveOutput {
+            throw AIError.providerUnavailable("Gemini 安全策略拦截（\(blockReason)），请换种说法或重试。")
+        }
         return events
+    }
+
+    /// Parses valid non-streaming JSON responses returned by some proxies/gateways on HTTP 200
+    /// even when `stream: true` was requested.
+    private func parseNonStreamingJSONFallback(_ data: Data, format: AIProtocolFormat) throws -> [AIStreamEvent]? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        var events: [AIStreamEvent] = []
+        switch format {
+        case .openAICompatible:
+            if let choices = root["choices"] as? [[String: Any]],
+               let message = choices.first?["message"] as? [String: Any] {
+                if let reasoning = (message["reasoning_content"] as? String) ?? (message["reasoning"] as? String),
+                   !reasoning.isEmpty {
+                    events.append(.reasoningDelta(reasoning))
+                }
+                if let content = message["content"] as? String, !content.isEmpty {
+                    var splitter = AIInlineThinkTagSplitter()
+                    var parts = splitter.feed(content)
+                    parts.append(contentsOf: splitter.finish())
+                    for part in parts where !part.text.isEmpty {
+                        if part.isReasoning {
+                            events.append(.reasoningDelta(part.text))
+                        } else {
+                            let cleaned = AIProtocolMarkupSanitizer.stripInternalToolMarkup(part.text)
+                            if !cleaned.isEmpty {
+                                events.append(.textDelta(cleaned))
+                            }
+                        }
+                    }
+                }
+                if let toolCalls = message["tool_calls"] as? [[String: Any]] {
+                    for (idx, tc) in toolCalls.enumerated() {
+                        let id = (tc["id"] as? String) ?? "call_\(idx)"
+                        if let fn = tc["function"] as? [String: Any],
+                           let name = fn["name"] as? String, !name.isEmpty {
+                            let args = (fn["arguments"] as? String) ?? "{}"
+                            events.append(.toolCall(AIToolCall(id: id, name: name, argumentsJSON: args)))
+                        }
+                    }
+                }
+                if let usage = root["usage"] as? [String: Any],
+                   let prompt = usage["prompt_tokens"] as? Int,
+                   let completion = usage["completion_tokens"] as? Int {
+                    events.append(.usage(AIUsage(inputTokens: prompt, outputTokens: completion)))
+                }
+            }
+        case .anthropicMessages:
+            if let blocks = root["content"] as? [[String: Any]] {
+                for block in blocks {
+                    let kind = block["type"] as? String
+                    if kind == "thinking", let thinking = block["thinking"] as? String {
+                        if !thinking.isEmpty { events.append(.reasoningDelta(thinking)) }
+                        if let sig = block["signature"] as? String, !sig.isEmpty {
+                            events.append(.reasoningBlock(AIReasoningBlock(thinking: thinking, signature: sig)))
+                            events.append(.reasoningSignature(sig))
+                        }
+                    } else if kind == "redacted_thinking", let payload = block["data"] as? String, !payload.isEmpty {
+                        events.append(.redactedReasoning(payload))
+                    } else if kind == "text", let text = block["text"] as? String, !text.isEmpty {
+                        events.append(.textDelta(text))
+                    } else if kind == "tool_use",
+                              let id = block["id"] as? String,
+                              let name = block["name"] as? String {
+                        let argsStr: String
+                        if let inputObj = block["input"],
+                           JSONSerialization.isValidJSONObject(inputObj),
+                           let d = try? JSONSerialization.data(withJSONObject: inputObj) {
+                            argsStr = String(decoding: d, as: UTF8.self)
+                        } else {
+                            argsStr = "{}"
+                        }
+                        events.append(.toolCall(AIToolCall(id: id, name: name, argumentsJSON: argsStr)))
+                    }
+                }
+            }
+            if let usage = root["usage"] as? [String: Any],
+               let inp = usage["input_tokens"] as? Int,
+               let out = usage["output_tokens"] as? Int {
+                events.append(.usage(AIUsage(inputTokens: inp, outputTokens: out)))
+            }
+        case .geminiGenerateContent:
+            events = try parseGeminiJSON(root)
+        case .openAIResponses:
+            if let output = root["output"] as? [[String: Any]] {
+                for item in output {
+                    let kind = item["type"] as? String
+                    if kind == "message", let content = item["content"] as? [[String: Any]] {
+                        for part in content {
+                            if let text = part["text"] as? String, !text.isEmpty {
+                                events.append(.textDelta(text))
+                            }
+                        }
+                    } else if kind == "function_call",
+                              let name = item["name"] as? String {
+                        let callID = (item["call_id"] as? String) ?? (item["id"] as? String) ?? UUID().uuidString
+                        let args = (item["arguments"] as? String) ?? "{}"
+                        events.append(.toolCall(AIToolCall(id: callID, name: name, argumentsJSON: args)))
+                    }
+                }
+            }
+        case .appleFoundationModels:
+            return nil
+        }
+        return events.isEmpty ? nil : events
     }
 
     // MARK: - Models Response Parsing
@@ -1530,7 +1897,9 @@ public final class AIProviderClient: Sendable {
                 if AIModelDescriptor.isNonChatModelID(lowerID) { continue }
                 let displayName = (item["display_name"] as? String) ?? (item["name"] as? String) ?? id
                 let context = (item["context_length"] as? Int) ?? (item["context_window"] as? Int)
-                let modalities = (item["input_modalities"] as? [String]) ?? []
+                let modalities = (item["input_modalities"] as? [String])
+                    ?? ((item["architecture"] as? [String: Any])?["input_modalities"] as? [String])
+                    ?? []
                 let inferred = AIModelDescriptor.inferred(id: id, provider: provider)
                 let vision = modalities.isEmpty
                     ? inferred.supportsVision

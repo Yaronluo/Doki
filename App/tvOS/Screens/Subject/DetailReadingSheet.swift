@@ -17,6 +17,7 @@ struct DetailReadingSheet: View {
     var taglineOverride: String? = nil
     var episodeTitleOverride: String? = nil
     var episodeSynopsisOverride: String? = nil
+    var characters: [CatalogCredit] = []
     var ai: AICompanionModel? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
@@ -45,7 +46,7 @@ struct DetailReadingSheet: View {
                                     entityType: .subjectSynopsis,
                                     entityID: subject.id,
                                     sourceText: rawSynopsis,
-                                    glossary: TVAITranslationHelper.glossary(for: subject),
+                                    glossary: TVAITranslationHelper.glossary(for: subject, characters: characters),
                                     label: "AI 翻译简介"
                                 )
                             }

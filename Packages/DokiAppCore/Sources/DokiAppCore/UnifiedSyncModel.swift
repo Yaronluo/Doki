@@ -211,6 +211,7 @@ public extension AppModel {
 
         var currentReason = reason
         var conflictRetries = 0
+        var prefPaginationRounds = 0
         while true {
             progressSyncInFlight = true
             preferenceSyncInFlight = true
@@ -236,7 +237,9 @@ public extension AppModel {
             let prefSnap = PreferenceSyncMerger.makePushSnapshot(
                 userKey: userKey,
                 state: preferenceSyncState,
-                allLocal: collectLocalPreferenceEntries()
+                allLocal: collectLocalPreferenceEntries(),
+                excludeKinds: excludedPreferenceSyncKinds(),
+                maxEntries: 500
             )
 
             do {
@@ -307,9 +310,13 @@ public extension AppModel {
                 if let prefResp = unified.preferences {
                     applyPreferenceSyncResponse(userKey: userKey, snapshot: prefSnap, response: prefResp)
                     pulledPrefCount = prefResp.entries.count
+                    if prefResp.hasMore == true, prefPaginationRounds < 10 {
+                        prefPaginationRounds += 1
+                        pendingPreferenceSyncFollowUp = true
+                    }
                 }
 
-                if currentReason == .manual && !suppressToast {
+                if currentReason == .manual && !suppressToast && unified.preferences?.hasMore != true {
                     let err = progressSyncState.lastError ?? preferenceSyncState.lastError
                     showToast(err ?? pendingConflictMessage
                               ?? "已同步（拉取 \(pulledProgressCount) 条进度 · \(pulledPrefCount) 项偏好）")
@@ -373,6 +380,7 @@ public extension AppModel {
         let client = progressSyncClient
         let revision = homeSyncConfigurationRevision
 
+        let excludedKinds = excludedPreferenceSyncKinds()
         let fetchTask = Task<UnifiedSyncResponseDTO?, Never> {
             try? await client.pullV2(
                 configuration: config,
@@ -380,7 +388,8 @@ public extension AppModel {
                 userKey: userKey,
                 progressSinceSeq: progressSince,
                 preferencesSinceSeq: preferencesSince,
-                expectedServerID: expectedServerID
+                expectedServerID: expectedServerID,
+                excludePreferenceKinds: excludedKinds
             )
         }
         let timeoutTask = Task {

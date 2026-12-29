@@ -92,7 +92,7 @@ struct DokiAITests {
             case .reasoningDelta(let delta): reasoning += delta
             case .textDelta(let delta): text += delta
             case .usage(let u): usage = u
-            case .toolCall, .finished, .reasoningSignature, .redactedReasoning: break
+            case .toolCall, .finished, .reasoningSignature, .reasoningBlock, .redactedReasoning: break
             }
         }
 
@@ -1239,26 +1239,29 @@ struct DokiAITests {
         #expect(respCalls[0].name == "get_studio_works")
         #expect(respCalls[0].decodedArguments()["studio"] as? String == "MAPPA")
 
-        // Gemini safety block surfaces a message rather than empty response.
+        // Gemini safety block surfaces as an explicit providerUnavailable error so UI offers Retry
+        // and Tea Party partners never reply to an error banner.
         let gemBlocked = MockAIHTTPTransport(streamHandler: { _ in
             let sse = "data: {\"candidates\":[{\"finishReason\":\"SAFETY\"}],\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}\n\n"
             return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
                 c.yield(Data(sse.utf8)); c.finish()
             })
         })
-        var blockedText = ""
-        for try await ev in AIProviderClient(transport: gemBlocked).streamCompletion(
-            AICompletionRequest(
-                profile: AIProviderProfile(providerKind: .gemini, modelID: "gemini-4-carbon"),
-                apiKey: "AIza-key",
-                systemPrompt: "",
-                messages: [AIChatInputMessage(role: .user, text: "hi")],
-                thinkingEnabled: false
-            )
-        ) {
-            if case .textDelta(let t) = ev { blockedText += t }
+        var safetyErrorDesc = ""
+        do {
+            for try await _ in AIProviderClient(transport: gemBlocked, maxRetries: 0, retryBaseDelay: .zero).streamCompletion(
+                AICompletionRequest(
+                    profile: AIProviderProfile(providerKind: .gemini, modelID: "gemini-4-carbon"),
+                    apiKey: "AIza-key",
+                    systemPrompt: "",
+                    messages: [AIChatInputMessage(role: .user, text: "hi")],
+                    thinkingEnabled: false
+                )
+            ) {}
+        } catch {
+            safetyErrorDesc = error.localizedDescription
         }
-        #expect(blockedText.contains("SAFETY"))
+        #expect(safetyErrorDesc.contains("SAFETY"))
     }
 
     @Test("Bug #15: model capability inference, /models filtering, OpenRouter key check and endpoint path normalization")
@@ -1985,5 +1988,221 @@ struct DokiAITests {
         )
         #expect(nonThinkingFlags.snapshot == [false])
         #expect(empty.candidates.isEmpty)
+    }
+
+    @Test("Batch 1 Hardening: inline <think> tag streaming split, translation/search stripping, and empty-base64 vision degradation")
+    func inlineThinkTagAndEmptyImageHardening() async throws {
+        // 1. Streaming inline <think> split across arbitrary chunk boundaries.
+        let chunks = [
+            "data: {\"choices\":[{\"delta\":{\"content\":\"<thi\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"nk>内部思考过程</th\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ink>\\n\\n真正回答！\"}}]}\n\n",
+            "data: [DONE]\n\n"
+        ]
+        let transport = MockAIHTTPTransport(streamHandler: { _ in
+            AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { cont in
+                for c in chunks { cont.yield(Data(c.utf8)) }
+                cont.finish()
+            })
+        })
+        let client = AIProviderClient(transport: transport, maxRetries: 0, retryBaseDelay: .zero)
+        var reasoning = ""
+        var text = ""
+        for try await ev in client.streamCompletion(
+            AICompletionRequest(
+                profile: AIProviderProfile(providerKind: .ollama, modelID: "deepseek-r1:8b"),
+                apiKey: nil,
+                systemPrompt: "",
+                messages: [AIChatInputMessage(role: .user, text: "你好")],
+                thinkingEnabled: true
+            )
+        ) {
+            if case .reasoningDelta(let r) = ev { reasoning += r }
+            if case .textDelta(let t) = ev { text += t }
+        }
+        #expect(reasoning == "内部思考过程")
+        #expect(text == "真正回答！")
+
+        // 2. Translation & search expander strip <think> even when braces appear inside thinking.
+        let dirtyTrans = "<think>考虑{如何}翻译</think>\n《葬送的芙莉莲》"
+        #expect(AITranslationService.cleanSingleTranslationOutput(dirtyTrans) == "《葬送的芙莉莲》")
+        let dirtySearch = "<think>分析 {noise} 候选</think>\n{\"summary\":\"高木\",\"candidates\":[{\"kind\":\"subject\",\"queries\":[\"高木同学\"],\"reason\":\"取景地\"}]}"
+        let parsedSearch = try AISearchExpanderService.parseExpansion(from: dirtySearch)
+        #expect(parsedSearch.candidates.count == 1)
+
+        // 3. Synced message with stripped empty base64Data must NEVER send invalid data:image/jpeg;base64,
+        let strippedImg = AIImageAttachment(mimeType: "image/jpeg", base64Data: "", caption: "原图仅保存在发送设备")
+        for kind in [AIProviderKind.deepseek, .openai, .anthropic, .gemini] {
+            let built = try client.buildCompletionRequest(
+                AICompletionRequest(
+                    profile: AIProviderProfile(providerKind: kind),
+                    apiKey: "sk-test-key",
+                    systemPrompt: "Sys",
+                    messages: [AIChatInputMessage(role: .user, text: "刚才那张图是谁", imageAttachment: strippedImg)],
+                    thinkingEnabled: false
+                )
+            )
+            let bodyStr = String(decoding: try #require(built.httpBody), as: UTF8.self)
+            #expect(!bodyStr.contains("data:image/jpeg;base64,"))
+            #expect(!bodyStr.contains("\"data\":\"\""))
+            #expect(bodyStr.contains("原图仅保存在发送设备"))
+        }
+    }
+
+    @Test("Batch 1 Hardening: Anthropic thinking enable + multi-block signatures, OpenRouter architecture modalities, retry, and non-stream JSON fallback")
+    func anthropicMultiBlockOpenRouterRetryAndNonStreamFallback() async throws {
+        // 1. Anthropic enables `thinking` parameter and echoes multiple thinking blocks verbatim.
+        let client = AIProviderClient(transport: MockAIHTTPTransport(), maxRetries: 0, retryBaseDelay: .zero)
+        let blocks = [
+            AIReasoningBlock(thinking: "Thought A", signature: "sig_A"),
+            AIReasoningBlock(thinking: "Thought B", signature: "sig_B")
+        ]
+        let antReq = try client.buildCompletionRequest(
+            AICompletionRequest(
+                profile: AIProviderProfile(providerKind: .anthropic, modelID: "claude-sonnet-5-6", thinkingEnabled: true, thinkingEffort: .medium),
+                apiKey: "sk-ant",
+                systemPrompt: "Sys",
+                messages: [
+                    AIChatInputMessage(role: .user, text: "查番"),
+                    AIChatInputMessage(
+                        role: .assistant,
+                        text: "",
+                        reasoningContent: "Thought A\n\nThought B",
+                        reasoningBlocks: blocks,
+                        toolCalls: [AIToolCall(id: "toolu_1", name: "get_subject_detail", argumentsJSON: #"{"query":"芙莉莲"}"#)]
+                    ),
+                    AIChatInputMessage(role: .tool, text: #"{"ok":true}"#, toolCallID: "toolu_1", toolName: "get_subject_detail")
+                ],
+                thinkingEnabled: true
+            )
+        )
+        let antBody = try #require(antReq.httpBody)
+        let antJSON = try #require(try JSONSerialization.jsonObject(with: antBody) as? [String: Any])
+        let antThinking = try #require(antJSON["thinking"] as? [String: Any])
+        #expect(antThinking["type"] as? String == "enabled")
+        #expect(antThinking["budget_tokens"] as? Int == 2048)
+        let antMsgs = try #require(antJSON["messages"] as? [[String: Any]])
+        let asstBlocks = try #require(antMsgs[1]["content"] as? [[String: Any]])
+        let thinkingBlocks = asstBlocks.filter { ($0["type"] as? String) == "thinking" }
+        #expect(thinkingBlocks.count == 2)
+        #expect(thinkingBlocks[0]["signature"] as? String == "sig_A")
+        #expect(thinkingBlocks[1]["signature"] as? String == "sig_B")
+
+        // 2. OpenRouter nested `architecture.input_modalities` and text-only DeepSeek vision inference.
+        let orModels = client.parseModelsResponse(
+            Data(#"{"data":[{"id":"deepseek/deepseek-r1","architecture":{"input_modalities":["text"]}},{"id":"deepseek/deepseek-v4.1-flash","architecture":{"input_modalities":["text","image"]}}]}"#.utf8),
+            provider: .openrouter
+        )
+        #expect(orModels.first(where: { $0.id == "deepseek/deepseek-r1" })?.supportsVision == false)
+        #expect(orModels.first(where: { $0.id == "deepseek/deepseek-v4.1-flash" })?.supportsVision == true)
+        #expect(AIModelDescriptor.inferred(id: "deepseek-ai/DeepSeek-V3", provider: .siliconflow).supportsVision == false)
+        #expect(AIModelDescriptor.inferred(id: "claude-3-haiku-20240307", provider: .anthropic).supportsThinking == false)
+
+        // 3. Transient HTTP 429 retries and succeeds; non-streaming HTTP 200 JSON parses cleanly.
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            var n = 0
+            func next() -> Int { lock.withLock { n += 1; return n } }
+        }
+        let counter = Counter()
+        let retryTransport = MockAIHTTPTransport(streamHandler: { _ in
+            if counter.next() == 1 {
+                return AIHTTPStreamResponse(
+                    statusCode: 429,
+                    headers: ["retry-after": "0"],
+                    chunks: AsyncThrowingStream { c in
+                        c.yield(Data(#"{"error":{"message":"rate limited"}}"#.utf8))
+                        c.finish()
+                    }
+                )
+            }
+            let nonStreamBody = Data(#"{"choices":[{"message":{"content":"<think>内思</think>恢复成功"}}],"usage":{"prompt_tokens":10,"completion_tokens":4}}"#.utf8)
+            return AIHTTPStreamResponse(
+                statusCode: 200,
+                headers: ["content-type": "application/json"],
+                chunks: AsyncThrowingStream { c in
+                    c.yield(nonStreamBody)
+                    c.finish()
+                }
+            )
+        })
+        let retryingClient = AIProviderClient(transport: retryTransport, maxRetries: 2, retryBaseDelay: .zero)
+        var gotReasoning = ""
+        var gotText = ""
+        var gotUsage: AIUsage?
+        for try await ev in retryingClient.streamCompletion(
+            AICompletionRequest(
+                profile: AIProviderProfile(providerKind: .deepseek),
+                apiKey: "sk-test",
+                systemPrompt: "",
+                messages: [AIChatInputMessage(role: .user, text: "hi")],
+                thinkingEnabled: true
+            )
+        ) {
+            switch ev {
+            case .reasoningDelta(let r): gotReasoning += r
+            case .textDelta(let t): gotText += t
+            case .usage(let u): gotUsage = u
+            default: break
+            }
+        }
+        #expect(counter.n == 2)
+        #expect(gotReasoning == "内思")
+        #expect(gotText == "恢复成功")
+        #expect(gotUsage == AIUsage(inputTokens: 10, outputTokens: 4))
+
+        // 4. Apple FoundationModels 4K window & concise tool-less prompt + player spoiler guard & privacy.
+        #expect(AIProviderKind.appleFoundation.recommendedModels.first?.contextWindow == 4_096)
+        let concise = AIPersona.dokiDefault.buildSystemPrompt(supportsToolCalling: false)
+        #expect(!concise.contains("get_character_or_person"))
+        let playerCtx = AIPageContext.player(
+            subjectID: "bgm-1",
+            subjectTitle: "葬送的芙莉莲",
+            episodeID: "ep-5",
+            episodeLabel: "第 5 话",
+            episodeTitle: "死者的幻影",
+            episodeSort: 5,
+            currentTimeSeconds: 320
+        )
+        let playerPrompt = AIPersona.dokiDefault.buildSystemPrompt(pageContext: playerCtx, allowProgressContext: true)
+        #expect(playerPrompt.contains("防剧透"))
+        #expect(!playerPrompt.contains("剧透盾"))
+        let privatePlayerSummary = playerCtx.promptSummary(allowingProgress: false)
+        #expect(!privatePlayerSummary.contains("第 5 话"))
+        #expect(!privatePlayerSummary.contains("序号 5"))
+    }
+
+    @Test("AIProtocolMarkupSanitizer strips DeepSeek DSML and tool_calls markup across streaming chunks")
+    func protocolMarkupSanitizerStripsLeakedDSML() {
+        let leaked = """
+        这是前文
+        <｜｜DSML｜｜ calls>
+        <｜｜DSML｜｜ invoke name="web_search">
+        <｜｜DSML｜｜ parameter name="query" string="true">葬送のフリーレン 最終話</｜｜DSML｜｜ parameter>
+        </｜｜DSML｜｜ invoke>
+        </｜｜DSML｜｜ calls>
+        这是后文
+        """
+        let cleaned = AIProtocolMarkupSanitizer.stripInternalToolMarkup(leaked)
+        #expect(cleaned.contains("这是前文"))
+        #expect(cleaned.contains("这是后文"))
+        #expect(!cleaned.contains("DSML"))
+        #expect(!cleaned.contains("web_search"))
+
+        // Chunk-split streaming check
+        var sanitizer = AIProtocolMarkupSanitizer()
+        var out = ""
+        for ch in leaked {
+            out += sanitizer.feed(String(ch))
+        }
+        out += sanitizer.finish()
+        let streamClean = out.trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(streamClean.contains("这是前文"))
+        #expect(streamClean.contains("这是后文"))
+        #expect(!streamClean.contains("DSML"))
+
+        // Unclosed DSML tail at EOF is discarded completely
+        let unclosed = "摘要内容\n<｜DSML｜function_calls><｜DSML｜invoke name=\"x\">"
+        #expect(AIProtocolMarkupSanitizer.stripInternalToolMarkup(unclosed) == "摘要内容")
     }
 }

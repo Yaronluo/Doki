@@ -144,7 +144,10 @@ struct SubjectDetailView: View {
                                             subjectID: subject.id,
                                             subjectTitle: subject.title,
                                             episodes: inputs,
-                                            glossary: TVAITranslationHelper.glossary(for: subject)
+                                            glossary: TVAITranslationHelper.glossary(
+                                                for: subject,
+                                                characters: model.characterCredits[subject.id] ?? []
+                                            )
                                         )
                                     }
                                 }
@@ -210,6 +213,7 @@ struct SubjectDetailView: View {
                     taglineOverride: model.displayTagline(for: subject),
                     episodeTitleOverride: targetEpisode.map { model.displayEpisodeTitle(for: $0, subjectID: subject.id) },
                     episodeSynopsisOverride: targetEpisode.map { model.displayEpisodeSynopsis(for: $0, subjectID: subject.id) },
+                    characters: model.characterCredits[subject.id] ?? [],
                     ai: model.ai
                 )
             }
@@ -219,7 +223,10 @@ struct SubjectDetailView: View {
                   model.ai.isActiveProviderReady,
                   let subject else { return }
             let rawSyn = model.rawDisplaySynopsis(for: subject)
-            let glossary = TVAITranslationHelper.glossary(for: subject)
+            let glossary = TVAITranslationHelper.glossary(
+                for: subject,
+                characters: model.characterCredits[subject.id] ?? []
+            )
             if AITranslationLanguageDetector.needsTranslation(rawSyn),
                model.ai.cachedTranslation(entityType: .subjectSynopsis, entityID: subject.id, sourceText: rawSyn) == nil {
                 await model.ai.translateMetadata(

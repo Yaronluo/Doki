@@ -382,7 +382,7 @@ public extension AppModel {
                                 let page = try await client.searchPersons(term, careers: nil, limit: 12, offset: 0, force: force)
                                 let mapped = page.data
                                     .map { EntitySearchMatcher.makeResult(from: $0, query: term, resolveImage: resolveImage) }
-                                    .filter { $0.matches(scope: .studios) }
+                                    .filter { $0.matches(scope: .studios) && $0.matchStrength >= 1 }
                                 if let top = EntitySearchMatcher.sort(mapped).first {
                                     hits.append((top, candidate.reason))
                                     break
@@ -410,7 +410,7 @@ public extension AppModel {
                                 let page = try await client.searchPersons(term, careers: ["seiyu"], limit: 8, offset: 0, force: force)
                                 let mapped = page.data
                                     .map { EntitySearchMatcher.makeResult(from: $0, query: term, resolveImage: resolveImage) }
-                                    .filter { $0.matches(scope: .voiceActors) }
+                                    .filter { $0.matches(scope: .voiceActors) && $0.matchStrength >= 1 }
                                 if let top = EntitySearchMatcher.sort(mapped).first {
                                     hits.append((top, candidate.reason))
                                     break
@@ -425,7 +425,7 @@ public extension AppModel {
                                 let fallback = try await client.searchPersons(term, careers: nil, limit: 8, offset: 0, force: force)
                                 let mapped = fallback.data
                                     .map { EntitySearchMatcher.makeResult(from: $0, query: term, resolveImage: resolveImage) }
-                                    .filter { $0.kind == .voiceActor || $0.kind == .staff }
+                                    .filter { ($0.kind == .voiceActor || $0.kind == .staff) && $0.matchStrength >= 1 }
                                 if let top = EntitySearchMatcher.sort(mapped).first {
                                     hits.append((top, candidate.reason))
                                     break
@@ -458,7 +458,7 @@ public extension AppModel {
                                 let page = try await client.searchPersons(term, careers: SearchScope.staff.personSearchCareers, limit: 8, offset: 0, force: force)
                                 let mapped = page.data
                                     .map { EntitySearchMatcher.makeResult(from: $0, query: term, resolveImage: resolveImage) }
-                                    .filter { $0.matches(scope: .staff) }
+                                    .filter { $0.matches(scope: .staff) && $0.matchStrength >= 1 }
                                 if let top = EntitySearchMatcher.sort(mapped).first {
                                     hits.append((top, candidate.reason))
                                     break
@@ -473,7 +473,7 @@ public extension AppModel {
                                 let fallback = try await client.searchPersons(term, careers: nil, limit: 8, offset: 0, force: force)
                                 let mapped = fallback.data
                                     .map { EntitySearchMatcher.makeResult(from: $0, query: term, resolveImage: resolveImage) }
-                                    .filter { $0.kind != .studio && $0.kind != .character }
+                                    .filter { $0.kind != .studio && $0.kind != .character && $0.matchStrength >= 1 }
                                 if let top = EntitySearchMatcher.sort(mapped).first {
                                     hits.append((top, candidate.reason))
                                     break
@@ -504,9 +504,9 @@ public extension AppModel {
                             attempted += 1
                             do {
                                 let page = try await client.searchCharacters(term, limit: 8, offset: 0, force: force)
-                                let mapped = page.data.map {
-                                    EntitySearchMatcher.makeResult(from: $0, query: term, resolveImage: resolveImage)
-                                }
+                                let mapped = page.data
+                                    .map { EntitySearchMatcher.makeResult(from: $0, query: term, resolveImage: resolveImage) }
+                                    .filter { $0.matchStrength >= 1 }
                                 if let top = EntitySearchMatcher.sort(mapped).first {
                                     hits.append((top, candidate.reason))
                                     break
@@ -650,14 +650,18 @@ public extension AppModel {
 
     private nonisolated static func pickBestCatalogSubject(_ subjects: [CatalogSubject], for query: String) -> CatalogSubject? {
         guard !subjects.isEmpty else { return nil }
-        return subjects.max { lhs, rhs in
-            let lNames = [lhs.name_cn ?? "", lhs.name] + lhs.aliases
-            let rNames = [rhs.name_cn ?? "", rhs.name] + rhs.aliases
-            let lTier = lNames.map { SubjectSearch.tier(query: query, name: $0) }.max() ?? .none
-            let rTier = rNames.map { SubjectSearch.tier(query: query, name: $0) }.max() ?? .none
-            if lTier != rTier { return lTier < rTier }
-            return lhs.effectiveAudience < rhs.effectiveAudience
+        let scored = subjects.map { item -> (subject: CatalogSubject, tier: SubjectSearch.Tier) in
+            let names = [item.name_cn ?? "", item.name] + item.aliases
+            let tier = names.map { SubjectSearch.tier(query: query, name: $0) }.max() ?? .none
+            return (item, tier)
         }
+        guard let best = scored.max(by: { lhs, rhs in
+            if lhs.tier != rhs.tier { return lhs.tier < rhs.tier }
+            return lhs.subject.effectiveAudience < rhs.subject.effectiveAudience
+        }), best.tier > .none else {
+            return nil
+        }
+        return best.subject
     }
 
     private func enrichEntityArtworkForAI(_ entity: SearchEntityResult) -> SearchEntityResult {

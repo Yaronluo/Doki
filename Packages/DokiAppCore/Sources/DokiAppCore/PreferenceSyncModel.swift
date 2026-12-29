@@ -371,6 +371,7 @@ public extension AppModel {
                 && progressSyncUserKey == userKey
         }
         var currentReason = reason
+        var pageCount = 0
         while true {
             preferenceSyncInFlight = true
             let config = progressSyncConfig
@@ -380,7 +381,9 @@ public extension AppModel {
             let snapshot = PreferenceSyncMerger.makePushSnapshot(
                 userKey: userKey,
                 state: preferenceSyncState,
-                allLocal: collectLocalPreferenceEntries()
+                allLocal: collectLocalPreferenceEntries(),
+                excludeKinds: excludedPreferenceSyncKinds(),
+                maxEntries: 500
             )
             do {
                 let response = try await preferenceSyncClient.sync(
@@ -392,7 +395,11 @@ public extension AppModel {
                 guard requestIsCurrent() else { break }
                 guard response.userKey == userKey else { throw ProgressSyncError.badResponse(200) }
                 applyPreferenceSyncResponse(userKey: userKey, snapshot: snapshot, response: response)
-                if currentReason == .manual {
+                if response.hasMore == true, pageCount < 10 {
+                    pageCount += 1
+                    pendingPreferenceSyncFollowUp = true
+                }
+                if currentReason == .manual && response.hasMore != true {
                     showToast(preferenceSyncState.lastError ?? "已同步选源、弹幕与偏好（拉取 \(response.entries.count) 条更新）")
                 }
             } catch is CancellationError {
@@ -444,6 +451,9 @@ public extension AppModel {
             }
         )
         preferenceSyncState = nextState
+        if !syncCategories.syncAIAPIKeys, let remoteSlots = response.remoteAPIKeyAccounts {
+            syncRemoteAPIKeyAccountsFromServer(remoteSlots)
+        }
         if let serverID = nextState.serverID {
             userDB.saveCursor(
                 scope: homeSyncStorageScope ?? "device",

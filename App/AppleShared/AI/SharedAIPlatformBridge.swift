@@ -3,6 +3,9 @@ import Foundation
 import SwiftUI
 import ImageIO
 import UniformTypeIdentifiers
+#if canImport(Vision)
+import Vision
+#endif
 import DokiCore
 import DokiUI
 import DokiAI
@@ -78,7 +81,16 @@ enum SharedAIClipboard {
         #endif
     }
 
-    #if os(macOS)
+    #if os(iOS)
+    @MainActor
+    static func readClipboardImageData() -> Data? {
+        guard UIPasteboard.general.hasImages,
+              let image = UIPasteboard.general.image else {
+            return nil
+        }
+        return image.jpegData(compressionQuality: 0.86) ?? image.pngData()
+    }
+    #elseif os(macOS)
     @MainActor
     static func readClipboardImageData() -> Data? {
         let pb = NSPasteboard.general
@@ -100,6 +112,74 @@ enum SharedAIClipboard {
         return nil
     }
     #endif
+}
+
+// MARK: - Bounded Attachment Thumbnail Cache & Offline Vision OCR
+
+@MainActor
+enum SharedAIAttachmentImageCache {
+    #if os(iOS)
+    private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 32
+        return c
+    }()
+
+    static func image(for messageID: String, base64Data: String) -> UIImage? {
+        guard !base64Data.isEmpty else { return nil }
+        let key = messageID as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        guard let data = Data(base64Encoded: base64Data),
+              let img = UIImage(data: data) else { return nil }
+        cache.setObject(img, forKey: key)
+        return img
+    }
+    #elseif os(macOS)
+    private static let cache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 32
+        return c
+    }()
+
+    static func image(for messageID: String, base64Data: String) -> NSImage? {
+        guard !base64Data.isEmpty else { return nil }
+        let key = messageID as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        guard let data = Data(base64Encoded: base64Data),
+              let img = NSImage(data: data) else { return nil }
+        cache.setObject(img, forKey: key)
+        return img
+    }
+    #endif
+}
+
+enum SharedAIVisionOCR {
+    /// Offline Apple Vision OCR supporting Japanese, Simplified Chinese, and English
+    /// so text-only models on both iOS and macOS can read signs/subtitles in screenshots.
+    static func recognizeTextOffline(in cgImage: CGImage) async -> String? {
+        #if canImport(Vision)
+        await Task.detached(priority: .userInitiated) {
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.usesLanguageCorrection = true
+            request.recognitionLanguages = ["ja-JP", "zh-Hans", "en-US"]
+            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+            do {
+                try handler.perform([request])
+                let lines = (request.results ?? [])
+                    .compactMap { $0.topCandidates(1).first?.string }
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                let joined = lines.prefix(20).joined(separator: "\n")
+                return joined.isEmpty ? nil : joined
+            } catch {
+                return nil
+            }
+        }.value
+        #else
+        return nil
+        #endif
+    }
 }
 
 // MARK: - Cross-Platform Image Codec & Cache
@@ -170,6 +250,41 @@ enum SharedAIImageCodec {
     static func makeAttachment(from imageData: Data, maxLongEdge: Int = 1024, detail: String = "low", caption: String? = nil) -> AIImageAttachment? {
         guard let cg = decodeCGImage(from: imageData) else { return nil }
         return makeAttachment(from: cg, maxLongEdge: maxLongEdge, detail: detail, caption: caption)
+    }
+
+    static func prepareAttachment(
+        from cgImage: CGImage,
+        maxLongEdge: Int = 1024,
+        detail: String = "high",
+        caption: String? = nil,
+        needsOCRFallback: Bool
+    ) async -> AIImageAttachment? {
+        guard let encoded = encodeJPEGData(from: cgImage, maxLongEdge: maxLongEdge, quality: 0.78) else { return nil }
+        let ocrText: String? = needsOCRFallback ? await SharedAIVisionOCR.recognizeTextOffline(in: cgImage) : nil
+        return AIImageAttachment(
+            mimeType: "image/jpeg",
+            base64Data: encoded.data.base64EncodedString(),
+            detail: detail,
+            caption: caption,
+            ocrFallbackText: ocrText
+        )
+    }
+
+    static func prepareAttachment(
+        from imageData: Data,
+        maxLongEdge: Int = 1024,
+        detail: String = "high",
+        caption: String? = nil,
+        needsOCRFallback: Bool
+    ) async -> AIImageAttachment? {
+        guard let cg = decodeCGImage(from: imageData) else { return nil }
+        return await prepareAttachment(
+            from: cg,
+            maxLongEdge: maxLongEdge,
+            detail: detail,
+            caption: caption,
+            needsOCRFallback: needsOCRFallback
+        )
     }
 
     /// Square center-cropped JPEG thumbnail for custom persona avatars (256x256).

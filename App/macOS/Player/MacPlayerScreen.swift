@@ -115,6 +115,8 @@ struct MacPlayerScreen: View {
     @State private var keywordPromptText = ""
     @State private var containerWidth: CGFloat = 1120
     @State private var lastPointerMoveAt: Date = .distantPast
+    @State private var isNativeMenuTracking = false
+    @State private var lastNativeMenuEndedAt: Date = .distantPast
     @State private var actionHUD: MacPlayerActionHUD?
     @State private var actionHUDTick = 0
     @State private var actionHUDTask: Task<Void, Never>?
@@ -490,6 +492,19 @@ struct MacPlayerScreen: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: .dokiMacSkipIntro)) { _ in
                 skipIntro()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .dokiMacToggleAIContextDrawer)) { _ in
+                guard !showsWaitOverlay, !isFloatingMiniPlayer,
+                      let playerWin = inputMonitorState.playerWindow,
+                      NSApp.keyWindow === playerWin else { return }
+                toggleDrawer(.ai)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
+                isNativeMenuTracking = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
+                isNativeMenuTracking = false
+                lastNativeMenuEndedAt = Date()
             }
             .onReceive(NotificationCenter.default.publisher(for: .dokiMacPlayerFullScreenChanged)) { note in
                 if let flag = note.object as? Bool {
@@ -2932,6 +2947,12 @@ struct MacPlayerScreen: View {
     }
 
     private func handleEscapeKey() {
+        if isNativeMenuTracking || openMenuCount > 0 || Date().timeIntervalSince(lastNativeMenuEndedAt) < 0.25 {
+            return
+        }
+        if let textView = NSApp.keyWindow?.firstResponder as? NSTextView, textView.hasMarkedText() {
+            return
+        }
         if activeDrawer == .sources, sourceDrawerController.isInSubPage {
             sourceDrawerController.goBack()
             return
@@ -3332,6 +3353,13 @@ struct MacPlayerScreen: View {
     }
 
     private func tearDownSession() {
+        if let subject = currentSubject, let ep = episode {
+            model.ai.leavePlayerConversation(
+                subjectID: subject.id,
+                episodeSort: ep.sort,
+                fallbackContext: model.aiPageContext(for: subject)
+            )
+        }
         controlsHideTask?.cancel()
         statusNoteTask?.cancel()
         resetTransientRouteState()
