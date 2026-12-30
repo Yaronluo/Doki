@@ -2216,6 +2216,18 @@ struct DokiAITests {
         let timeSpans = withTimes.compactMap { $0.timestampSeconds }
         #expect(timeSpans == [263, 3735])
         #expect(withTimes.contains { $0.style.contains(.code) && $0.text == "09:10" && $0.timestampSeconds == nil })
+
+        // Hallucinated custom scheme links like `[▶ 05:00](doki://play?t=300)` strip the fake URL while keeping readable text.
+        let fakeLinkSpans = AIMarkdownParser.parseInline("试试：[▶ 05:00 · 轻音少女](doki://play?subject_id=bgm-1424&t=300) 与 [正常链接](https://bgm.tv) 和 [注](补充说明)")
+        let combinedFake = fakeLinkSpans.map(\.text).joined()
+        #expect(combinedFake.contains("▶ 05:00 · 轻音少女"))
+        #expect(!combinedFake.contains("doki://"))
+        #expect(combinedFake.contains("[注](补充说明)"))
+        #expect(fakeLinkSpans.contains { $0.linkURL?.absoluteString == "https://bgm.tv" })
+
+        let extracted = AIMarkdownParser.extractTimestamps(from: "点 01:21 和 01:23 再看 05:00，重复 01:21 应去重。\n```\n09:59\n```")
+        #expect(extracted.map(\.label) == ["01:21", "01:23", "05:00"])
+        #expect(extracted.map(\.seconds) == [81, 83, 300])
     }
 
     @Test("Batch 3: AIMemoryRecallEngine isolates personas, prioritizes pinned/relevant items, and detects conflicts")

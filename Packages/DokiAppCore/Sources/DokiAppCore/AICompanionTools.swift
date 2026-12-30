@@ -4117,7 +4117,8 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
 
         var payload: [String: Any] = [
             "hits": topItems,
-            "confidence_warning": top.similarity < 0.85 ? "最高相似度低于 85%，可能是裁剪、滤镜或相似构图，请如实提示用户置信度不高。" : ""
+            "confidence_warning": top.similarity < 0.85 ? "最高相似度低于 85%，可能是裁剪、滤镜或相似构图，请如实提示用户置信度不高。" : "",
+            "instruction": "请清晰汇报命中的番剧名、集数、相似度与精确时间点（直接写纯文本 mm:ss 如 01:21 即可，严禁编造 doki://play 等自定义 Markdown 链接）。"
         ]
         if let subject = matchedSubject {
             payload["bangumi_subject_id"] = subject.id
@@ -4175,7 +4176,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             "nearby_danmaku": Array(snapshot.nearbyDanmaku.prefix(24)),
             "top_danmaku_keywords": Array(snapshot.topDanmakuKeywords.prefix(8)),
             "danmaku_hotspot_timestamps": hotspotLabels,
-            "instruction": "以上为纯本地读取的当前画面附近字幕与弹幕快照；若引用具体时间点，可直接写出 `mm:ss` 格式（如 \(formatSec(snapshot.currentTimeSeconds))），界面会自动渲染为可点击跳转按钮。仍须严守防剧透纪律，不剧透后续剧情。"
+            "instruction": "以上为纯本地读取的当前画面附近字幕与弹幕快照；若引用具体时间点，直接写出纯文本 `mm:ss` 格式（如 \(formatSec(snapshot.currentTimeSeconds))）即可，界面会自动在气泡底部渲染原生圆角跳转按钮，严禁自行编造 doki://play 等任何 Markdown 链接。仍须严守防剧透纪律，不剧透后续剧情。"
         ]
         let subCount = snapshot.nearbySubtitles.count
         let dmCount = snapshot.nearbyDanmaku.count

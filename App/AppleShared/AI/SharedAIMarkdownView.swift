@@ -72,10 +72,18 @@ struct SharedAIMarkdownView: View {
     var body: some View {
         let parsed = blocks
         let shouldExpand = requiresFullWidth(parsed)
+        let seekTargets: [(label: String, seconds: Int)] = onSeekToTime != nil
+            ? AIMarkdownParser.extractTimestamps(from: text, limit: 6)
+            : []
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(parsed.enumerated()), id: \.element.id) { index, block in
                 blockView(block)
                     .padding(.top, topSpacing(at: index, in: parsed))
+            }
+
+            if let onSeekToTime, !seekTargets.isEmpty {
+                timestampSeekBar(seekTargets, onSeek: onSeekToTime)
+                    .padding(.top, 10)
             }
         }
         .frame(maxWidth: shouldExpand ? .infinity : nil, alignment: .leading)
@@ -104,6 +112,54 @@ struct SharedAIMarkdownView: View {
     }
 
     // MARK: - Block Spacing Rhythm
+
+    @ViewBuilder
+    private func timestampSeekBar(
+        _ targets: [(label: String, seconds: Int)],
+        onSeek: @escaping (Int) -> Void
+    ) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(targets, id: \.seconds) { item in
+                    Button {
+                        onSeek(item.seconds)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 8.5, weight: .bold))
+                            Text(item.label)
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                        }
+                        .foregroundStyle(style == .compact ? Color.white.opacity(0.95) : SharedAITheme.accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            Capsule()
+                                .fill(
+                                    style == .compact
+                                    ? SharedAITheme.accent.opacity(0.24)
+                                    : SharedAITheme.accent.opacity(scheme == .dark ? 0.18 : 0.11)
+                                )
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(
+                                    SharedAITheme.accent.opacity(style == .compact ? 0.55 : 0.32),
+                                    lineWidth: 0.75
+                                )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("跳转到 \(item.label)")
+                    .accessibilityIdentifier("ai-seek-pill-\(item.seconds)")
+                }
+            }
+            .padding(.vertical, 1)
+        }
+        .textSelection(.disabled)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("ai-seek-pills-bar")
+    }
 
     private func topSpacing(at index: Int, in blocks: [AIMarkdownBlock]) -> CGFloat {
         guard index > 0 else { return 0 }
@@ -379,7 +435,6 @@ enum SharedAIMarkdownInlineRenderer {
             return scheme == .dark ? Color.white.opacity(0.20) : Color.black.opacity(0.13)
         }()
         let spoilerRevealedBg: Color = SharedAITheme.accent.opacity(isCompactDark ? 0.22 : (scheme == .dark ? 0.18 : 0.11))
-        let seekBg: Color = SharedAITheme.accent.opacity(isCompactDark ? 0.24 : (scheme == .dark ? 0.20 : 0.12))
 
         for (idx, span) in spans.enumerated() {
             let isBold = defaultBold || span.style.contains(.bold)
@@ -401,10 +456,10 @@ enum SharedAIMarkdownInlineRenderer {
             }
 
             if let seconds = span.timestampSeconds {
-                var segment = AttributedString("\u{00A0}▸\u{00A0}\(span.text)\u{00A0}")
-                segment.font = codeFont.bold()
+                var segment = AttributedString(span.text)
+                segment.font = baseFont.monospacedDigit().weight(.semibold)
                 segment.foregroundColor = SharedAITheme.accent
-                segment.backgroundColor = seekBg
+                segment.underlineStyle = .single
                 segment.link = URL(string: "doki-ai-seek://\(seconds)")
                 result.append(segment)
                 continue

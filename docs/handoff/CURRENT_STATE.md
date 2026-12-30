@@ -1,6 +1,6 @@
 # 当前状态（唯一实时事实摘要）
 
-> 最后更新：2026-12-29（`AI-ACTION-AGENT-001` 含 Batch 3 `AI-ROUTER-MEMORY-UX-001` 已全量落地并通过三端与深度真实联网复测：新增多槽位任务路由与 503/429 自动降级、Token 分项账本、Mem0 风格记忆 2.0（相关性召回/冲突替换/锁定与角色隔离）、`||剧透遮罩||` 与播放器可点击时间戳胶囊、星标/引用回复/Markdown 导出、`/` 斜杠与 `@` 提及栏、单条重译、Mac 悬浮抽屉拖拽调宽与快捷键、5 项 HITL 受控行动审批卡（确认执行/取消/一键撤销）、`trace.moe` 帧级识番以及播放器本地字幕/弹幕热梗实时感知与高能点微吐槽锚定，并闭环修复深度实测暴露的 5 项缺陷（Mac 悬浮抽屉长标题分隔线溢出、拖拽调宽全局坐标、抽屉右键星标/引用、iPhone 星标角标与 `trace.moe` 精确匹配）；不接入语音/拍照/MCP；`DokiAI` 41/41、`DokiAppCore` 305/305、macOS 8/8、iOS 17/17、tvOS 5/5 与 Mac 真实联网/实播 `cua-driver` 全绿）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
+> 最后更新：2026-12-30（`AI-ACTION-AGENT-001` 含 Batch 3 `AI-ROUTER-MEMORY-UX-001` 与追修 `AI-TIMESTAMP-UI-POLISH-001` 已全量落地并通过三端与深度真实联网复测：新增多槽位任务路由与 503/429 自动降级、Token 分项账本、Mem0 风格记忆 2.0（相关性召回/冲突替换/锁定与角色隔离）、`||剧透遮罩||`、播放器清爽行内时间戳链接与底部原生圆角 `Capsule` 快捷跳转条、伪 `doki://` 链接清洗、星标/引用回复/Markdown 导出、`/` 斜杠与 `@` 提及栏、单条重译、Mac 悬浮抽屉拖拽调宽与快捷键、5 项 HITL 受控行动审批卡（确认执行/取消/一键撤销）、`trace.moe` 帧级识番以及播放器本地字幕/弹幕热梗实时感知与高能点微吐槽锚定，并闭环修复深度实测暴露的 5 项缺陷；不接入语音/拍照/MCP；`DokiAI` 41/41、`DokiAppCore` 305/305、macOS 8/8、iOS 17/17、tvOS 5/5 与 Mac 真实联网/实播 `cua-driver` 全绿，已安装最新 `Personal` 版至 `~/Applications/Doki.app`）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
 
 ## 1. 三端与共享模块状态
 

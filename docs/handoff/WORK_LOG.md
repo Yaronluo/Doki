@@ -21,6 +21,8 @@
   - 三端定向单测与快照：`DokiMacTests/AICompanionMacTests` **8/8**、`DokiiOSTests/AICompanionIOSTests` **17/17**（含新增浅/深色 HITL 行动卡、剧透遮罩、设置多槽位路由与记忆 2.0 快照）、`DokiTVTests/AICompanionTVTests` **5/5**（含新增多槽位路由与「重译」按钮快照）全绿。
   - 真实联网与实播视觉验收（两轮深度实测）：`cua-driver` 后台启动新编真实联网 macOS Debug `Doki.app`，实测 `/` 斜杠栏、`@` 追番提及栏、设置页「多槽位任务路由 + 实时 Token 账本（1 次 · 15.1K tokens）」、记忆 2.0 管理弹窗、随页悬浮抽屉、星标/引用回复/`/导出`、真实日文条目单条「重新翻译」、`||剧透遮罩||` 原地点击揭晓；实测真实 DeepSeek 调 `propose_memory_change` / `propose_airing_reminder` / `propose_start_playback` 全链路确认执行、撤销回滚与直拉播放器；实测真实播放《轻音少女》第 1 话快门截帧调公网 `api.trace.moe` 以 98% 相似度精准命中 `01:21`，并实点 `▸ 05:00` 胶囊验证 `AVPlayer` 真实跳转至第 5 分钟；实测实时弹幕流下 `get_player_scene_context` 汇总弹幕热梗与高能点；同期深度实测抓出并修复 5 项缺陷（Mac 悬浮抽屉 `topicDividerRow` `.fixedSize()` 横向溢出、拖拽调宽改 `.global` 坐标系与 12pt 热区、Mac 抽屉右键补星标/引用、iPhone 气泡补金色星标指示、`trace.moe` 交叉检索优先精确匹配本篇）并重测复验；`acceptance.py check AI-ACTION-AGENT-001` 返回 `verified`（`errors: []`）。未覆盖安装 `~/Applications/Doki.app`。
 
+  - **追修体验精修（`AI-TIMESTAMP-UI-POLISH-001`）**：移除播放器陪看行内时间戳生硬直角背景块改为清爽下划线等宽链接，在气泡正文下方新增真正圆角原生 `Capsule` 快捷跳转条（去重最多 6 枚）；`AIMarkdownParser` 剥离模型脑补的 `doki://play?...` 等非 `http/https` 伪协议链接 URL 仅保留可读文字，并在系统提示词与识番/陪看工具中明禁编造 `doki://` 链接；`DokiAI` 41/41、`DokiAppCore` 305/305、macOS 8/8、iOS 陪看快照及 Mac 真机实拍复验全绿，已构建覆盖安装最新 `Personal` 版至 `~/Applications/Doki.app`（`111M`）。
+
 ## 2026-12-29 · AI-LIVE-QA-FIX-001 · 三端真实联网 AI 实测 13 项问题全量修复与复测
 
 - 需求与背景：在完成 Batch 1 + Batch 2 后，对 Mac（已装 `Personal` 版 + 真实大模型 + 真实播放流）、iPhone 17 模拟器与 Apple TV 4K 模拟器执行全链路真实联网实测，集中定位 3 项 P0、5 项 P1 与 5 项 P2 缺陷并一次性修复复测闭环。

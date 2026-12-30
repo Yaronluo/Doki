@@ -708,7 +708,9 @@ public enum AIMarkdownParser {
                 }
             }
 
-            // 3. Inline link `[label](https://...)` (only when not already inside a link)
+            // 3. Inline link `[label](url)` (only when not already inside a link).
+            // Real http/https links stay clickable; hallucinated custom schemes (e.g. `doki://play?...`,
+            // `javascript:...`) render only their clean label text so raw URL noise never leaks.
             if ch == "[", linkURL == nil,
                let linkMatch = parseInlineLink(chars, from: i, end: end) {
                 flushBuffer()
@@ -967,7 +969,7 @@ public enum AIMarkdownParser {
         _ chars: [Character],
         from start: Int,
         end: Int
-    ) -> (labelStart: Int, labelEnd: Int, url: URL, nextIndex: Int)? {
+    ) -> (labelStart: Int, labelEnd: Int, url: URL?, nextIndex: Int)? {
         guard start < end, chars[start] == "[" else { return nil }
         var bracketDepth = 1
         var i = start + 1
@@ -1015,10 +1017,55 @@ public enum AIMarkdownParser {
         let rawURL = String(chars[(openParen + 1)..<urlEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: rawURL),
               let scheme = url.scheme?.lowercased(),
-              scheme == "https" || scheme == "http" else {
+              !scheme.isEmpty else {
             return nil
         }
-        return (start + 1, closeBracket, url, urlEnd + 1)
+        if scheme == "https" || scheme == "http" {
+            return (start + 1, closeBracket, url, urlEnd + 1)
+        }
+        // Disallowed or hallucinated custom schemes (e.g. `doki://play?...`, `javascript:...`):
+        // strip the fake URL and keep only the clean label text.
+        if rawURL.contains("://") || scheme == "javascript" || scheme == "data" {
+            return (start + 1, closeBracket, nil, urlEnd + 1)
+        }
+        return nil
+    }
+
+    /// Extracts deduplicated playback timestamps (`04:23`, `1:02:15`) in order of appearance
+    /// across non-code blocks so player watch-along bubbles can render a native capsule seek strip.
+    public static func extractTimestamps(
+        from markdown: String,
+        limit: Int = 6
+    ) -> [(label: String, seconds: Int)] {
+        guard limit > 0 else { return [] }
+        var seenSeconds = Set<Int>()
+        var results: [(label: String, seconds: Int)] = []
+
+        func scan(_ text: String) {
+            guard results.count < limit else { return }
+            let spans = splitTimestamps(in: parseInline(text))
+            for span in spans {
+                guard let sec = span.timestampSeconds, seenSeconds.insert(sec).inserted else { continue }
+                results.append((span.text, sec))
+                if results.count >= limit { return }
+            }
+        }
+
+        for block in parseBlocks(markdown) {
+            switch block {
+            case .paragraph(_, let t), .heading(_, _, let t), .listItem(_, _, _, let t), .quote(_, let t):
+                scan(t)
+            case .table(_, let data):
+                for cell in data.headers { scan(cell) }
+                for row in data.rows {
+                    for cell in row { scan(cell) }
+                }
+            case .code, .thematicBreak:
+                break
+            }
+            if results.count >= limit { break }
+        }
+        return results
     }
 
     /// Splits playback timestamp tokens (`04:23`, `12:05`, `1:02:15`) out of normal prose spans
