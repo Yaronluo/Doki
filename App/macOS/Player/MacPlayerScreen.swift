@@ -3547,6 +3547,7 @@ struct MacPlayerScreen: View {
         let effectiveAdFilterMode: HLSAdFilteringMode = (bypassAdFilter || adFilterBypassedRouteID == route.id)
             ? .off
             : model.playbackPreferences.hlsAdFilteringMode
+        playerModel.watchThresholdPercent = model.bangumiSyncPolicy.watchThresholdPercent
         playerModel.load(
             url: url,
             startAt: startAt,

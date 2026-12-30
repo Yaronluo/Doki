@@ -650,6 +650,29 @@ public final class AppModel {
             persistFollowChangedAt()
         }
     }
+    /// Stores continuity timestamps in one tiny box so `AppModel` avoids extra
+    /// per-property initializer slots in its SIL graph.
+    private final class ContinuityTimestampBox {
+        var collectionStateChangedAt: [String: Date] = [:]
+        var manualWatchChangedAt: [String: Date] = [:]
+    }
+    @ObservationIgnored private let continuityTimestamps = ContinuityTimestampBox()
+    public var collectionStateChangedAt: [String: Date] {
+        get { continuityTimestamps.collectionStateChangedAt }
+        set {
+            continuityTimestamps.collectionStateChangedAt = newValue
+            guard !isHydrating else { return }
+            persistCollectionStateChangedAt()
+        }
+    }
+    public var manualWatchChangedAt: [String: Date] {
+        get { continuityTimestamps.manualWatchChangedAt }
+        set {
+            continuityTimestamps.manualWatchChangedAt = newValue
+            guard !isHydrating else { return }
+            persistManualWatchChangedAt()
+        }
+    }
     /// Device-local airing-reminder opt-outs. Kept separate from the Bangumi
     /// collection state so turning a reminder off never rewrites "在看".
     public var reminderOverrides: [String: Bool] = [:] {
@@ -1278,6 +1301,11 @@ public final class AppModel {
         restoreRemoteAIAPIKeysAvailableFlag()
     }
 
+    // AppModel has ~180 stored properties whose initializer graph triggers a
+    // Swift 6 SILCombine `visitBeginBorrowInst -> findPointerEscape` exponential
+    // blowup under `-O` WMO; `init` runs once at launch so skipping SIL
+    // optimization on `init` keeps full `-O` across the rest of DokiAppCore.
+    @_optimize(none)
     public init(defaults: UserDefaults? = nil, environment: PlatformEnvironment? = nil) {
         let environment = environment ?? PlatformEnvironment.defaultFactory()
         self.environment = environment
@@ -1337,198 +1365,40 @@ public final class AppModel {
         self.directAccountID = startupAccountID
         self.accountScope = startupScope
         self.manualWatchOverrides = [:]
-        let storedModeRaw = defaults.string(forKey: Keys.bangumiRouteMode) ?? ""
-        let storedMode = storedModeRaw.isEmpty ? nil : BangumiRouteMode.fromStoredRawValue(storedModeRaw)
-        let storedMirrorRaw = defaults.string(forKey: Keys.bangumiCustomRoot) ?? ""
-        let normalizedStoredMirror = BangumiRoute.normalizedRoot(storedMirrorRaw)
-        // One-time seamless migration for legacy Personal builds that persisted the
-        // built-in Bangumi root into user custom root or legacy ECH/mirror/auto modes.
-        let isLegacyBuiltInMirror = effectiveBuiltIn.bangumiCustomRoot != nil
-            && normalizedStoredMirror == effectiveBuiltIn.bangumiCustomRoot
-        let migratedUserCustomRoot: String
-        let migratedDefaultMode: BangumiRouteMode
-        if isLegacyBuiltInMirror {
-            migratedUserCustomRoot = ""
-            defaults.removeObject(forKey: Keys.bangumiCustomRoot)
-            migratedDefaultMode = storedMode ?? .cloud
-        } else {
-            migratedUserCustomRoot = storedMirrorRaw
-            migratedDefaultMode = storedMode ?? .cloud
-        }
-        if !storedModeRaw.isEmpty && storedModeRaw != migratedDefaultMode.rawValue {
-            defaults.set(migratedDefaultMode.rawValue, forKey: Keys.bangumiRouteMode)
-        }
-        let routeMode = (launchEnvironment["DOKI_BANGUMI_ROUTE"] ?? launchValue("--bangumi-route"))
-            .flatMap(BangumiRouteMode.fromStoredRawValue) ?? migratedDefaultMode
-        let customRoot = launchEnvironment["DOKI_BANGUMI_MIRROR"] ?? launchValue("--bangumi-mirror") ?? migratedUserCustomRoot
-        let resolvedCustomRoot = BangumiRoute.normalizedRoot(customRoot) ?? effectiveBuiltIn.bangumiCustomRoot
-        let usesBuiltInRoot = BangumiRoute.normalizedRoot(customRoot) == nil && effectiveBuiltIn.bangumiCustomRoot != nil
-        #if DEBUG
-        let simulateBangumiDown = launchEnvironment["DOKI_SIMULATE_BANGUMI_DOWN"] == "1"
-            || launchArguments.contains("--debug-simulate-bangumi-down")
-        let bangumiTransport: any BangumiTransport = simulateBangumiDown
-            ? DebugUnavailableBangumiTransport()
-            : environment.transportFactory.makeTransport()
-        #else
-        let bangumiTransport: any BangumiTransport = environment.transportFactory.makeTransport()
-        #endif
-        let routePolicy = BangumiRoutePolicy(
-            configuration: BangumiRouteConfiguration(
-                mode: routeMode,
-                customRoot: resolvedCustomRoot,
-                isBuiltInCustomRoot: usesBuiltInRoot
-            ),
-            transport: bangumiTransport
+        let routing = Self.makeStartupRouting(
+            defaults: defaults,
+            launchArguments: launchArguments,
+            launchEnvironment: launchEnvironment,
+            effectiveBuiltIn: effectiveBuiltIn,
+            environment: environment
         )
-        environment.artworkCache.installRouting(policy: routePolicy)
-        self.bangumiRouteMode = routeMode
-        self.bangumiCustomRoot = customRoot
-        self.bangumiRoutePolicy = routePolicy
-        self.bangumiRouteLabel = routePolicy.preferredRoute.label
-        self.directAccount = DirectBangumiClient(routePolicy: routePolicy)
-        self.directLogin = DirectBangumiLogin(routePolicy: routePolicy, tokenName: environment.clientTokenName)
+        self.bangumiRouteMode = routing.mode
+        self.bangumiCustomRoot = routing.customRoot
+        self.bangumiRoutePolicy = routing.policy
+        self.bangumiRouteLabel = routing.policy.preferredRoute.label
+        self.directAccount = DirectBangumiClient(routePolicy: routing.policy)
+        self.directLogin = DirectBangumiLogin(routePolicy: routing.policy, tokenName: environment.clientTokenName)
         usesFixtures = fixtureLaunch
         let library = DemoLibrary()
         self.library = library
         self.sources = DemoSources.all
         self.selectedCalendarDate = Calendar.current.startOfDay(for: .now)
 
-        let decoder = JSONDecoder()
-        if fixtureLaunch {
-            // Fixtures keep deterministic seeded rows.
-            self.progress = library.seededProgress()
-        } else if let data = defaults.data(forKey: Self.deviceHistoryKey),
-                  let stored = try? decoder.decode(ProgressBook.self, from: data) {
-            self.progress = stored
-        } else {
-            // Playback history is device-local, like the reference players.
-            // One-time migration merges the older unscoped/account-scoped
-            // journals so an upgrade does not lose anything.
-            var migrated = ProgressBook()
-            for (key, value) in defaults.dictionaryRepresentation() {
-                let isHistory = key == Keys.progress
-                    || key.hasPrefix("doki.progressScope.")
-                    || (key.hasPrefix("doki.history.v2.") && key != Self.deviceHistoryKey)
-                guard isHistory, let data = value as? Data,
-                      let book = try? decoder.decode(ProgressBook.self, from: data) else { continue }
-                migrated.merge(book)
-            }
-            self.progress = migrated
-        }
-
-        if fixtureLaunch {
-            // Demo/test preferences must not inherit the previous UI run's
-            // font, opacity, stroke or area changes.
-            self.danmakuPreferences = DanmakuPreferences()
-        } else if let data = defaults.data(forKey: Keys.danmakuPreferences),
-                  let stored = try? decoder.decode(DanmakuPreferences.self, from: data) {
-            var loaded = stored.normalized()
-            if !defaults.bool(forKey: Keys.danmakuPreferencesMigratedV2) {
-                defaults.set(true, forKey: Keys.danmakuPreferencesMigratedV2)
-                // Gently release legacy devices stuck on the old restrictive defaults
-                // (topThird + deduplicateBurst + !allowOverlap) without overwriting
-                // users who intentionally customized other combinations.
-                if loaded.area == .topThird && loaded.deduplicateBurst && !loaded.allowOverlap {
-                    loaded.area = .half
-                    loaded.deduplicateBurst = false
-                    loaded.lineSpacing = .standard
-                    loaded.avoidsSubtitleArea = true
-                    if let updated = try? JSONEncoder().encode(loaded) {
-                        defaults.set(updated, forKey: Keys.danmakuPreferences)
-                    }
-                }
-            }
-            self.danmakuPreferences = loaded
-        } else {
-            defaults.set(true, forKey: Keys.danmakuPreferencesMigratedV2)
-            self.danmakuPreferences = DanmakuPreferences()
-        }
-        let followKey = startupScope.map { "doki.followScope.v2." + $0 } ?? Keys.followOverrides
-        if let data = defaults.data(forKey: followKey),
-           let stored = try? decoder.decode([String: Subject.FollowState].self, from: data) {
-            self.followOverrides = stored
-        } else if startupScope == nil, let data = defaults.data(forKey: Keys.followOverrides),
-                  let stored = try? decoder.decode([String: Subject.FollowState].self, from: data) {
-            self.followOverrides = stored
-        } else {
-            self.followOverrides = [:]
-        }
-        let followChangedKey = startupScope.map { "doki.followChangedAt.v1." + $0 } ?? "doki.followChangedAt.v1"
-        self.followChangedAt = defaults.data(forKey: followChangedKey)
-            .flatMap { try? decoder.decode([String: Date].self, from: $0) } ?? [:]
-        if let data = defaults.data(forKey: Keys.reminderOverrides),
-           let stored = try? decoder.decode([String: Bool].self, from: data) {
-            self.reminderOverrides = stored
-        } else {
-            self.reminderOverrides = [:]
-        }
-        if let scope = startupScope {
-            self.manualWatchOverrides = defaults.dictionary(forKey: "doki.watch.account." + scope) as? [String: Bool] ?? [:]
-        } else if let stored = defaults.dictionary(forKey: Self.deviceWatchKey) as? [String: Bool] {
-            self.manualWatchOverrides = stored
-        } else {
-            var migrated: [String: Bool] = [:]
-            for (key, value) in defaults.dictionaryRepresentation()
-            where key == Keys.watchOverrides || key.hasPrefix("doki.watchScope.") {
-                if let map = value as? [String: Bool] { migrated.merge(map) { _, new in new } }
-            }
-            self.manualWatchOverrides = migrated
-        }
-        if let scope = startupScope {
-            self.remoteEpisodeStates = defaults.data(forKey: "doki.remoteEpisodes.v2." + scope)
-                .flatMap { try? decoder.decode([String: Bool].self, from: $0) } ?? [:]
-            self.remoteEpisodeStatesFetchedAt = defaults.data(forKey: "doki.remoteFetchedAt.v2." + scope)
-                .flatMap { try? decoder.decode([String: Date].self, from: $0) } ?? [:]
-            self.accountCollectionTypes = defaults.data(forKey: "doki.collections.v2." + scope)
-                .flatMap { try? decoder.decode([String: Int].self, from: $0) } ?? [:]
-            self.accountCollectionRates = defaults.data(forKey: "doki.collectionRates.v1." + scope)
-                .flatMap { try? decoder.decode([String: Int].self, from: $0) } ?? [:]
-            self.accountCollectionTags = defaults.data(forKey: "doki.collectionTags.v1." + scope)
-                .flatMap { try? decoder.decode([String: [String]].self, from: $0) } ?? [:]
-            self.accountSubjectTags = defaults.data(forKey: "doki.subjectTags.v1." + scope)
-                .flatMap { try? decoder.decode([String: [CatalogSubject.Tag]].self, from: $0) } ?? [:]
-            self.accountSubjectMetaTags = defaults.data(forKey: "doki.subjectMetaTags.v1." + scope)
-                .flatMap { try? decoder.decode([String: [String]].self, from: $0) } ?? [:]
-            self.accountCollectionUpdatedAt = defaults.data(forKey: "doki.collectionUpdatedAt.v1." + scope)
-                .flatMap { try? decoder.decode([String: Date].self, from: $0) } ?? [:]
-            self.personalSeedHistory = defaults.data(forKey: "doki.seedHistory.v1." + scope)
-                .flatMap { try? decoder.decode(Set<String>.self, from: $0) } ?? []
-            self.personalRowSalt = defaults.integer(forKey: "doki.rowSalt.v1." + scope)
-            self.personalDisplayedSeedIDs = defaults.stringArray(forKey: "doki.displayedSeeds.v1." + scope) ?? []
-        }
-
-        let enabled = Set(defaults.stringArray(forKey: Keys.enabledSources)
-            ?? DemoSources.all.filter { $0.status != .disabled }.map(\.id))
-        self.enabledSourceIDs = enabled
-
-        let storedSource = defaults.string(forKey: Keys.selectedSource)
-        let validSources = DemoSources.all.filter { $0.status != .disabled && enabled.contains($0.id) }
-        if let storedSource, validSources.contains(where: { $0.id == storedSource }) {
-            self.selectedSourceID = storedSource
-        } else {
-            self.selectedSourceID = validSources.first?.id ?? ""
-        }
-
-        if fixtureLaunch {
-            // Fixture launches are deterministic: a previous UI run must not
-            // leave "no mapping" or another candidate behind.
-            let episodeID = "demo-subject-01-ep-05"
-            self.danmakuMappings = [
-                episodeID: DanmakuMapping(
-                    episodeID: episodeID,
-                    danmakuEpisodeID: "923450000000000105",
-                    title: "星海邮差 · 第 5 话",
-                    revision: 1,
-                    confirmed: true,
-                    provenance: "自造 fixture · 已确认（演示）"
-                )
-            ]
-        } else if let data = defaults.data(forKey: Keys.danmakuMappings),
-                  let stored = try? decoder.decode([String: DanmakuMapping].self, from: data) {
-            self.danmakuMappings = stored
-        } else {
-            self.danmakuMappings = [:]
-        }
+        let decoded = Self.decodeInitialState(
+            defaults: defaults,
+            startupScope: startupScope,
+            fixtureLaunch: fixtureLaunch,
+            library: library
+        )
+        self.progress = decoded.progress
+        self.danmakuPreferences = decoded.danmakuPreferences
+        self.followOverrides = decoded.followOverrides
+        self.followChangedAt = decoded.followChangedAt
+        self.reminderOverrides = decoded.reminderOverrides
+        self.manualWatchOverrides = decoded.manualWatchOverrides
+        self.enabledSourceIDs = decoded.enabledSourceIDs
+        self.selectedSourceID = decoded.selectedSourceID
+        self.danmakuMappings = decoded.danmakuMappings
 
         let storedURL = defaults.string(forKey: Keys.hubURL) ?? ""
         self.hubURLString = "" // Standalone mode never restores a legacy Hub runtime dependency.
@@ -1544,80 +1414,15 @@ public final class AppModel {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
         let testing = fixtureLaunch || uiTestLaunch || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        hydrateStartupState(
+            startupScope: startupScope,
+            fixtureLaunch: fixtureLaunch,
+            testing: testing,
+            hasBuiltInConfig: effectiveBuiltIn != .empty
+        )
+        #if DEBUG
         self.isHydrating = true
         defer { self.isHydrating = false }
-        if !testing || ProcessInfo.processInfo.environment["DOKI_USE_PROVISIONED_SERVICES"] == "1" {
-            let storedRelayHost = defaults.string(forKey: Keys.tmdbRelayHost) ?? ""
-            self.tmdbRelayHost = TMDBImageRoute.normalizedRelayHost(storedRelayHost) ?? ""
-            serviceCredentials = environment.credentialStore.services(importProvisioning: true)
-            rebuildDirectTMDB()
-            rebuildDirectDanmaku()
-            // Leave guest mode when a provisioned Bangumi token was just imported,
-            // so restoreBangumiAccess can verify it instead of short-circuiting.
-            if environment.credentialStore.bangumiToken != nil { bangumiGuestMode = false }
-        } else if effectiveBuiltIn != .empty {
-            let storedRelayHost = defaults.string(forKey: Keys.tmdbRelayHost) ?? ""
-            self.tmdbRelayHost = TMDBImageRoute.normalizedRelayHost(storedRelayHost) ?? ""
-            serviceCredentials = environment.credentialStore.services(importProvisioning: false)
-            rebuildDirectTMDB()
-            rebuildDirectDanmaku()
-        } else {
-            TMDBImageRoute.configureRelay(host: nil, accessKey: nil)
-        }
-        if let data = defaults.data(forKey: "doki.source.subject-bindings.v1"), let bindings = try? JSONDecoder().decode([String: DirectSubjectSourceBinding].self, from: data) { subjectSourceBindings = bindings }
-        preferredOnlineRules = defaults.stringArray(forKey: "doki.source.preferred.v1") ?? []
-        if let data = defaults.data(forKey: "doki.source.bindings.v1"), let bindings = try? JSONDecoder().decode([String: DirectSourceBinding].self, from: data) { sourceBindings = bindings }
-        if let data = defaults.data(forKey: "doki.manual-memory.v1"), let memories = try? JSONDecoder().decode([String: ManualSourceMemory].self, from: data) { manualMemories = memories }
-        if defaults.object(forKey: "doki.remember-manual.v1") != nil { rememberManualSelection = defaults.bool(forKey: "doki.remember-manual.v1") }
-        if let data = defaults.data(forKey: "doki.source-health.v2"), let health = try? JSONDecoder().decode([String: SourceHealth].self, from: data) { sourceHealth = health }
-        disabledOnlineRuleIDs = Set(defaults.stringArray(forKey: "doki.sources.disabled.v1") ?? [])
-        proxyRequiredRuleIDs = Set(defaults.stringArray(forKey: "doki.source.proxy-required.v1") ?? [])
-        if let data = defaults.data(forKey: "doki.danmaku.offsets.v2"),
-           let stored = try? JSONDecoder().decode([String: DanmakuSourceOffset].self, from: data) {
-            danmakuOffsets = stored
-        } else if let legacy = defaults.dictionary(forKey: "doki.danmaku.offsets.v1") as? [String: Double] {
-            danmakuOffsets = legacy.mapValues { DanmakuSourceOffset(seconds: $0, updatedAt: .distantPast) }
-        } else {
-            danmakuOffsets = [:]
-        }
-        restoreUpgradeState(decoder: decoder)
-        if let data = defaults.data(forKey: "doki.sync.bangumi-policy.v1"),
-           let stored = try? decoder.decode(BangumiSyncPolicy.self, from: data) {
-            bangumiSyncPolicy = stored
-        }
-        if let data = defaults.data(forKey: "doki.sync.categories.v1"),
-           let stored = try? decoder.decode(SyncCategoriesConfig.self, from: data) {
-            syncCategories = stored
-        }
-        restoreRemoteAIAPIKeysAvailableFlag()
-        if !fixtureLaunch,
-           let layoutData = defaults.data(forKey: Keys.discoveryLayout),
-           let storedLayout = try? decoder.decode(DiscoverySectionLayout.self, from: layoutData) {
-            self.discoverySectionLayout = storedLayout
-        }
-        restoreCatalog(); restoreCalendarTimes(); restoreDiscovery(); restoreDiscoveryCuration(); restoreSearchHistory(); restoreSourceKeywordHints(); restoreSyncQueue(); restoreProgressSyncPersistence(); restorePreferenceSyncPersistence()
-        hiddenContinueWatching = defaults.dictionary(forKey: Self.hiddenContinueWatchingKey) as? [String: Date] ?? [:]
-        for intent in syncQueue.items where intent.scope == startupScope && intent.entity.hasPrefix("episode:") {
-            manualWatchOverrides["bgm-ep-" + intent.entity.dropFirst("episode:".count)] = intent.value == 1
-        }
-        if !usesFixtures {
-            restoreHomePreferenceValues(scope: nil)
-            updateHomeSyncStorageScope()
-            migrateLegacySourceBindingsForPreferenceSyncIfNeeded()
-        }
-        syncBlocklistKeySnapshot()
-        #if DEBUG
-        importPrivateServiceConfigurationIfPresent()
-        #endif
-        // The community 63-source catalog is retired. Drop any cached copy so
-        // an upgraded install cannot silently restore the old, mostly-unplayable list.
-        contentStore.remove("online-rules")
-        installMaintainedSources()
-        artworkBudgetMB = ArtworkCacheBudget.normalized(defaults.object(forKey: "doki.artworkBudgetMB.v1") as? Int ?? ArtworkCacheBudget.defaultMegabytes)
-        applyFollowOverrides()
-        applyAccountCollectionTypes()
-        applyBangumiImageRoute()
-        #if DEBUG
         if uiTestLaunch, launchArguments.contains("--demo-auth-required") {
             configureAuthenticationFixture()
         }
@@ -1714,6 +1519,8 @@ public final class AppModel {
             accountSubjectMetaTags = [:]
             accountCollectionUpdatedAt = [:]
             followChangedAt = [:]
+            collectionStateChangedAt = [:]
+            manualWatchChangedAt = [:]
             personalSeedHistory = []
             personalDisplayedSeedIDs = []
             personalRowSalt = 0
@@ -2331,6 +2138,360 @@ public final class AppModel {
     private func persistFollowChangedAt() {
         let key = accountScope.map { "doki.followChangedAt.v1." + $0 } ?? "doki.followChangedAt.v1"
         if let data = try? JSONEncoder().encode(followChangedAt) {
+            defaults.set(data, forKey: key)
+        }
+    }
+
+    private struct StartupRouting {
+        let mode: BangumiRouteMode
+        let customRoot: String
+        let policy: BangumiRoutePolicy
+    }
+
+    private struct InitialDecodedState {
+        let progress: ProgressBook
+        let danmakuPreferences: DanmakuPreferences
+        let followOverrides: [String: Subject.FollowState]
+        let followChangedAt: [String: Date]
+        let reminderOverrides: [String: Bool]
+        let manualWatchOverrides: [String: Bool]
+        let enabledSourceIDs: Set<String>
+        let selectedSourceID: String
+        let danmakuMappings: [String: DanmakuMapping]
+    }
+
+    @inline(never)
+    private static func makeStartupRouting(
+        defaults: UserDefaults,
+        launchArguments: [String],
+        launchEnvironment: [String: String],
+        effectiveBuiltIn: DokiBuiltInConfig,
+        environment: PlatformEnvironment
+    ) -> StartupRouting {
+        func launchValue(_ name: String) -> String? {
+            guard let index = launchArguments.firstIndex(of: name), index + 1 < launchArguments.count else {
+                return nil
+            }
+            return launchArguments[index + 1]
+        }
+        let storedModeRaw = defaults.string(forKey: Keys.bangumiRouteMode) ?? ""
+        let storedMode = storedModeRaw.isEmpty ? nil : BangumiRouteMode.fromStoredRawValue(storedModeRaw)
+        let storedMirrorRaw = defaults.string(forKey: Keys.bangumiCustomRoot) ?? ""
+        let normalizedStoredMirror = BangumiRoute.normalizedRoot(storedMirrorRaw)
+        let isLegacyBuiltInMirror = effectiveBuiltIn.bangumiCustomRoot != nil
+            && normalizedStoredMirror == effectiveBuiltIn.bangumiCustomRoot
+        let migratedUserCustomRoot: String
+        let migratedDefaultMode: BangumiRouteMode
+        if isLegacyBuiltInMirror {
+            migratedUserCustomRoot = ""
+            defaults.removeObject(forKey: Keys.bangumiCustomRoot)
+            migratedDefaultMode = storedMode ?? .cloud
+        } else {
+            migratedUserCustomRoot = storedMirrorRaw
+            migratedDefaultMode = storedMode ?? .cloud
+        }
+        if !storedModeRaw.isEmpty && storedModeRaw != migratedDefaultMode.rawValue {
+            defaults.set(migratedDefaultMode.rawValue, forKey: Keys.bangumiRouteMode)
+        }
+        let routeMode = (launchEnvironment["DOKI_BANGUMI_ROUTE"] ?? launchValue("--bangumi-route"))
+            .flatMap(BangumiRouteMode.fromStoredRawValue) ?? migratedDefaultMode
+        let customRoot = launchEnvironment["DOKI_BANGUMI_MIRROR"] ?? launchValue("--bangumi-mirror") ?? migratedUserCustomRoot
+        let resolvedCustomRoot = BangumiRoute.normalizedRoot(customRoot) ?? effectiveBuiltIn.bangumiCustomRoot
+        let usesBuiltInRoot = BangumiRoute.normalizedRoot(customRoot) == nil && effectiveBuiltIn.bangumiCustomRoot != nil
+        #if DEBUG
+        let simulateBangumiDown = launchEnvironment["DOKI_SIMULATE_BANGUMI_DOWN"] == "1"
+            || launchArguments.contains("--debug-simulate-bangumi-down")
+        let bangumiTransport: any BangumiTransport = simulateBangumiDown
+            ? DebugUnavailableBangumiTransport()
+            : environment.transportFactory.makeTransport()
+        #else
+        let bangumiTransport: any BangumiTransport = environment.transportFactory.makeTransport()
+        #endif
+        let routePolicy = BangumiRoutePolicy(
+            configuration: BangumiRouteConfiguration(
+                mode: routeMode,
+                customRoot: resolvedCustomRoot,
+                isBuiltInCustomRoot: usesBuiltInRoot
+            ),
+            transport: bangumiTransport
+        )
+        environment.artworkCache.installRouting(policy: routePolicy)
+        return StartupRouting(mode: routeMode, customRoot: customRoot, policy: routePolicy)
+    }
+
+    @inline(never)
+    private static func decodeInitialState(
+        defaults: UserDefaults,
+        startupScope: String?,
+        fixtureLaunch: Bool,
+        library: DemoLibrary
+    ) -> InitialDecodedState {
+        let decoder = JSONDecoder()
+        let progress: ProgressBook
+        if fixtureLaunch {
+            progress = library.seededProgress()
+        } else if let data = defaults.data(forKey: Self.deviceHistoryKey),
+                  let stored = try? decoder.decode(ProgressBook.self, from: data) {
+            progress = stored
+        } else {
+            var migrated = ProgressBook()
+            for (key, value) in defaults.dictionaryRepresentation() {
+                let isHistory = key == Keys.progress
+                    || key.hasPrefix("doki.progressScope.")
+                    || (key.hasPrefix("doki.history.v2.") && key != Self.deviceHistoryKey)
+                guard isHistory, let data = value as? Data,
+                      let book = try? decoder.decode(ProgressBook.self, from: data) else { continue }
+                migrated.merge(book)
+            }
+            progress = migrated
+        }
+
+        let danmakuPreferences: DanmakuPreferences
+        if fixtureLaunch {
+            danmakuPreferences = DanmakuPreferences()
+        } else if let data = defaults.data(forKey: Keys.danmakuPreferences),
+                  let stored = try? decoder.decode(DanmakuPreferences.self, from: data) {
+            var loaded = stored.normalized()
+            if !defaults.bool(forKey: Keys.danmakuPreferencesMigratedV2) {
+                defaults.set(true, forKey: Keys.danmakuPreferencesMigratedV2)
+                if loaded.area == .topThird && loaded.deduplicateBurst && !loaded.allowOverlap {
+                    loaded.area = .half
+                    loaded.deduplicateBurst = false
+                    loaded.lineSpacing = .standard
+                    loaded.avoidsSubtitleArea = true
+                    if let updated = try? JSONEncoder().encode(loaded) {
+                        defaults.set(updated, forKey: Keys.danmakuPreferences)
+                    }
+                }
+            }
+            danmakuPreferences = loaded
+        } else {
+            defaults.set(true, forKey: Keys.danmakuPreferencesMigratedV2)
+            danmakuPreferences = DanmakuPreferences()
+        }
+
+        let followKey = startupScope.map { "doki.followScope.v2." + $0 } ?? Keys.followOverrides
+        let followOverrides: [String: Subject.FollowState]
+        if let data = defaults.data(forKey: followKey),
+           let stored = try? decoder.decode([String: Subject.FollowState].self, from: data) {
+            followOverrides = stored
+        } else if startupScope == nil, let data = defaults.data(forKey: Keys.followOverrides),
+                  let stored = try? decoder.decode([String: Subject.FollowState].self, from: data) {
+            followOverrides = stored
+        } else {
+            followOverrides = [:]
+        }
+        let followChangedKey = startupScope.map { "doki.followChangedAt.v1." + $0 } ?? "doki.followChangedAt.v1"
+        let followChangedAt = defaults.data(forKey: followChangedKey)
+            .flatMap { try? decoder.decode([String: Date].self, from: $0) } ?? [:]
+        let reminderOverrides = defaults.data(forKey: Keys.reminderOverrides)
+            .flatMap { try? decoder.decode([String: Bool].self, from: $0) } ?? [:]
+        let manualWatchOverrides: [String: Bool]
+        if let scope = startupScope {
+            manualWatchOverrides = defaults.dictionary(forKey: "doki.watch.account." + scope) as? [String: Bool] ?? [:]
+        } else if let stored = defaults.dictionary(forKey: Self.deviceWatchKey) as? [String: Bool] {
+            manualWatchOverrides = stored
+        } else {
+            var migrated: [String: Bool] = [:]
+            for (key, value) in defaults.dictionaryRepresentation()
+            where key == Keys.watchOverrides || key.hasPrefix("doki.watchScope.") {
+                if let map = value as? [String: Bool] { migrated.merge(map) { _, new in new } }
+            }
+            manualWatchOverrides = migrated
+        }
+
+        let enabled = Set(defaults.stringArray(forKey: Keys.enabledSources)
+            ?? DemoSources.all.filter { $0.status != .disabled }.map(\.id))
+        let storedSource = defaults.string(forKey: Keys.selectedSource)
+        let validSources = DemoSources.all.filter { $0.status != .disabled && enabled.contains($0.id) }
+        let selectedSourceID = (storedSource.flatMap { s in validSources.contains { $0.id == s } ? s : nil })
+            ?? validSources.first?.id ?? ""
+
+        let danmakuMappings: [String: DanmakuMapping]
+        if fixtureLaunch {
+            let episodeID = "demo-subject-01-ep-05"
+            danmakuMappings = [
+                episodeID: DanmakuMapping(
+                    episodeID: episodeID,
+                    danmakuEpisodeID: "923450000000000105",
+                    title: "星海邮差 · 第 5 话",
+                    revision: 1,
+                    confirmed: true,
+                    provenance: "自造 fixture · 已确认（演示）"
+                )
+            ]
+        } else if let data = defaults.data(forKey: Keys.danmakuMappings),
+                  let stored = try? decoder.decode([String: DanmakuMapping].self, from: data) {
+            danmakuMappings = stored
+        } else {
+            danmakuMappings = [:]
+        }
+
+        return InitialDecodedState(
+            progress: progress,
+            danmakuPreferences: danmakuPreferences,
+            followOverrides: followOverrides,
+            followChangedAt: followChangedAt,
+            reminderOverrides: reminderOverrides,
+            manualWatchOverrides: manualWatchOverrides,
+            enabledSourceIDs: enabled,
+            selectedSourceID: selectedSourceID,
+            danmakuMappings: danmakuMappings
+        )
+    }
+
+    /// Kept `@inline(never)` outside `AppModel.init` so Swift 6 `-O` SILCombine
+    /// does not hit quadratic `visitBeginBorrowInst` blowup on the giant initializer.
+    @inline(never)
+    private func hydrateStartupState(
+        startupScope: String?,
+        fixtureLaunch: Bool,
+        testing: Bool,
+        hasBuiltInConfig: Bool
+    ) {
+        let wasHydrating = isHydrating
+        isHydrating = true
+        defer { isHydrating = wasHydrating }
+        let decoder = JSONDecoder()
+        if let scope = startupScope {
+            remoteEpisodeStates = defaults.data(forKey: "doki.remoteEpisodes.v2." + scope)
+                .flatMap { try? decoder.decode([String: Bool].self, from: $0) } ?? [:]
+            remoteEpisodeStatesFetchedAt = defaults.data(forKey: "doki.remoteFetchedAt.v2." + scope)
+                .flatMap { try? decoder.decode([String: Date].self, from: $0) } ?? [:]
+            accountCollectionTypes = defaults.data(forKey: "doki.collections.v2." + scope)
+                .flatMap { try? decoder.decode([String: Int].self, from: $0) } ?? [:]
+            accountCollectionRates = defaults.data(forKey: "doki.collectionRates.v1." + scope)
+                .flatMap { try? decoder.decode([String: Int].self, from: $0) } ?? [:]
+            accountCollectionTags = defaults.data(forKey: "doki.collectionTags.v1." + scope)
+                .flatMap { try? decoder.decode([String: [String]].self, from: $0) } ?? [:]
+            accountSubjectTags = defaults.data(forKey: "doki.subjectTags.v1." + scope)
+                .flatMap { try? decoder.decode([String: [CatalogSubject.Tag]].self, from: $0) } ?? [:]
+            accountSubjectMetaTags = defaults.data(forKey: "doki.subjectMetaTags.v1." + scope)
+                .flatMap { try? decoder.decode([String: [String]].self, from: $0) } ?? [:]
+            accountCollectionUpdatedAt = defaults.data(forKey: "doki.collectionUpdatedAt.v1." + scope)
+                .flatMap { try? decoder.decode([String: Date].self, from: $0) } ?? [:]
+            personalSeedHistory = defaults.data(forKey: "doki.seedHistory.v1." + scope)
+                .flatMap { try? decoder.decode(Set<String>.self, from: $0) } ?? []
+            personalRowSalt = defaults.integer(forKey: "doki.rowSalt.v1." + scope)
+            personalDisplayedSeedIDs = defaults.stringArray(forKey: "doki.displayedSeeds.v1." + scope) ?? []
+        }
+        if !testing || ProcessInfo.processInfo.environment["DOKI_USE_PROVISIONED_SERVICES"] == "1" {
+            let storedRelayHost = defaults.string(forKey: Keys.tmdbRelayHost) ?? ""
+            tmdbRelayHost = TMDBImageRoute.normalizedRelayHost(storedRelayHost) ?? ""
+            serviceCredentials = environment.credentialStore.services(importProvisioning: true)
+            rebuildDirectTMDB()
+            rebuildDirectDanmaku()
+            // Leave guest mode when a provisioned Bangumi token was just imported,
+            // so restoreBangumiAccess can verify it instead of short-circuiting.
+            if environment.credentialStore.bangumiToken != nil { bangumiGuestMode = false }
+        } else if hasBuiltInConfig {
+            let storedRelayHost = defaults.string(forKey: Keys.tmdbRelayHost) ?? ""
+            tmdbRelayHost = TMDBImageRoute.normalizedRelayHost(storedRelayHost) ?? ""
+            serviceCredentials = environment.credentialStore.services(importProvisioning: false)
+            rebuildDirectTMDB()
+            rebuildDirectDanmaku()
+        } else {
+            TMDBImageRoute.configureRelay(host: nil, accessKey: nil)
+        }
+        if let data = defaults.data(forKey: "doki.source.subject-bindings.v1"),
+           let bindings = try? decoder.decode([String: DirectSubjectSourceBinding].self, from: data) {
+            subjectSourceBindings = bindings
+        }
+        preferredOnlineRules = defaults.stringArray(forKey: "doki.source.preferred.v1") ?? []
+        if let data = defaults.data(forKey: "doki.source.bindings.v1"),
+           let bindings = try? decoder.decode([String: DirectSourceBinding].self, from: data) {
+            sourceBindings = bindings
+        }
+        if let data = defaults.data(forKey: "doki.manual-memory.v1"),
+           let memories = try? decoder.decode([String: ManualSourceMemory].self, from: data) {
+            manualMemories = memories
+        }
+        if defaults.object(forKey: "doki.remember-manual.v1") != nil {
+            rememberManualSelection = defaults.bool(forKey: "doki.remember-manual.v1")
+        }
+        if let data = defaults.data(forKey: "doki.source-health.v2"),
+           let health = try? decoder.decode([String: SourceHealth].self, from: data) {
+            sourceHealth = health
+        }
+        disabledOnlineRuleIDs = Set(defaults.stringArray(forKey: "doki.sources.disabled.v1") ?? [])
+        proxyRequiredRuleIDs = Set(defaults.stringArray(forKey: "doki.source.proxy-required.v1") ?? [])
+        if let data = defaults.data(forKey: "doki.danmaku.offsets.v2"),
+           let stored = try? decoder.decode([String: DanmakuSourceOffset].self, from: data) {
+            danmakuOffsets = stored
+        } else if let legacy = defaults.dictionary(forKey: "doki.danmaku.offsets.v1") as? [String: Double] {
+            danmakuOffsets = legacy.mapValues { DanmakuSourceOffset(seconds: $0, updatedAt: .distantPast) }
+        } else {
+            danmakuOffsets = [:]
+        }
+        restoreUpgradeState(decoder: decoder)
+        if let data = defaults.data(forKey: "doki.sync.bangumi-policy.v1"),
+           let stored = try? decoder.decode(BangumiSyncPolicy.self, from: data) {
+            bangumiSyncPolicy = stored
+        }
+        if let data = defaults.data(forKey: "doki.sync.categories.v1"),
+           let stored = try? decoder.decode(SyncCategoriesConfig.self, from: data) {
+            syncCategories = stored
+        }
+        restoreRemoteAIAPIKeysAvailableFlag()
+        if !fixtureLaunch,
+           let layoutData = defaults.data(forKey: Keys.discoveryLayout),
+           let storedLayout = try? decoder.decode(DiscoverySectionLayout.self, from: layoutData) {
+            discoverySectionLayout = storedLayout
+        }
+        restoreCatalog()
+        restoreCalendarTimes()
+        restoreDiscovery()
+        restoreDiscoveryCuration()
+        restoreSearchHistory()
+        restoreSourceKeywordHints()
+        restoreSyncQueue()
+        restoreProgressSyncPersistence()
+        restorePreferenceSyncPersistence()
+        restoreContinuityTimestamps(startupScope: startupScope)
+        hiddenContinueWatching = defaults.dictionary(forKey: Self.hiddenContinueWatchingKey) as? [String: Date] ?? [:]
+        for intent in syncQueue.items where intent.scope == startupScope && intent.entity.hasPrefix("episode:") {
+            manualWatchOverrides["bgm-ep-" + intent.entity.dropFirst("episode:".count)] = intent.value == 1
+        }
+        if !usesFixtures {
+            restoreHomePreferenceValues(scope: nil)
+            updateHomeSyncStorageScope()
+            migrateLegacySourceBindingsForPreferenceSyncIfNeeded()
+        }
+        syncBlocklistKeySnapshot()
+        #if DEBUG
+        importPrivateServiceConfigurationIfPresent()
+        #endif
+        // The community 63-source catalog is retired. Drop any cached copy so
+        // an upgraded install cannot silently restore the old, mostly-unplayable list.
+        contentStore.remove("online-rules")
+        installMaintainedSources()
+        artworkBudgetMB = ArtworkCacheBudget.normalized(defaults.object(forKey: "doki.artworkBudgetMB.v1") as? Int ?? ArtworkCacheBudget.defaultMegabytes)
+        applyFollowOverrides()
+        applyAccountCollectionTypes()
+        applyBangumiImageRoute()
+    }
+
+    @inline(never)
+    func restoreContinuityTimestamps(startupScope: String?) {
+        let decoder = JSONDecoder()
+        let collectionStateKey = startupScope.map { "doki.collectionStateChangedAt.v1." + $0 } ?? "doki.collectionStateChangedAt.v1"
+        collectionStateChangedAt = defaults.data(forKey: collectionStateKey)
+            .flatMap { try? decoder.decode([String: Date].self, from: $0) } ?? [:]
+        let manualWatchChangedKey = startupScope.map { "doki.manualWatchChangedAt.v1." + $0 } ?? "doki.manualWatchChangedAt.v1"
+        manualWatchChangedAt = defaults.data(forKey: manualWatchChangedKey)
+            .flatMap { try? decoder.decode([String: Date].self, from: $0) } ?? [:]
+    }
+
+    private func persistCollectionStateChangedAt() {
+        let key = accountScope.map { "doki.collectionStateChangedAt.v1." + $0 } ?? "doki.collectionStateChangedAt.v1"
+        if let data = try? JSONEncoder().encode(collectionStateChangedAt) {
+            defaults.set(data, forKey: key)
+        }
+    }
+
+    private func persistManualWatchChangedAt() {
+        let key = accountScope.map { "doki.manualWatchChangedAt.v1." + $0 } ?? "doki.manualWatchChangedAt.v1"
+        if let data = try? JSONEncoder().encode(manualWatchChangedAt) {
             defaults.set(data, forKey: key)
         }
     }

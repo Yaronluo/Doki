@@ -38,34 +38,137 @@ public extension AppModel {
         #endif
         let now = Date.now
         var seen = Set<String>()
-        return Array(progress.recent.compactMap { position -> ContinueWatchingItem? in
-            guard position.positionSeconds > 0, seen.insert(position.subjectID).inserted,
-                  hiddenContinueWatching[position.subjectID].map({ $0 < position.updatedAt }) ?? true,
-                  let subject = catalogSubjects[position.subjectID] ?? sourceLibrary.subject(id: position.subjectID)
-                      ?? Self.fallbackContinueSubject(for: position),
-                  !usesFixtures || subject.followState != .completed else { return nil }
-            let chapters = subject.isRealCatalog ? (catalogEpisodes[subject.id] ?? []) : sourceLibrary.episodes(for: subject)
-            guard let episode = chapters.first(where: { $0.id == position.episodeID })
-                ?? Self.fallbackContinueEpisode(for: position) else { return nil }
-            if watchedForContinuity(episode) {
-                guard let next = chapters.first(where: {
-                    $0.sort > episode.sort && !watchedForContinuity($0) && hasAired($0, for: subject, at: now)
-                }) else { return nil }
-                return ContinueWatchingItem(subject: subject, episode: next, positionSeconds: 0,
-                    durationSeconds: next.durationSeconds, updatedAt: position.updatedAt, isNextEpisode: true)
+        var results: [ContinueWatchingItem] = []
+
+        for position in progress.recent {
+            guard !seen.contains(position.subjectID) else { continue }
+            // Skip accidental taps, source probes, and brief auto-next openings
+            // (< 30s or < 5% for short clips) WITHOUT consuming `seen` so an
+            // earlier meaningful episode for the same subject still surfaces.
+            let isExplicitManualWatch = manualWatchOverrides[position.episodeID] == true
+            guard position.isMeaningfulResume || position.isNearEnd || isExplicitManualWatch else {
+                continue
             }
+            seen.insert(position.subjectID)
+
+            guard hiddenContinueWatching[position.subjectID].map({ $0 < position.updatedAt }) ?? true,
+                  let subject = catalogSubjects[position.subjectID] ?? sourceLibrary.subject(id: position.subjectID)
+                      ?? Self.fallbackContinueSubject(for: position) else {
+                continue
+            }
+
+            let followState: Subject.FollowState = subject.isRealCatalog
+                ? resolvedFollowState(for: subject.id)
+                : (followOverrides[subject.id] ?? subject.followState)
+            let statusChangedAt = effectiveCollectionStatusChangedAt(for: subject.id)
+            var isRewatch = false
+            if followState == .completed || followState == .dropped || followState == .paused {
+                // Completed / dropped / paused shows exit Continue Watching unless
+                // the user started a new meaningful playback AFTER the status change.
+                guard let statusChangedAt, position.updatedAt > statusChangedAt else {
+                    continue
+                }
+                isRewatch = (followState == .completed)
+            }
+
+            let chapters = continuityChapters(for: subject, sourceLibrary: sourceLibrary)
+            guard let episode = chapters.first(where: { $0.id == position.episodeID })
+                ?? Self.fallbackContinueEpisode(for: position) else {
+                continue
+            }
+
+            let episodeCompleted = isPositionCompletedForContinuity(
+                episode: episode,
+                position: position,
+                subject: subject,
+                sourceLibrary: sourceLibrary,
+                isRewatch: isRewatch,
+                statusChangedAt: statusChangedAt
+            )
+
+            if episodeCompleted {
+                guard let next = nextContinuityEpisode(
+                    after: episode,
+                    in: chapters,
+                    for: subject,
+                    at: now,
+                    isRewatch: isRewatch,
+                    currentPositionUpdatedAt: position.updatedAt
+                ) else {
+                    continue
+                }
+                // Preserve an existing meaningful mid-episode checkpoint on `next`
+                // (e.g. watched Ep 10 to 12:00, then rewatched Ep 1 to completion).
+                if let existingNextPos = progress(for: next.id),
+                   existingNextPos.isMeaningfulResume,
+                   !existingNextPos.isCompletedForContinuity,
+                   !isRewatch || statusChangedAt.map({ existingNextPos.updatedAt > $0 }) ?? false {
+                    let recordedDuration = existingNextPos.durationSeconds
+                    let duration = recordedDuration.isFinite && recordedDuration > 0
+                        ? recordedDuration
+                        : next.durationSeconds
+                    results.append(ContinueWatchingItem(
+                        subject: subject,
+                        episode: next,
+                        positionSeconds: existingNextPos.positionSeconds,
+                        durationSeconds: duration,
+                        updatedAt: max(position.updatedAt, existingNextPos.updatedAt),
+                        isNextEpisode: false,
+                        isRewatch: isRewatch,
+                        isNewEpisode: false
+                    ))
+                    continue
+                }
+                let effectiveDate: Date
+                let isNewEpisode: Bool
+                if !isRewatch, subject.isRealCatalog, let airDate = next.airDate,
+                   airDate > position.updatedAt {
+                    let clampedAir = min(now, airDate)
+                    effectiveDate = max(position.updatedAt, clampedAir)
+                    isNewEpisode = now.timeIntervalSince(clampedAir) <= 7 * 86_400
+                } else {
+                    effectiveDate = position.updatedAt
+                    isNewEpisode = false
+                }
+                results.append(ContinueWatchingItem(
+                    subject: subject,
+                    episode: next,
+                    positionSeconds: 0,
+                    durationSeconds: next.durationSeconds,
+                    updatedAt: effectiveDate,
+                    isNextEpisode: true,
+                    isRewatch: isRewatch,
+                    isNewEpisode: isNewEpisode
+                ))
+                continue
+            }
+
             let recordedDuration = position.durationSeconds
             let duration = recordedDuration.isFinite && recordedDuration > 0
                 ? recordedDuration
                 : episode.durationSeconds
-            return ContinueWatchingItem(
+            // When the user explicitly marked a finished episode as unwatched,
+            // do not render a misleading 100% bar with "剩不到 1 分钟".
+            let displayPosition = (manualWatchOverrides[episode.id] == false && position.isNearEnd)
+                ? 0
+                : position.positionSeconds
+            results.append(ContinueWatchingItem(
                 subject: subject,
                 episode: episode,
-                positionSeconds: position.positionSeconds,
+                positionSeconds: displayPosition,
                 durationSeconds: duration,
-                updatedAt: position.updatedAt
-            )
-        }.prefix(12))
+                updatedAt: position.updatedAt,
+                isNextEpisode: false,
+                isRewatch: isRewatch,
+                isNewEpisode: false
+            ))
+        }
+
+        results.sort { lhs, rhs in
+            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+            return lhs.subject.id < rhs.subject.id
+        }
+        return Array(results.prefix(12))
     }
 
     func hideFromContinueWatching(_ item: ContinueWatchingItem) {
@@ -75,7 +178,7 @@ public extension AppModel {
             defaults.set(hiddenContinueWatching, forKey: Self.hiddenContinueWatchingKey)
             markHiddenContinueDirty(subjectID: item.subject.id)
         }
-        showToast("已从继续观看隐藏")
+        showToast("已移出继续观看，下次播放时自动恢复")
     }
 
     func refreshContinueWatchingChapters() async {
@@ -83,21 +186,24 @@ public extension AppModel {
         let now = Date.now
         var seen = Set<String>()
         let candidates = progress.recent.compactMap { position -> Subject? in
+            guard position.isMeaningfulResume || position.isNearEnd || manualWatchOverrides[position.episodeID] == true else {
+                return nil
+            }
             guard seen.insert(position.subjectID).inserted,
                   now.timeIntervalSince(position.updatedAt) < 30 * 86400,
                   hiddenContinueWatching[position.subjectID].map({ $0 < position.updatedAt }) ?? true,
                   manualWatchOverrides[position.episodeID] != false,
-                  position.isNearEnd || manualWatchOverrides[position.episodeID] == true || remoteEpisodeStates[position.episodeID] == true,
+                  position.isCompletedForContinuity || manualWatchOverrides[position.episodeID] == true || remoteEpisodeStates[position.episodeID] == true,
                   let subject = catalogSubjects[position.subjectID] ?? Self.fallbackContinueSubject(for: position),
                   subject.isRealCatalog else { return nil }
-            let chapters = catalogEpisodes[subject.id] ?? []
+            let chapters = continuityChapters(for: subject, sourceLibrary: library)
             if let current = chapters.first(where: { $0.id == position.episodeID }),
                chapters.contains(where: { $0.sort > current.sort && !isWatched($0) && hasAired($0, for: subject, at: now) }) {
                 return nil
             }
             return subject
         }
-        for subject in candidates.prefix(4) {
+        for subject in candidates.prefix(8) {
             guard !Task.isCancelled, playerRoute == nil, selectedTab == .discover || selectedTab == .profile else { return }
             let previous = catalogEpisodes[subject.id]
             _ = try? await resolveCatalogEpisodes(subjectID: subject.id, bangumiID: subject.bgmSubjectId, revalidate: true)
@@ -105,37 +211,211 @@ public extension AppModel {
         }
     }
 
+    private func effectiveCollectionStatusChangedAt(for subjectID: String) -> Date? {
+        if let tracked = collectionStateChangedAt[subjectID] {
+            if let synced = syncedCollectionRecords[subjectID]?.updatedAt {
+                return max(tracked, synced)
+            }
+            return tracked
+        }
+        return [
+            accountCollectionUpdatedAt[subjectID],
+            syncedCollectionRecords[subjectID]?.updatedAt
+        ].compactMap { $0 }.max()
+    }
+
+    private func effectiveManualWatchChangedAt(for episodeID: String) -> Date? {
+        [
+            manualWatchChangedAt[episodeID],
+            syncedWatchedRecords[episodeID]?.updatedAt
+        ].compactMap { $0 }.max()
+    }
+
+    private func continuityChapters(for subject: Subject, sourceLibrary: DemoLibrary) -> [Episode] {
+        guard subject.isRealCatalog else { return sourceLibrary.episodes(for: subject) }
+        if let cached = catalogEpisodes[subject.id], !cached.isEmpty {
+            return cached
+        }
+        if let record = catalogDB.episodeRecord(for: subject.id), !record.episodes.isEmpty {
+            return record.episodes.sorted { $0.sort < $1.sort }
+        }
+        return []
+    }
+
+    private func isPositionCompletedForContinuity(
+        episode: Episode,
+        position: PlaybackPosition,
+        subject: Subject,
+        sourceLibrary: DemoLibrary,
+        isRewatch: Bool,
+        statusChangedAt: Date?
+    ) -> Bool {
+        let manualTimestamp = effectiveManualWatchChangedAt(for: episode.id)
+        if let manual = manualWatchOverrides[episode.id] {
+            if !manual {
+                // Respect explicit "unwatched" unless the user completed it again afterwards.
+                if let manualTimestamp, position.updatedAt > manualTimestamp, position.isCompletedForContinuity {
+                    return true
+                }
+                return false
+            }
+            // A stale manual watched flag from before a new mid-episode
+            // playback must not kick an active rewatch out of Continue Watching.
+            if let manualTimestamp, manualTimestamp < position.updatedAt,
+               position.isMeaningfulResume, !position.isCompletedForContinuity {
+                return false
+            }
+            return true
+        }
+        if position.isCompletedForContinuity {
+            return true
+        }
+        if isRewatch {
+            return false
+        }
+        if remoteEpisodeStates[episode.id] == true {
+            // If the user explicitly started replaying an older watched episode
+            // AFTER the last Bangumi collection update and paused mid-way, keep
+            // resuming it rather than silently discarding their rewatch position.
+            if let statusChangedAt, position.updatedAt > statusChangedAt, position.isMeaningfulResume {
+                return false
+            }
+            return true
+        }
+        if !subject.isRealCatalog {
+            return sourceLibrary.isWatched(subject: subject, episode: episode, progress: progress)
+        }
+        return false
+    }
+
+    private func nextContinuityEpisode(
+        after episode: Episode,
+        in chapters: [Episode],
+        for subject: Subject,
+        at now: Date,
+        isRewatch: Bool,
+        currentPositionUpdatedAt: Date
+    ) -> Episode? {
+        if isRewatch {
+            // Compare against `currentPositionUpdatedAt` (not the original
+            // completion date) so 2nd, 3rd, and Nth rewatches all advance
+            // cleanly through every aired episode while still honoring a newer
+            // manual "标记本集已看" skip on the promoted episode.
+            return chapters.first { candidate in
+                guard candidate.sort > episode.sort, hasAired(candidate, for: subject, at: now) else {
+                    return false
+                }
+                if let pos = progress(for: candidate.id),
+                   pos.updatedAt > currentPositionUpdatedAt,
+                   pos.isCompletedForContinuity {
+                    return false
+                }
+                if manualWatchOverrides[candidate.id] == true,
+                   let ts = effectiveManualWatchChangedAt(for: candidate.id),
+                   ts > currentPositionUpdatedAt {
+                    return false
+                }
+                return true
+            }
+        }
+        return chapters.first { candidate in
+            candidate.sort > episode.sort
+                && !watchedForContinuity(candidate)
+                && hasAired(candidate, for: subject, at: now)
+        }
+    }
+
     private func hasAired(_ episode: Episode, for subject: Subject, at now: Date) -> Bool {
         if !subject.isRealCatalog { return episode.availability == .available }
         guard let airDate = episode.airDate else { return episode.availability == .available }
         let calendar = DiscoveryPolicy.calendar
-        if calendar.startOfDay(for: airDate) < calendar.startOfDay(for: now) { return true }
-        guard calendar.isDate(airDate, inSameDayAs: now),
-              let airing = calendarAiringDisplay(for: subject, on: now, calendar: calendar) else { return false }
-        return airing.shortLabel.hasPrefix("已播 ")
+        let airDay = calendar.startOfDay(for: airDate)
+        let today = calendar.startOfDay(for: now)
+        if airDay < today { return true }
+        guard airDay == today else { return false }
+        if let airing = calendarAiringDisplay(for: subject, on: now, calendar: calendar) {
+            return airing.shortLabel.hasPrefix("已播 ")
+        }
+        return episode.availability == .available
     }
 
     private func watchedForContinuity(_ episode: Episode) -> Bool {
         if let manual = manualWatchOverrides[episode.id] { return manual }
-        return isWatched(episode) || progress(for: episode.id)?.isNearEnd == true
+        return isWatched(episode) || progress(for: episode.id)?.isCompletedForContinuity == true
     }
 
     func subjectWatchAction(for subject: Subject) -> SubjectWatchAction {
         let now = Date.now
-        let chapters = episodes(for: subject)
+        let chapters = continuityChapters(for: subject, sourceLibrary: library)
         let eligible = chapters.filter { episode in
             hasAired(episode, for: subject, at: now) || (subject.isRealCatalog && episode.airDate == nil)
         }
+        let followState: Subject.FollowState = subject.isRealCatalog
+            ? resolvedFollowState(for: subject.id)
+            : (followOverrides[subject.id] ?? subject.followState)
+        let statusChangedAt = effectiveCollectionStatusChangedAt(for: subject.id)
+
+        // Active rewatch of a completed show: match Continue Watching so the
+        // detail primary button resumes or advances the rewatch cleanly.
+        if followState == .completed,
+           let statusChangedAt,
+           let latest = latestMeaningfulPosition(for: subject.id),
+           latest.updatedAt > statusChangedAt,
+           let current = eligible.first(where: { $0.id == latest.episodeID }) {
+            let completed = isPositionCompletedForContinuity(
+                episode: current,
+                position: latest,
+                subject: subject,
+                sourceLibrary: library,
+                isRewatch: true,
+                statusChangedAt: statusChangedAt
+            )
+            if !completed {
+                let position = savedResumeSeconds(for: current)
+                return position > 3 ? .resume(current, seconds: position) : .play(current)
+            }
+            if let next = nextContinuityEpisode(
+                after: current,
+                in: eligible,
+                for: subject,
+                at: now,
+                isRewatch: true,
+                currentPositionUpdatedAt: latest.updatedAt
+            ) {
+                let position = savedResumeSeconds(for: next)
+                if let nextPos = progress(for: next.id),
+                   nextPos.isMeaningfulResume,
+                   !nextPos.isCompletedForContinuity,
+                   nextPos.updatedAt > statusChangedAt,
+                   position > 3 {
+                    return .resume(next, seconds: position)
+                }
+                return .play(next)
+            }
+            return .completed
+        }
+
         let target: Episode?
         if let manual = eligible.first(where: { manualWatchOverrides[$0.id] == false }) {
             target = manual
-        } else if let latest = latestPosition(for: subject.id),
+        } else if followState == .completed, !eligible.isEmpty {
+            // An already-completed show without an active post-completion
+            // rewatch (handled above) stays `.completed` even if individual
+            // episodes were never marked watched on Bangumi.
+            return .completed
+        } else if let latest = latestMeaningfulPosition(for: subject.id),
                   let current = eligible.first(where: { $0.id == latest.episodeID }) {
-            target = !watchedForContinuity(current) ? current : eligible.first {
+            let completed = isPositionCompletedForContinuity(
+                episode: current,
+                position: latest,
+                subject: subject,
+                sourceLibrary: library,
+                isRewatch: false,
+                statusChangedAt: statusChangedAt
+            )
+            target = !completed ? current : eligible.first {
                 $0.sort > current.sort && !watchedForContinuity($0) && hasAired($0, for: subject, at: now)
             }
-        } else if resolvedFollowState(for: subject.id) == .completed, !eligible.isEmpty {
-            return .completed
         } else {
             target = eligible.first { !watchedForContinuity($0) }
         }
@@ -147,13 +427,23 @@ public extension AppModel {
             !watchedForContinuity(episode) && !hasAired(episode, for: subject, at: now)
                 && (episode.airDate != nil || episode.availability == .scheduled)
         }) { return .upcoming(future.airDate) }
-        let latest = latestPosition(for: subject.id)
+        let latest = latestMeaningfulPosition(for: subject.id) ?? latestPosition(for: subject.id)
         if !eligible.isEmpty && eligible.allSatisfy({ watchedForContinuity($0) })
             && (subject.totalEpisodes <= 0 || eligible.count >= subject.totalEpisodes) {
             return .completed
         }
-        if latest?.isNearEnd == true && !chapters.isEmpty { return .upcoming(nil) }
+        if latest?.isCompletedForContinuity == true && !chapters.isEmpty { return .upcoming(nil) }
         return .unavailable
+    }
+
+    /// Most recent playback record for a subject that crossed the meaningful
+    /// resume threshold (or reached end / explicit manual watch), ignoring
+    /// accidental brief taps or auto-next openings.
+    private func latestMeaningfulPosition(for subjectID: String) -> PlaybackPosition? {
+        progress.recent.first { position in
+            position.subjectID == subjectID
+                && (position.isMeaningfulResume || position.isNearEnd || manualWatchOverrides[position.episodeID] == true)
+        }
     }
 
     private static func fallbackContinueSubject(for position: PlaybackPosition) -> Subject? {
@@ -473,7 +763,12 @@ public extension AppModel {
         if firstCheckpoint, !usesFixtures { schedulePersistCatalog() }
         // The journal stores positions from seeks and pauses as well. Only
         // the player may attest that playback crossed the watched threshold.
+        // Skip Bangumi episode auto-marking when rewatching a show already
+        // marked overall `.completed`: pushing a per-episode write would bump
+        // Bangumi's collection `updated_at` past this rewatch checkpoint and
+        // unexpectedly dismiss "重温 · 下一集" on the next account refresh.
         guard sameScope, Subject.isCatalogSubjectID(route.subjectID),
+              resolvedFollowState(for: route.subjectID) != .completed,
               reason == .watched || reason == .ended,
               PlaybackProgressPolicy.isWatched(
                   position: position,

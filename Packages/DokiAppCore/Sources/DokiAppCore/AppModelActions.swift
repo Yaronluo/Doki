@@ -89,22 +89,31 @@ public extension AppModel {
     }
 
     /// Manual `markWatched` toggles one episode override; mirror that into
-    /// `followChangedAt` while ignoring multi-key restores and key removals
-    /// (sync reconciliation clears overrides, which is not user activity).
+    /// `followChangedAt` and `manualWatchChangedAt` while ignoring multi-key
+    /// restores and key removals (sync reconciliation clears overrides, which
+    /// is not user activity).
     func noteManualWatchOverrideActivity(from previous: [String: Bool]) {
         var changedEpisodeID: String?
         for (episodeID, watched) in manualWatchOverrides where previous[episodeID] != watched {
             guard changedEpisodeID == nil else { return }
             changedEpisodeID = episodeID
         }
-        guard let episodeID = changedEpisodeID,
-              let subjectID = episode(id: episodeID)?.subjectID else { return }
+        guard let episodeID = changedEpisodeID else { return }
+        manualWatchChangedAt[episodeID] = .now
+        guard let subjectID = episode(id: episodeID)?.subjectID else { return }
         markFollowActivity(subjectID)
     }
 
     func setFollowState(_ subject: Subject, state: Subject.FollowState) {
+        let now = Date.now
+        let previousState = subject.isRealCatalog
+            ? resolvedFollowState(for: subject.id)
+            : (followOverrides[subject.id] ?? subject.followState)
         followOverrides[subject.id] = state
-        markFollowActivity(subject.id)
+        if previousState != state || collectionStateChangedAt[subject.id] == nil {
+            collectionStateChangedAt[subject.id] = now
+        }
+        markFollowActivity(subject.id, at: now)
         if subject.isRealCatalog {
             catalogSubjects[subject.id]?.followState = state
             persistCatalog()

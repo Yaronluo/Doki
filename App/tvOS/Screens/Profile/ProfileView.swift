@@ -235,13 +235,14 @@ struct ProfileView: View {
             ] + (item.isNextEpisode ? [] : [TVWallCommand(title: "从头播放") {
                     model.presentPlayer(for: item.subject, episode: item.episode, startAt: 0)
                 }]) + [
+                TVWallCommand(title: "标记本集已看") { model.markWatched(item.episode, watched: true) },
                 TVWallCommand(title: "查看详情") {
                     model.transitionSourceID = nil
                     model.profilePath.append(.subject(item.subject.id))
                 },
-                TVWallCommand(title: "从继续观看隐藏") { model.hideFromContinueWatching(item) },
+                TVWallCommand(title: "移出继续观看") { model.hideFromContinueWatching(item) },
             ],
-            revision: AnyHashable("\(item.episode.id)|\(Int(artSize.width))|\(item.positionSeconds)"),
+            revision: AnyHashable("\(item.episode.id)|\(Int(artSize.width))|\(item.positionSeconds)|\(item.statusBadge ?? "")"),
             focusScale: 1.035,
             content: { focused in
                 AnyView(ProfileContinueCard(

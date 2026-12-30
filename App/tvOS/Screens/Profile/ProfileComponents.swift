@@ -264,6 +264,19 @@ struct ProfileContinueCard: View {
                     startPoint: .center,
                     endPoint: .bottom
                 )
+                if let badge = item.statusBadge {
+                    Text(badge)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(
+                            (item.isNewEpisode ? TVDesignTokens.accent(for: .dark) : Color.black.opacity(0.66)),
+                            in: Capsule()
+                        )
+                        .padding(14)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
                 if showsProgress {
                     DokiEdgeProgressBar(fraction: item.fraction, tint: TVDesignTokens.accent(for: .dark), height: 5)
                 }
@@ -298,7 +311,7 @@ struct ProfileContinueCard: View {
                     .lineLimit(1)
                     .frame(width: width, alignment: .leading)
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text(item.episodeLine)
+                    Text(item.statusBadge != nil ? item.rawEpisodeLine : item.episodeLine)
                         .font(.system(size: 18, weight: .medium))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -323,7 +336,7 @@ struct ProfileContinueCard: View {
     }
 
     private var showsProgress: Bool {
-        item.durationSeconds.isFinite && item.durationSeconds > 0
+        item.showsProgressBar
     }
 
     private var playBadge: some View {

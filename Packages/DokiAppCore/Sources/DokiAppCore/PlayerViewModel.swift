@@ -78,6 +78,10 @@ public final class PlayerViewModel {
     @ObservationIgnored private var installingReplacement: InstallingReplacement?
     @ObservationIgnored private var replacementGeneration = UUID()
     @ObservationIgnored private var reportedWatched = false
+    /// Mirrors `bangumiSyncPolicy.watchThresholdPercent` (0 disables auto-mark,
+    /// 80 or 90 sets the percentage threshold) so playback checkpoints respect
+    /// the user's configured watch threshold instead of hardcoding 90%.
+    @ObservationIgnored public var watchThresholdPercent: Int = 90
     @ObservationIgnored private var mediaProxy: MediaProxyServer?
     @ObservationIgnored private var localPackServer: LocalPackHTTPServer?
     @ObservationIgnored private var onCheckpoint: ((Double, Double, PlaybackCheckpointReason) -> Void)?
@@ -1536,7 +1540,11 @@ public final class PlayerViewModel {
         } else if readyForPlayback, wasPlaying, phase == .playing, advanced > 0 {
             lastAdvanceAt = now
             if !reportedWatched, !isUnexpectedShortMedia,
-               PlaybackProgressPolicy.isWatched(position: currentTime, duration: duration) {
+               PlaybackProgressPolicy.isWatched(
+                   position: currentTime,
+                   duration: duration,
+                   thresholdPercent: watchThresholdPercent
+               ) {
                 reportedWatched = true
                 checkpointNow(force: true, reason: .watched)
             }

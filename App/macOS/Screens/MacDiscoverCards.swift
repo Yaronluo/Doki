@@ -131,7 +131,11 @@ struct MacContinueStillCard: View {
     }
 
     private var showsProgress: Bool {
-        !item.isNextEpisode && item.durationSeconds.isFinite && item.durationSeconds > 0
+        item.showsProgressBar
+    }
+
+    private var subtitleLine: String {
+        item.statusBadge != nil ? item.rawEpisodeLine : item.episodeLine
     }
 
     @ViewBuilder
@@ -192,6 +196,21 @@ struct MacContinueStillCard: View {
                             .transition(.opacity.combined(with: .scale(scale: 0.84)))
                     }
 
+                    if let badge = item.statusBadge {
+                        Text(badge)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(
+                                (item.isNewEpisode ? DokiTheme.accent : Color.black.opacity(0.62)),
+                                in: Capsule()
+                            )
+                            .padding(8)
+                            .frame(width: width, height: artHeight, alignment: .topLeading)
+                            .allowsHitTesting(false)
+                    }
+
                     if showsProgress {
                         DokiEdgeProgressBar(
                             fraction: item.fraction,
@@ -217,7 +236,7 @@ struct MacContinueStillCard: View {
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(item.episodeLine)
+                        Text(subtitleLine)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -240,8 +259,22 @@ struct MacContinueStillCard: View {
         .accessibilityLabel(Text("继续观看 \(item.subject.title)，\(item.episodeLine)"))
         .accessibilityValue(Text(item.accessibilityProgressValue))
         .contextMenu {
-            Button(item.playTitle, action: action)
-            Button("从继续观看隐藏") { model.hideFromContinueWatching(item) }
+            Button(item.playTitle, systemImage: "play.fill", action: action)
+            if !item.isNextEpisode {
+                Button("从头播放本集", systemImage: "arrow.counterclockwise") {
+                    model.presentPlayer(for: item.subject, episode: item.episode, startAt: 0)
+                }
+            }
+            Button("标记本集已看", systemImage: "checkmark.circle") {
+                model.markWatched(item.episode, watched: true)
+            }
+            Button("查看番剧详情", systemImage: "info.circle") {
+                model.openSubjectFromAnyTab(item.subject.id)
+            }
+            Divider()
+            Button("移出继续观看", systemImage: "eye.slash", role: .destructive) {
+                model.hideFromContinueWatching(item)
+            }
         }
     }
 }

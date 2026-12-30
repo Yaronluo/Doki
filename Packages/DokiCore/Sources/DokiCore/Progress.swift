@@ -23,6 +23,39 @@ public enum PlaybackProgressPolicy {
         return duration - position <= nearEndThresholdSeconds
     }
 
+    /// Minimum playback position required before an episode counts as actively
+    /// started in Continue Watching. Prevents accidental taps, source probes,
+    /// or 2-second auto-next transitions from polluting the shelf with an empty
+    /// progress bar and misleading full-episode remaining copy.
+    /// Regular 24-minute TV episodes require 30s; short clips require 5% (min 1s).
+    public static let meaningfulResumeMinimumSeconds: Double = 30
+    public static let meaningfulResumeFraction: Double = 0.05
+
+    public static func isMeaningfulResume(position: Double, duration: Double) -> Bool {
+        guard position.isFinite, position > 0 else { return false }
+        guard duration.isFinite, duration > 0 else {
+            return position >= meaningfulResumeMinimumSeconds
+        }
+        let threshold = min(meaningfulResumeMinimumSeconds, duration * meaningfulResumeFraction)
+        return position >= max(1, threshold)
+    }
+
+    /// Continuity completion threshold used to advance Continue Watching to the
+    /// next episode (distinct from `isNearEnd = 5s` which controls in-episode
+    /// resume reset, and distinct from Bangumi auto-watch upload).
+    /// Covers typical 90s ED + 15s preview across shorts, 24m TV, 48m OVA, and
+    /// 2h movies (`max(90%, duration - 180s)`).
+    public static let continuityCompletionFraction: Double = 0.90
+    public static let continuityCompletionMaxTailSeconds: Double = 180
+
+    public static func isCompletedForContinuity(position: Double, duration: Double) -> Bool {
+        guard position.isFinite, duration.isFinite, duration > 0, position > 0 else { return false }
+        if isNearEnd(position: position, duration: duration) { return true }
+        guard isMeaningfulResume(position: position, duration: duration) else { return false }
+        let threshold = max(duration * continuityCompletionFraction, duration - continuityCompletionMaxTailSeconds)
+        return position >= threshold
+    }
+
     /// Auto-watch state, kept separate from resume suppression. A clip counts
     /// once playback reaches the later of `thresholdPercent`% and 100 seconds
     /// before the end. Passing `thresholdPercent <= 0` disables auto-watching.
@@ -125,6 +158,20 @@ public struct PlaybackPosition: Codable, Hashable, Sendable {
 
     public var isNearEnd: Bool {
         PlaybackProgressPolicy.isNearEnd(
+            position: positionSeconds,
+            duration: durationSeconds
+        )
+    }
+
+    public var isMeaningfulResume: Bool {
+        PlaybackProgressPolicy.isMeaningfulResume(
+            position: positionSeconds,
+            duration: durationSeconds
+        )
+    }
+
+    public var isCompletedForContinuity: Bool {
+        PlaybackProgressPolicy.isCompletedForContinuity(
             position: positionSeconds,
             duration: durationSeconds
         )

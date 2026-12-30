@@ -588,7 +588,11 @@ struct IOSContinueWatchingCard: View {
     }
 
     private var showsProgress: Bool {
-        !item.isNextEpisode && item.durationSeconds.isFinite && item.durationSeconds > 0
+        item.showsProgressBar
+    }
+
+    private var subtitleLine: String {
+        item.statusBadge != nil ? item.rawEpisodeLine : item.episodeLine
     }
 
     @ViewBuilder
@@ -624,7 +628,7 @@ struct IOSContinueWatchingCard: View {
     }
 
     private var episodeText: some View {
-        Text(item.episodeLine)
+        Text(subtitleLine)
             .font(.caption)
             .foregroundStyle(.secondary)
             .lineLimit(1)
@@ -674,6 +678,20 @@ struct IOSContinueWatchingCard: View {
                 ZStack(alignment: .bottom) {
                     artwork
                         .frame(width: Self.cardWidth, height: Self.artworkHeight)
+                    if let badge = item.statusBadge {
+                        Text(badge)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(
+                                (item.isNewEpisode ? IOSPalette.accent : Color.black.opacity(0.62)),
+                                in: Capsule()
+                            )
+                            .padding(8)
+                            .frame(width: Self.cardWidth, height: Self.artworkHeight, alignment: .topLeading)
+                            .allowsHitTesting(false)
+                    }
                     if showsProgress {
                         DokiEdgeProgressBar(
                             fraction: item.fraction,
@@ -709,8 +727,8 @@ struct IOSContinueWatchingCard: View {
                 }
             }
             if let model {
-                Button { model.hideFromContinueWatching(item) } label: {
-                    Label("从继续观看隐藏", systemImage: "eye.slash")
+                Button { model.markWatched(item.episode, watched: true) } label: {
+                    Label("标记本集已看", systemImage: "checkmark.circle")
                 }
                 Button {
                     zoomCoordinator?.register(sourceID: sourceID, for: item.subject.id)
@@ -720,6 +738,10 @@ struct IOSContinueWatchingCard: View {
                 }
                 Menu("追番状态") {
                     FollowStatusChoices(model: model, subject: item.subject, accessibilityIDPrefix: "context-follow-state")
+                }
+                Divider()
+                Button(role: .destructive) { model.hideFromContinueWatching(item) } label: {
+                    Label("移出继续观看", systemImage: "eye.slash")
                 }
             }
         }

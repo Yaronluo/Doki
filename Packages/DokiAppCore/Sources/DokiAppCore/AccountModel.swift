@@ -157,6 +157,12 @@ public extension AppModel {
         if let data = try? JSONEncoder().encode(followChangedAt) {
             defaults.set(data, forKey: "doki.followChangedAt.v1." + scope)
         }
+        if let data = try? JSONEncoder().encode(collectionStateChangedAt) {
+            defaults.set(data, forKey: "doki.collectionStateChangedAt.v1." + scope)
+        }
+        if let data = try? JSONEncoder().encode(manualWatchChangedAt) {
+            defaults.set(data, forKey: "doki.manualWatchChangedAt.v1." + scope)
+        }
         if let data = try? JSONEncoder().encode(remoteEpisodeStates) {
             defaults.set(data, forKey: "doki.remoteEpisodes.v2." + scope)
         }
@@ -207,6 +213,10 @@ public extension AppModel {
             }
             followChangedAt = defaults.data(forKey: "doki.followChangedAt.v1")
                 .flatMap { try? decoder.decode([String: Date].self, from: $0) } ?? [:]
+            collectionStateChangedAt = defaults.data(forKey: "doki.collectionStateChangedAt.v1")
+                .flatMap { try? decoder.decode([String: Date].self, from: $0) } ?? [:]
+            manualWatchChangedAt = defaults.data(forKey: "doki.manualWatchChangedAt.v1")
+                .flatMap { try? decoder.decode([String: Date].self, from: $0) } ?? [:]
             remoteEpisodeStates = [:]
             remoteEpisodeStatesFetchedAt = [:]
             accountCollectionTypes = [:]
@@ -240,6 +250,10 @@ public extension AppModel {
             followOverrides = [:]
         }
         followChangedAt = defaults.data(forKey: "doki.followChangedAt.v1." + scope)
+            .flatMap { try? decoder.decode([String: Date].self, from: $0) } ?? [:]
+        collectionStateChangedAt = defaults.data(forKey: "doki.collectionStateChangedAt.v1." + scope)
+            .flatMap { try? decoder.decode([String: Date].self, from: $0) } ?? [:]
+        manualWatchChangedAt = defaults.data(forKey: "doki.manualWatchChangedAt.v1." + scope)
             .flatMap { try? decoder.decode([String: Date].self, from: $0) } ?? [:]
         var restoredWatch = defaults.dictionary(forKey: "doki.watch.account." + scope) as? [String: Bool] ?? [:]
         for intent in syncQueue.items where intent.scope == scope && intent.entity.hasPrefix("episode:") {
@@ -368,8 +382,10 @@ public extension AppModel {
             let entries = try await directAccount.collections(username: profile.username, token: token)
             try Task.checkCancellation()
             guard accountGeneration == generation, environment.credentialStore.bangumiToken == token else { return }
+            let previousTypes = accountCollectionTypes
             let previousEpStatus = accountCollectionEpStatus
             let previousUpdatedAt = accountCollectionUpdatedAt
+            var nextCollectionStateChangedAt = collectionStateChangedAt
             var ids = Set<String>()
             var types: [String: Int] = [:]
             var rates: [String: Int] = [:]
@@ -437,6 +453,19 @@ public extension AppModel {
                    let subject = catalogSubjects[id] {
                     changedWatchingSubjects.append(subject)
                 }
+                // Only record/advance `collectionStateChangedAt` on first sight
+                // or when Bangumi collection `type` actually changed (so editing
+                // a rating/comment/tag on a completed show never interrupts rewatch).
+                if let parsedDate {
+                    let prevType = previousTypes[id]
+                    if prevType == nil {
+                        if nextCollectionStateChangedAt[id] == nil {
+                            nextCollectionStateChangedAt[id] = parsedDate
+                        }
+                    } else if prevType != entry.type {
+                        nextCollectionStateChangedAt[id] = max(nextCollectionStateChangedAt[id] ?? .distantPast, parsedDate)
+                    }
+                }
             }
             accountCollectionIDs = ids
             accountCollectionTypes = types
@@ -445,6 +474,9 @@ public extension AppModel {
             accountSubjectTags = subjectTags
             accountSubjectMetaTags = subjectMetaTags
             accountCollectionUpdatedAt = updatedAt
+            if nextCollectionStateChangedAt != collectionStateChangedAt {
+                collectionStateChangedAt = nextCollectionStateChangedAt
+            }
             accountCollectionEpStatus = epStatus
             accountCollectionHub = "direct:\(profile.id)"
             accountError = nil

@@ -805,7 +805,7 @@ struct MacMenuBarExtraContent: View {
                     onPlay: {
                         performAndDismiss {
                             bringMainWindowFront()
-                            model.presentPlayer(for: primary.subject, episode: primary.episode)
+                            model.resume(primary)
                         }
                     },
                     onOpenDetail: {
@@ -829,7 +829,7 @@ struct MacMenuBarExtraContent: View {
                                 onPlay: {
                                     performAndDismiss {
                                         bringMainWindowFront()
-                                        model.presentPlayer(for: item.subject, episode: item.episode)
+                                        model.resume(item)
                                     }
                                 },
                                 onOpenDetail: {
@@ -1137,7 +1137,7 @@ private struct MacMenuBarContinueHeroCard: View {
     }
 
     private var showsProgress: Bool {
-        !item.isNextEpisode && item.durationSeconds.isFinite && item.durationSeconds > 0
+        item.showsProgressBar
     }
 
     var body: some View {
@@ -1179,9 +1179,12 @@ private struct MacMenuBarContinueHeroCard: View {
         .onHover { hovering = $0 }
         .contextMenu {
             Button(item.playTitle, systemImage: "play.fill", action: onPlay)
+            Button("标记本集已看", systemImage: "checkmark.circle") {
+                model.markWatched(item.episode, watched: true)
+            }
             Button("查看详情", systemImage: "info.circle", action: onOpenDetail)
             Divider()
-            Button("从继续观看隐藏", systemImage: "eye.slash", role: .destructive, action: onHide)
+            Button("移出继续观看", systemImage: "eye.slash", role: .destructive, action: onHide)
         }
         .accessibilityIdentifier("mac-menubar-continue-hero")
     }
@@ -1260,8 +1263,8 @@ private struct MacMenuBarContinueHeroCard: View {
     @ViewBuilder
     private var metaRow: some View {
         HStack(spacing: 5) {
-            if item.isNextEpisode {
-                Text("下一集")
+            if let badge = item.statusBadge, item.isNextEpisode {
+                Text(badge)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(MacDesignTokens.accent(for: scheme))
                     .padding(.horizontal, 5)
@@ -1314,7 +1317,7 @@ private struct MacMenuBarContinueCompactRow: View {
     }
 
     private var showsProgress: Bool {
-        !item.isNextEpisode && item.durationSeconds.isFinite && item.durationSeconds > 0
+        item.showsProgressBar
     }
 
     private var compactSubtitle: String {
@@ -1407,9 +1410,12 @@ private struct MacMenuBarContinueCompactRow: View {
         .onHover { hovering = $0 }
         .contextMenu {
             Button(item.playTitle, systemImage: "play.fill", action: onPlay)
+            Button("标记本集已看", systemImage: "checkmark.circle") {
+                model.markWatched(item.episode, watched: true)
+            }
             Button("查看详情", systemImage: "info.circle", action: onOpenDetail)
             Divider()
-            Button("从继续观看隐藏", systemImage: "eye.slash", role: .destructive, action: onHide)
+            Button("移出继续观看", systemImage: "eye.slash", role: .destructive, action: onHide)
         }
         .accessibilityIdentifier("mac-menubar-continue-\(item.episode.id)")
     }

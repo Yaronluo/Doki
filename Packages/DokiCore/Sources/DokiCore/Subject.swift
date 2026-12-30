@@ -402,6 +402,11 @@ public struct ContinueWatchingItem: Identifiable, Hashable, Sendable {
     public let durationSeconds: Double
     public let updatedAt: Date
     public let isNextEpisode: Bool
+    /// True when the user is actively rewatching a completed work.
+    public let isRewatch: Bool
+    /// True when this promoted next episode aired after the user's previous
+    /// watch checkpoint (within the recent simulcast window).
+    public let isNewEpisode: Bool
 
     public init(
         subject: Subject,
@@ -409,7 +414,9 @@ public struct ContinueWatchingItem: Identifiable, Hashable, Sendable {
         positionSeconds: Double,
         durationSeconds: Double,
         updatedAt: Date,
-        isNextEpisode: Bool = false
+        isNextEpisode: Bool = false,
+        isRewatch: Bool = false,
+        isNewEpisode: Bool = false
     ) {
         self.subject = subject
         self.episode = episode
@@ -417,6 +424,8 @@ public struct ContinueWatchingItem: Identifiable, Hashable, Sendable {
         self.durationSeconds = durationSeconds
         self.updatedAt = updatedAt
         self.isNextEpisode = isNextEpisode
+        self.isRewatch = isRewatch
+        self.isNewEpisode = isNewEpisode
     }
 
     public static func episodeLine(number: Int, title: String) -> String {
@@ -427,16 +436,38 @@ public struct ContinueWatchingItem: Identifiable, Hashable, Sendable {
         EpisodeDisplayFormatter.fullLine(sort: sort, title: title, ordinal: ordinal, isMovie: isMovie)
     }
 
-    public var episodeLine: String {
-        let line = EpisodeDisplayFormatter.fullLine(
+    /// Short status pill shown on cards that are not standard mid-episode resumes.
+    public var statusBadge: String? {
+        if isNewEpisode { return "新剧集" }
+        if isRewatch && isNextEpisode { return "重温 · 下一集" }
+        if isRewatch { return "重温" }
+        if isNextEpisode { return "下一集" }
+        return nil
+    }
+
+    /// Clean episode title without state prefix (used when a card renders a
+    /// dedicated status badge so the prefix is not repeated).
+    public var rawEpisodeLine: String {
+        EpisodeDisplayFormatter.fullLine(
             for: episode,
             ordinal: episode.number,
             isMovie: EpisodeDisplayFormatter.isMovieSubject(subject)
         )
-        return isNextEpisode ? "下一集 · \(line)" : line
     }
 
-    public var playTitle: String { isNextEpisode ? "播放下一集" : "继续播放" }
+    public var episodeLine: String {
+        let line = rawEpisodeLine
+        if isNewEpisode { return "新剧集 · \(line)" }
+        if isRewatch { return "重温 · \(line)" }
+        if isNextEpisode { return "下一集 · \(line)" }
+        return line
+    }
+
+    public var playTitle: String {
+        if isNextEpisode { return isRewatch ? "继续重温" : "播放下一集" }
+        if isRewatch { return "继续重温" }
+        return "继续播放"
+    }
 
     public var fraction: Double {
         PlaybackProgressPolicy.fraction(
@@ -445,23 +476,33 @@ public struct ContinueWatchingItem: Identifiable, Hashable, Sendable {
         )
     }
 
+    /// Single source of truth across macOS, iOS, tvOS, and MenuBar: next-episode
+    /// promotions and zero-progress items never draw an empty progress bar track.
+    public var showsProgressBar: Bool {
+        !isNextEpisode && durationSeconds.isFinite && durationSeconds > 0 && fraction > 0
+    }
+
     /// One shared presentation state for tvOS, iPhone and Mac:
-    /// "剩 N 分钟" / "剩不到 1 分钟" / "已看 N 分钟" / nil.
+    /// "剩 N 分钟" / "剩不到 1 分钟" / "已看 N 秒" / "已看 N 分钟" / nil.
     public var remainingText: String? {
-        guard !isNextEpisode else { return nil }
+        guard !isNextEpisode, positionSeconds.isFinite, positionSeconds > 0 else { return nil }
         guard durationSeconds.isFinite, durationSeconds > 0 else {
-            guard positionSeconds.isFinite, positionSeconds > 0 else { return nil }
             return "已看 \(max(1, Int(positionSeconds / 60))) 分钟"
         }
         let remaining = max(0, durationSeconds - positionSeconds)
         if remaining < 60 { return "剩不到 1 分钟" }
-        return "剩 \(max(1, Int((remaining / 60).rounded()))) 分钟"
+        if positionSeconds > 0, positionSeconds < 60, durationSeconds >= 120 {
+            return "已看 \(max(1, Int(positionSeconds.rounded()))) 秒"
+        }
+        let remainingMinutes = max(1, Int((remaining / 60).rounded()))
+        return "剩 \(remainingMinutes) 分钟"
     }
 
     /// VoiceOver must never announce "已观看 0%" for an item whose duration is
     /// unknown but whose position is known.
     public var accessibilityProgressValue: String {
-        if isNextEpisode { return "下一集" }
+        if isNewEpisode { return "新剧集" }
+        if isNextEpisode { return isRewatch ? "重温下一集" : "下一集" }
         guard durationSeconds.isFinite, durationSeconds > 0 else {
             guard positionSeconds.isFinite, positionSeconds > 0 else { return "已观看 0%" }
             return "已看 \(max(1, Int(positionSeconds / 60))) 分钟"

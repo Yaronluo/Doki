@@ -341,7 +341,7 @@ public extension AppModel {
                 id: "continue-\(item.subject.id)",
                 subjectID: item.subject.id,
                 title: item.subject.title,
-                subtitle: "继续观看 · 第 \(item.episode.number) 话",
+                subtitle: item.episodeLine,
                 imageURL: item.subject.posterURL?.absoluteString,
                 playEpisodeID: item.episode.id
             )

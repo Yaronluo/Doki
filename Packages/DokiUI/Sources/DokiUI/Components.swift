@@ -154,7 +154,7 @@ public struct DokiEdgeProgressBar: View {
             if clamped > 0 {
                 Rectangle()
                     .fill(tint)
-                    .scaleEffect(x: max(0.01, clamped), y: 1, anchor: .leading)
+                    .scaleEffect(x: max(0.05, clamped), y: 1, anchor: .leading)
             }
         }
         .frame(height: height)
