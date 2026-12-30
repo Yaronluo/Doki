@@ -135,6 +135,23 @@ struct TVAIMetadataTranslateButton: View {
                 .disabled(isTranslating)
                 .accessibilityIdentifier("tv-ai-translate-\(entityType.rawValue)")
 
+                if cachedText != nil && !isTranslating {
+                    Button {
+                        Task {
+                            await ai.retranslateMetadata(
+                                entityType: entityType,
+                                entityID: entityID,
+                                sourceText: sourceText,
+                                glossary: glossary
+                            )
+                        }
+                    } label: {
+                        Label("重译", systemImage: "arrow.clockwise")
+                            .font(.system(size: 20, weight: .medium))
+                    }
+                    .accessibilityIdentifier("tv-ai-retranslate-\(entityType.rawValue)")
+                }
+
                 if let errorText, !isTranslating {
                     Text(errorText)
                         .font(.system(size: 20))

@@ -88,6 +88,7 @@ struct IOSAIChatView: View {
     @State private var pendingReviewDraft: AIReviewDraftCardData?
     @State private var copiedMessageID: String?
     @State private var editingMessage: AIMessageRecord?
+    @State private var quotedReplyText: String?
     @State private var stagedAttachment: AIImageAttachment?
     @State private var stagedThumbnail: UIImage?
     @State private var selectedPhotoItem: PhotosPickerItem?
@@ -1600,6 +1601,17 @@ struct IOSAIChatView: View {
                 onRetry: isLastMessage && message.role == .assistant && !ai.isStreaming
                     ? { ai.retryLastMessage() }
                     : nil,
+                onToggleStar: message.role == .assistant && message.state != .streaming
+                    ? { ai.toggleMessageStar(message.id) }
+                    : nil,
+                onQuote: message.role == .assistant && message.state != .streaming
+                    ? {
+                        let snippet = String(message.visibleText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(90))
+                        guard !snippet.isEmpty else { return }
+                        quotedReplyText = snippet
+                        isInputFocused = true
+                    }
+                    : nil,
                 onEdit: message.role == .user && !ai.isStreaming
                     ? {
                         isInputFocused = false
@@ -1909,6 +1921,27 @@ struct IOSAIChatView: View {
         let supportsThinking = ai.activeProfile.providerKind != .appleFoundation && ai.isActiveProviderReady
 
         return VStack(spacing: 8) {
+            if let quoted = quotedReplyText, !quoted.isEmpty {
+                SharedAIQuoteReplyBanner(previewText: quoted, scheme: scheme) {
+                    quotedReplyText = nil
+                }
+            }
+
+            if ai.isActiveProviderReady {
+                SharedAIComposerSuggestionsBar(
+                    model: model,
+                    inputText: $inputText,
+                    scheme: scheme,
+                    reduceTransparency: reduceTransparency,
+                    onRunSlashCommand: { handleSlashCommand($0) },
+                    onSelectMentionSubject: { subject in
+                        let ctx = model.aiPageContext(for: subject)
+                        ai.activePageContext = ctx
+                        onSelectPageContext?(ctx)
+                    }
+                )
+            }
+
             if let thumb = stagedThumbnail, let att = stagedAttachment {
                 HStack(spacing: 10) {
                     Button {
@@ -2054,6 +2087,23 @@ struct IOSAIChatView: View {
                     Label("粘贴剪贴板图片", systemImage: "doc.on.clipboard")
                 }
 
+                if ai.hasSubstantiveMessages {
+                    Button {
+                        _ = ai.startNewTopic(context: currentContext)
+                    } label: {
+                        Label("开启新话题", systemImage: "plus.bubble")
+                    }
+                    Button {
+                        let md = ai.exportCurrentTopicMarkdown()
+                        if !md.isEmpty {
+                            UIPasteboard.general.string = md
+                            model.showToast("已复制当前话题 Markdown")
+                        }
+                    } label: {
+                        Label("复制本话题为 Markdown", systemImage: "doc.richtext")
+                    }
+                }
+
                 Section("快捷玩法") {
                     creativePlayButtons
                 }
@@ -2195,13 +2245,60 @@ struct IOSAIChatView: View {
         guard ai.isActiveProviderReady else { return }
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || imageAttachment != nil else { return }
+        if let exactCmd = SharedAISlashCommand(rawValue: trimmed), imageAttachment == nil {
+            handleSlashCommand(exactCmd)
+            return
+        }
         sendHapticTrigger &+= 1
         isInputFocused = false
         isAutoFollowEnabled = true
-        let finalPrompt = trimmed.isEmpty && imageAttachment != nil
+        let quote = quotedReplyText
+        quotedReplyText = nil
+        var finalPrompt = trimmed.isEmpty && imageAttachment != nil
             ? "帮我看看这张图片里的内容"
             : trimmed
+        if let quote, !quote.isEmpty {
+            finalPrompt = "【引用回复：「\(quote)」】\n\(finalPrompt)"
+        }
         ai.sendMessage(finalPrompt, pageContext: currentContext, imageAttachment: imageAttachment)
+    }
+
+    private func handleSlashCommand(_ cmd: SharedAISlashCommand) {
+        inputText = ""
+        switch cmd {
+        case .recap:
+            if let ctx = currentContext {
+                sendPrompt("帮我无剧透梳理一下「\(ctx.badgeTitle)」目前的前情回顾与核心看点")
+            } else {
+                sendPrompt("帮我回顾一下我最近在追的几部番的进度和看点")
+            }
+        case .report:
+            sendPrompt("帮我生成一份今年宅力报告，统计已看、在追与口味基因")
+        case .recommend:
+            sendPrompt("按我的追番口味画像，帮我推荐 3 部还没看过的高分番")
+        case .sourceDoctor:
+            if let ctx = currentContext {
+                sendPrompt("帮我排查一下「\(ctx.badgeTitle)」的片源和可用订阅")
+            } else {
+                sendPrompt("帮我检查当前片源订阅状态并推荐可用的公开聚合订阅")
+            }
+        case .newTopic:
+            _ = ai.startNewTopic(context: currentContext)
+        case .clearContext:
+            if let onClearPageContext {
+                onClearPageContext()
+            } else {
+                ai.clearPageContext()
+            }
+        case .exportMarkdown:
+            let md = ai.exportCurrentTopicMarkdown()
+            if !md.isEmpty {
+                UIPasteboard.general.string = md
+                model.showToast("已复制当前话题 Markdown")
+            } else {
+                model.showToast("当前话题暂无可导出内容")
+            }
+        }
     }
 
     private func beginSubscriptionPreviewQueue(_ selected: [AISourceCandidateCardData]) {
@@ -2273,6 +2370,8 @@ private struct IOSAIMessageRow: View {
     let onCopy: () -> Void
     let onOpenImage: (AIImageAttachment, String) -> Void
     let onRetry: (() -> Void)?
+    var onToggleStar: (() -> Void)? = nil
+    var onQuote: (() -> Void)? = nil
     let onEdit: (() -> Void)?
     let onDelete: (() -> Void)?
     let onNavigate: (AppRoute) -> Void
@@ -2304,6 +2403,8 @@ private struct IOSAIMessageRow: View {
         onCopy: @escaping () -> Void,
         onOpenImage: @escaping (AIImageAttachment, String) -> Void,
         onRetry: (() -> Void)?,
+        onToggleStar: (() -> Void)? = nil,
+        onQuote: (() -> Void)? = nil,
         onEdit: (() -> Void)? = nil,
         onDelete: (() -> Void)? = nil,
         onNavigate: @escaping (AppRoute) -> Void,
@@ -2330,6 +2431,8 @@ private struct IOSAIMessageRow: View {
         self.onCopy = onCopy
         self.onOpenImage = onOpenImage
         self.onRetry = onRetry
+        self.onToggleStar = onToggleStar
+        self.onQuote = onQuote
         self.onEdit = onEdit
         self.onDelete = onDelete
         self.onNavigate = onNavigate
@@ -2552,6 +2655,16 @@ private struct IOSAIMessageRow: View {
                         if !visibleText.isEmpty {
                             Button("复制", systemImage: "doc.on.doc", action: onCopy)
                         }
+                        if let onQuote, !visibleText.isEmpty {
+                            Button("引用回复", systemImage: "quote.bubble", action: onQuote)
+                        }
+                        if let onToggleStar {
+                            Button(
+                                message.isStarred ? "取消星标收藏" : "星标收藏",
+                                systemImage: message.isStarred ? "star.slash" : "star",
+                                action: onToggleStar
+                            )
+                        }
                         if let onRetry {
                             Button("重新生成", systemImage: "arrow.clockwise", action: onRetry)
                         }
@@ -2630,6 +2743,21 @@ private struct IOSAIMessageRow: View {
                         .accessibilityLabel("重新生成")
                         .accessibilityIdentifier("ios-ai-retry-button")
                     }
+
+                    if message.isStarred {
+                        Button {
+                            onToggleStar?()
+                        } label: {
+                            Image(systemName: "star.fill")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(.yellow)
+                                .frame(width: 32, height: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(IOSAIPressableStyle(pressedScale: 0.88))
+                        .accessibilityLabel("已星标收藏，点按取消")
+                        .accessibilityIdentifier("ios-ai-starred-indicator")
+                    }
                 }
                 .padding(.leading, 4)
                 .padding(.top, -2)
@@ -2703,12 +2831,19 @@ struct IOSAIChatInlineSearchPanel: View {
         self._query = State(initialValue: initialQuery)
     }
 
+    @State private var onlyStarred = false
+
     private var trimmedQuery: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var results: [AIMessageRecord] {
-        ai.searchMessages(query: trimmedQuery)
+        if onlyStarred {
+            let starred = ai.starredMessages.reversed()
+            if trimmedQuery.isEmpty { return Array(starred) }
+            return starred.filter { $0.visibleText.localizedCaseInsensitiveContains(trimmedQuery) }
+        }
+        return ai.searchMessages(query: trimmedQuery)
     }
 
     var body: some View {
@@ -2764,7 +2899,32 @@ struct IOSAIChatInlineSearchPanel: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
 
-            if !trimmedQuery.isEmpty {
+            HStack(spacing: 8) {
+                Button {
+                    onlyStarred.toggle()
+                } label: {
+                    Label(
+                        onlyStarred ? "仅看星标（\(ai.starredMessages.count)）" : "星标收藏（\(ai.starredMessages.count)）",
+                        systemImage: onlyStarred ? "star.fill" : "star"
+                    )
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(onlyStarred ? IOSPalette.accent : .secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(
+                        onlyStarred
+                            ? IOSPalette.accent.opacity(scheme == .dark ? 0.22 : 0.12)
+                            : Color.primary.opacity(scheme == .dark ? 0.08 : 0.05),
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+                Spacer()
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+
+            if !trimmedQuery.isEmpty || onlyStarred {
                 IOSAIPanelDivider(leadingInset: 12)
 
                 if results.isEmpty {

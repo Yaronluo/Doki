@@ -973,6 +973,17 @@ struct MacMenuBarExtraContent: View {
             }
 
             MacMenuBarQuickActionButton(
+                title: "问看板娘",
+                systemImage: "sparkles",
+                accessibilityID: "mac-menubar-open-ai"
+            ) {
+                performAndDismiss {
+                    bringMainWindowFront()
+                    NotificationCenter.default.post(name: .dokiMacOpenAIChat, object: nil)
+                }
+            }
+
+            MacMenuBarQuickActionButton(
                 title: "打开 Doki",
                 systemImage: "macwindow",
                 accessibilityID: "mac-menubar-open-app"

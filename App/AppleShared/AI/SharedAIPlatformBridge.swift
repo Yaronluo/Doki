@@ -9,6 +9,7 @@ import Vision
 import DokiCore
 import DokiUI
 import DokiAI
+import DokiAppCore
 #if os(iOS)
 import UIKit
 #elseif os(macOS)
@@ -770,6 +771,214 @@ enum SharedAIChatTimestamp {
             return monthDayTimeFormatter.string(from: date)
         }
         return fullDateFormatter.string(from: date)
+    }
+}
+
+// MARK: - Shared Slash Commands, @Mentions & Quote Reply Banner (Batch 3)
+
+enum SharedAISlashCommand: String, CaseIterable, Identifiable {
+    case recap = "/回顾"
+    case report = "/宅力"
+    case recommend = "/挑番"
+    case sourceDoctor = "/找源"
+    case newTopic = "/新话题"
+    case clearContext = "/清上下文"
+    case exportMarkdown = "/导出"
+
+    var id: String { rawValue }
+
+    var subtitle: String {
+        switch self {
+        case .recap: "防剧透前情回顾"
+        case .report: "今年宅力报告"
+        case .recommend: "按口味挑 3 部未看高分番"
+        case .sourceDoctor: "排查片源与公开订阅"
+        case .newTopic: "插入新话题分隔线"
+        case .clearContext: "解除当前关联上下文"
+        case .exportMarkdown: "复制本话题为 Markdown"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .recap: "clock.arrow.circlepath"
+        case .report: "chart.bar.xaxis"
+        case .recommend: "sparkles"
+        case .sourceDoctor: "wrench.and.screwdriver"
+        case .newTopic: "plus.bubble"
+        case .clearContext: "link.badge.minus"
+        case .exportMarkdown: "doc.richtext"
+        }
+    }
+
+    static func matching(for input: String) -> [SharedAISlashCommand] {
+        let trimmed = input.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("/"), !trimmed.contains(" ") else { return [] }
+        if trimmed == "/" { return allCases }
+        let query = trimmed.lowercased()
+        return allCases.filter { cmd in
+            cmd.rawValue.lowercased().hasPrefix(query) || cmd.subtitle.lowercased().contains(String(query.dropFirst()))
+        }
+    }
+}
+
+struct SharedAIComposerSuggestionsBar: View {
+    @Bindable var model: AppModel
+    @Binding var inputText: String
+    let scheme: ColorScheme
+    let reduceTransparency: Bool
+    let onRunSlashCommand: (SharedAISlashCommand) -> Void
+    let onSelectMentionSubject: (Subject) -> Void
+
+    private var slashMatches: [SharedAISlashCommand] {
+        SharedAISlashCommand.matching(for: inputText)
+    }
+
+    private var activeMentionQuery: String? {
+        guard slashMatches.isEmpty else { return nil }
+        guard let atIdx = inputText.lastIndex(of: "@") else { return nil }
+        let after = String(inputText[inputText.index(after: atIdx)...])
+        if after.contains(" ") || after.contains("\n") || after.count > 18 { return nil }
+        return after
+    }
+
+    private var mentionSubjects: [Subject] {
+        guard let query = activeMentionQuery else { return [] }
+        var seen = Set<String>()
+        var pool: [Subject] = []
+        for entry in model.libraryEntries(filter: .watching, sort: .activity) + model.libraryEntries(filter: .all, sort: .activity) {
+            if seen.insert(entry.subject.id).inserted {
+                pool.append(entry.subject)
+            }
+            if pool.count >= 40 { break }
+        }
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if q.isEmpty {
+            return Array(pool.prefix(6))
+        }
+        let filtered = pool.filter {
+            $0.title.localizedCaseInsensitiveContains(q) || $0.originalTitle.localizedCaseInsensitiveContains(q)
+        }
+        return Array(filtered.prefix(6))
+    }
+
+    var body: some View {
+        if !slashMatches.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(slashMatches) { cmd in
+                        Button {
+                            onRunSlashCommand(cmd)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: cmd.systemImage)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(SharedAITheme.accent)
+                                Text(cmd.rawValue)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text(cmd.subtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(
+                                SharedAITheme.surface(for: scheme),
+                                in: Capsule()
+                            )
+                            .overlay {
+                                Capsule().strokeBorder(SharedAITheme.hairline(for: scheme), lineWidth: 0.6)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("ai-slash-cmd-\(cmd.rawValue)")
+                    }
+                }
+                .padding(.horizontal, 2)
+            }
+            .accessibilityIdentifier("ai-slash-command-bar")
+        } else if !mentionSubjects.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(mentionSubjects) { subject in
+                        Button {
+                            stripTrailingMention()
+                            onSelectMentionSubject(subject)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "at")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(SharedAITheme.accent)
+                                Text(subject.title)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(
+                                SharedAITheme.surface(for: scheme),
+                                in: Capsule()
+                            )
+                            .overlay {
+                                Capsule().strokeBorder(SharedAITheme.hairline(for: scheme), lineWidth: 0.6)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 2)
+            }
+            .accessibilityIdentifier("ai-mention-bar")
+        }
+    }
+
+    private func stripTrailingMention() {
+        guard let atIdx = inputText.lastIndex(of: "@") else { return }
+        inputText = String(inputText[..<atIdx]).trimmingCharacters(in: .whitespaces)
+    }
+}
+
+struct SharedAIQuoteReplyBanner: View {
+    let previewText: String
+    let scheme: ColorScheme
+    let onClear: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Capsule()
+                .fill(SharedAITheme.accent)
+                .frame(width: 3, height: 22)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("引用回复")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(SharedAITheme.accent)
+                Text(previewText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Button(action: onClear) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("取消引用")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(
+            SharedAITheme.surface(for: scheme),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(SharedAITheme.hairline(for: scheme), lineWidth: 0.6)
+        }
+        .accessibilityIdentifier("ai-quote-reply-banner")
     }
 }
 #endif

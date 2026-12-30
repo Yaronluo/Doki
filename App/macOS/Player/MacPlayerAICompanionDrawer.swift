@@ -46,6 +46,7 @@ struct MacPlayerAICompanionDrawer: View {
     let currentTimeSecondsProvider: () -> Int
     let reduceTransparency: Bool
     let onCaptureFrame: () async -> CGImage?
+    var onSeekToTime: ((Int) -> Void)? = nil
     let onOpenAISettings: () -> Void
     let onClose: () -> Void
 
@@ -295,6 +296,7 @@ struct MacPlayerAICompanionDrawer: View {
                                 onAskFollowUp: { prompt in
                                     sendPlayerPrompt(prompt)
                                 },
+                                onSeekToTime: onSeekToTime,
                                 onDelete: {
                                     ai.deleteMessage(msg.id)
                                 },
@@ -619,6 +621,7 @@ private struct MacPlayerAICompactMessageRow: View {
     let reduceMotion: Bool
     let onPreviewImage: (NSImage, String?) -> Void
     let onAskFollowUp: (String) -> Void
+    var onSeekToTime: ((Int) -> Void)? = nil
     let onDelete: () -> Void
     let onRetry: () -> Void
 
@@ -757,7 +760,8 @@ private struct MacPlayerAICompactMessageRow: View {
                         text: liveText,
                         scheme: .dark,
                         style: .compact,
-                        expandsToFullWidth: false
+                        expandsToFullWidth: false,
+                        onSeekToTime: onSeekToTime
                     )
                 }
 
@@ -845,6 +849,10 @@ private struct MacPlayerAICompactMessageRow: View {
             if case .studio(let d) = $0 { return d }
             return nil
         }
+        let actionProposals: [AIActionProposalCardData] = cards.compactMap {
+            if case .actionProposal(let d) = $0 { return d }
+            return nil
+        }
         let specialties: [AIRichCard] = cards.filter {
             switch $0 {
             case .sourceCandidate, .sourceDoctor, .seriesRoadmap, .castOverlap, .reviewDraft, .watchReport:
@@ -855,6 +863,20 @@ private struct MacPlayerAICompactMessageRow: View {
         }
 
         VStack(alignment: .leading, spacing: 8) {
+            if !actionProposals.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(actionProposals) { proposal in
+                        SharedAIActionProposalCard(
+                            model: model,
+                            messageID: message.id,
+                            proposal: proposal,
+                            scheme: .dark,
+                            isCompactDark: true
+                        )
+                    }
+                }
+            }
+
             if !credits.isEmpty || !studios.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {

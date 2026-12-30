@@ -3,6 +3,8 @@ import Testing
 @testable import DokiAppCore
 import DokiCore
 import DokiAI
+import DokiDanmaku
+import DokiPlayback
 
 private final class StubAIHTTPTransport: AIHTTPTransport, @unchecked Sendable {
     let lock = NSLock()
@@ -3571,6 +3573,313 @@ struct AICompanionModelTests {
         let reportJSON = try #require(reportObj as? [String: Any])
         #expect(reportJSON["window_applied"] as? String == "今年")
         #expect(reportJSON["completed_count"] as? Int == 1)
+    }
+
+    @Test("Batch 3: task routing slots, automatic fallback failover, usage ledger, memory 2.0 conflict/pin, star & markdown export")
+    func batch3TaskRoutingUsageMemoryStarAndExport() async throws {
+        let suite = "doki.ai.batch3.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+
+        final class RoutingCapture: @unchecked Sendable {
+            let lock = NSLock()
+            var models: [String] = []
+            func record(_ model: String) { lock.withLock { models.append(model) } }
+            func all() -> [String] { lock.withLock { models } }
+        }
+        let capture = RoutingCapture()
+        let transport = StubAIHTTPTransport(streamHandler: { req in
+            let body = req.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+            let model = body["model"] as? String ?? ""
+            capture.record(model)
+            if model == "deepseek-v4-pro" {
+                throw AIError.httpStatus(503, "upstream overloaded")
+            }
+            let sse = """
+            data: {"choices":[{"delta":{"content":"来自备用模型或轻量模型的回复"}}],"usage":{"prompt_tokens":42,"completion_tokens":18}}
+
+            data: [DONE]
+
+            """
+            return AIHTTPStreamResponse(statusCode: 200, chunks: AsyncThrowingStream { c in
+                c.yield(Data(sse.utf8)); c.finish()
+            })
+        })
+
+        let creds = InMemoryCredentialStore()
+        let deepseekProfile = AIProviderProfile(providerKind: .deepseek, modelID: "deepseek-v4-pro", thinkingEnabled: true)
+        let backupProfile = AIProviderProfile(providerKind: .openrouter, modelID: "gpt-4.1-mini", thinkingEnabled: true)
+        try creds.save(Data("sk-ds-primary".utf8), name: deepseekProfile.keychainAccountName)
+        try creds.save(Data("sk-or-backup".utf8), name: backupProfile.keychainAccountName)
+
+        let db = DokiUserDB(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("b3-\(UUID().uuidString).sqlite"))
+        let ai = AICompanionModel(
+            defaults: defaults,
+            credentialStore: creds,
+            userDBProvider: { db },
+            scopeProvider: { "batch3-test" },
+            client: AIProviderClient(transport: transport),
+            unifiedTimelineEnabled: true
+        )
+        ai.profiles = [deepseekProfile, backupProfile]
+        ai.activeProfileID = deepseekProfile.id
+        ai.setTaskRoutingSlot(.lightweight, profileID: backupProfile.id, modelID: "gpt-4.1-nano")
+        ai.setTaskRoutingSlot(.fallback, profileID: backupProfile.id, modelID: "gpt-4.1-mini")
+
+        // 1. Lightweight task slot forces thinkingEnabled = false and applies model override.
+        let light = ai.resolvedProfile(for: .lightweight)
+        #expect(light.profile.id == backupProfile.id)
+        #expect(light.profile.modelID == "gpt-4.1-nano")
+        #expect(light.profile.thinkingEnabled == false)
+
+        // 2. Chat failover switches automatically to fallback model when primary hits 503, and records usage ledger.
+        ai.sendMessage("测试备用模型自动降级")
+        for _ in 0..<100 where ai.isStreaming {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let calledModels = capture.all()
+        #expect(calledModels.contains("deepseek-v4-pro"))
+        #expect(calledModels.contains("gpt-4.1-mini"))
+        let reply = try #require(ai.messages.last(where: { $0.role == .assistant }))
+        #expect(reply.state == .completed)
+        #expect(reply.content.contains("来自备用模型"))
+        #expect(reply.modelID == "gpt-4.1-mini")
+        #expect(ai.usageLedger.summary(for: .chat).requestCount >= 1)
+        #expect(ai.usageLedger.summary(for: .chat).totalTokens >= 60)
+
+        // 3. Star toggle & Markdown export.
+        ai.toggleMessageStar(reply.id)
+        #expect(ai.starredMessages.contains(where: { $0.id == reply.id }))
+        let exported = ai.exportCurrentTopicMarkdown()
+        #expect(exported.contains("测试备用模型自动降级"))
+        #expect(exported.contains("★"))
+
+        // 4. Memory 2.0: conflict replacement & pin protection on eviction.
+        let m1 = try #require(ai.addOrUpdateMemory(content: "很喜欢看催泪番", category: "口味偏好", isPinned: true, sourceHint: "聊《CLANNAD》时记住"))
+        #expect(m1.isPinned)
+        #expect(m1.sourceHint == "聊《CLANNAD》时记住")
+        _ = ai.addOrUpdateMemory(content: "讨厌催泪番", category: "雷区")
+        #expect(ai.memories.count == 1)
+        #expect(ai.memories.first?.content == "讨厌催泪番")
+        ai.toggleMemoryPin(m1.id)
+        #expect(ai.memories.first?.isPinned == false)
+        ai.resetUsageLedger()
+        #expect(ai.usageLedger.totalRequests == 0)
+    }
+
+    @Test("Batch 4: HITL action proposals execute & undo cleanly, trace.moe identifies frames, and scene context reads local danmaku/subtitles")
+    @MainActor
+    func batch4ActionProposalsExecuteUndoTraceMoeAndSceneContext() async throws {
+        let suite = "doki.ai.batch4.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+
+        let model = AppModel(defaults: defaults, environment: .testing(credentials: InMemoryCredentialStore()))
+        model.usesFixtures = true
+        let executor = AppModelAIToolExecutor(model: model)
+        let subject = try #require(model.library.subjects.first)
+        let episodes = model.episodes(for: subject)
+        #expect(!episodes.isEmpty)
+
+        // Helper to persist an assistant message containing a proposal card so execute/undo can update it.
+        func seedProposalMessage(_ card: AIRichCard) -> String {
+            let msgID = "msg-\(UUID().uuidString)"
+            model.ai.messages.append(
+                AIMessageRecord(
+                    id: msgID,
+                    conversationID: AICompanionModel.unifiedConversationID,
+                    role: .assistant,
+                    content: "请确认以下操作：",
+                    richCards: [card],
+                    state: .completed
+                )
+            )
+            return msgID
+        }
+
+        // 1. Collection update proposal: does NOT mutate prior to confirmation, executes cleanly, and undoes cleanly.
+        let origFollow = model.resolvedFollowState(for: subject.id)
+        let targetState: Subject.FollowState = origFollow == .completed ? .watching : .completed
+        let colOut = await executor.execute(
+            AIToolCall(
+                id: "c-col",
+                name: "propose_collection_update",
+                argumentsJSON: #"{"subject_id":"\#(subject.id)","target_state":"\#(targetState.rawValue)","rating":9}"#
+            ),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        #expect(model.resolvedFollowState(for: subject.id) == origFollow) // Not mutated yet!
+        guard case .actionProposal(let colProp) = try #require(colOut.cards.first) else {
+            Issue.record("Expected actionProposal card for collection update")
+            return
+        }
+        // Verify selectRelevantCards preserves actionProposal at Tier 0 even alongside loose subject cards.
+        let selected = AICompanionModel.selectRelevantCards(
+            [(0, .actionProposal(colProp))],
+            replyText: "请点击确认按钮",
+            limit: 4
+        )
+        #expect(selected.contains(.actionProposal(colProp)))
+
+        let colMsgID = seedProposalMessage(.actionProposal(colProp))
+        _ = await model.executeAIActionProposal(messageID: colMsgID, proposalID: colProp.id)
+        #expect(model.resolvedFollowState(for: subject.id) == targetState)
+        #expect(model.accountCollectionRates[subject.id] == 9)
+        #expect(model.ai.actionProposalCard(messageID: colMsgID, proposalID: colProp.id)?.status == .executed)
+
+        _ = await model.undoAIActionProposal(messageID: colMsgID, proposalID: colProp.id)
+        #expect(model.resolvedFollowState(for: subject.id) == origFollow)
+        #expect(model.ai.actionProposalCard(messageID: colMsgID, proposalID: colProp.id)?.status == .undone)
+
+        // 2. Episode progress proposal: execute marks watched, undo unmarks newly marked episodes.
+        let firstEp = try #require(episodes.first)
+        model.markWatched(firstEp, watched: false)
+        let epOut = await executor.execute(
+            AIToolCall(
+                id: "c-ep",
+                name: "propose_episode_progress",
+                argumentsJSON: #"{"subject_id":"\#(subject.id)","up_to_episode":\#(firstEp.number)}"#
+            ),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        guard case .actionProposal(let epProp) = try #require(epOut.cards.first) else {
+            Issue.record("Expected actionProposal card for episode progress")
+            return
+        }
+        #expect(model.isWatched(firstEp) == false)
+        let epMsgID = seedProposalMessage(.actionProposal(epProp))
+        _ = await model.executeAIActionProposal(messageID: epMsgID, proposalID: epProp.id)
+        #expect(model.isWatched(firstEp) == true)
+        _ = await model.undoAIActionProposal(messageID: epMsgID, proposalID: epProp.id)
+        #expect(model.isWatched(firstEp) == false)
+
+        // 3. Airing reminder proposal: execute toggles, undo restores.
+        model.setAiringReminder(false, for: subject)
+        let remOut = await executor.execute(
+            AIToolCall(
+                id: "c-rem",
+                name: "propose_airing_reminder",
+                argumentsJSON: #"{"subject_id":"\#(subject.id)","enabled":true}"#
+            ),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        guard case .actionProposal(let remProp) = try #require(remOut.cards.first) else {
+            Issue.record("Expected actionProposal card for reminder")
+            return
+        }
+        let remMsgID = seedProposalMessage(.actionProposal(remProp))
+        _ = await model.executeAIActionProposal(messageID: remMsgID, proposalID: remProp.id)
+        #expect(model.reminderOverrides[subject.id] == true)
+        _ = await model.undoAIActionProposal(messageID: remMsgID, proposalID: remProp.id)
+        #expect(model.reminderOverrides[subject.id] == false)
+
+        // 4. Memory change proposal: cancel keeps memory untouched; execute + undo works.
+        let memOut = await executor.execute(
+            AIToolCall(
+                id: "c-mem",
+                name: "propose_memory_change",
+                argumentsJSON: #"{"operation":"add","content":"偏爱慢节奏公路片","category":"口味偏好"}"#
+            ),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        guard case .actionProposal(let memProp) = try #require(memOut.cards.first) else {
+            Issue.record("Expected actionProposal card for memory change")
+            return
+        }
+        let memMsgID = seedProposalMessage(.actionProposal(memProp))
+        _ = await model.executeAIActionProposal(messageID: memMsgID, proposalID: memProp.id)
+        #expect(model.ai.memories.contains(where: { $0.content == "偏爱慢节奏公路片" }))
+        _ = await model.undoAIActionProposal(messageID: memMsgID, proposalID: memProp.id)
+        #expect(!model.ai.memories.contains(where: { $0.content == "偏爱慢节奏公路片" }))
+
+        // Cancel test
+        let cancelOut = await executor.execute(
+            AIToolCall(
+                id: "c-cancel",
+                name: "propose_memory_change",
+                argumentsJSON: #"{"operation":"add","content":"会被取消的记忆","category":"通用"}"#
+            ),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        guard case .actionProposal(let cancelProp) = try #require(cancelOut.cards.first) else { return }
+        let cancelMsgID = seedProposalMessage(.actionProposal(cancelProp))
+        model.cancelAIActionProposal(messageID: cancelMsgID, proposalID: cancelProp.id)
+        #expect(model.ai.actionProposalCard(messageID: cancelMsgID, proposalID: cancelProp.id)?.status == .cancelled)
+        #expect(!model.ai.memories.contains(where: { $0.content == "会被取消的记忆" }))
+
+        // 5. trace.moe scene identification via mocked transport
+        let traceJSON = """
+        {
+          "result": [{
+            "anilist": { "id": 154587, "title": { "native": "\(subject.title)", "romaji": "\(subject.title)" }, "isAdult": false },
+            "episode": 4,
+            "from": 185.0,
+            "to": 188.0,
+            "similarity": 0.96
+          }]
+        }
+        """
+        let traceTransport = StubAIHTTPTransport(dataHandler: { _ in
+            AIHTTPResponse(statusCode: 200, body: Data(traceJSON.utf8))
+        })
+        model.traceMoeClientOverride = AITraceMoeClient(transport: traceTransport)
+        model.ai.messages.append(
+            AIMessageRecord(
+                conversationID: AICompanionModel.unifiedConversationID,
+                role: .user,
+                content: "帮我识图这是哪一集？",
+                imageAttachment: AIImageAttachment(mimeType: "image/jpeg", base64Data: Data([0xFF, 0xD8, 0xFF]).base64EncodedString())
+            )
+        )
+        let traceOut = await executor.execute(
+            AIToolCall(id: "c-trace", name: "identify_anime_scene", argumentsJSON: "{}"),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        #expect(traceOut.content.contains("03:05"))
+        #expect(traceOut.content.contains("96"))
+        #expect(traceOut.cards.contains(where: { if case .subject(let s) = $0 { return s.id == subject.id }; return false }))
+
+        // 6. Local player scene context builder + get_player_scene_context tool
+        let dmItems: [DanmakuItem] = (1...18).compactMap { i in
+            let t: Double = i <= 6 ? 120 + Double(i) : (i <= 12 ? 600 + Double(i) : 1150 + Double(i))
+            let txt = i <= 6 ? "名场面来了" : (i <= 12 ? "经费燃烧" : "神回预定")
+            return DanmakuItem(id: "\(1000 + i)", timeSeconds: t, mode: .scroll, colorRGB: 0xFFFFFF, text: txt)
+        }
+        let timeline = DanmakuTimeline(items: dmItems, contentRevision: "test")
+        let subTrack = ExternalSubtitleTrack(
+            fileName: "ep1.srt",
+            cues: [
+                ExternalSubtitleCue(id: 1, startTime: 115, endTime: 122, text: "勇者辛美尔也会这么做的"),
+                ExternalSubtitleCue(id: 2, startTime: 590, endTime: 598, text: "这一段不在附近")
+            ]
+        )
+        model.activePlayerSceneSnapshotProvider = {
+            AIPlayerSceneSnapshotBuilder.build(
+                subjectID: subject.id,
+                subjectTitle: subject.title,
+                episodeID: firstEp.id,
+                episodeLabel: "第 1 话",
+                currentTimeSeconds: 125,
+                durationSeconds: 1440,
+                danmakuTimeline: timeline,
+                externalSubtitles: subTrack
+            )
+        }
+        let sceneOut = await executor.execute(
+            AIToolCall(id: "c-scene", name: "get_player_scene_context", argumentsJSON: "{}"),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        #expect(sceneOut.content.contains("勇者辛美尔也会这么做的"))
+        #expect(sceneOut.content.contains("名场面来了"))
+        #expect(sceneOut.content.contains("02:05"))
+        #expect(!sceneOut.content.contains("这一段不在附近"))
     }
 }
 

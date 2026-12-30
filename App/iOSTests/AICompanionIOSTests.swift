@@ -2752,6 +2752,84 @@ final class AICompanionIOSTests: XCTestCase {
             scheme: .dark
         )
     }
+
+    func testBatch3And4ActionCardsSpoilerAndSettingsSnapshots() async throws {
+        let suite = "doki.ios.ai.b34.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let model = AppModel(defaults: defaults, environment: .testing(credentials: InMemoryCredentialStore()))
+        model.usesFixtures = true
+        _ = model.ai.saveAPIKey("sk-ios-b34-preview", for: model.ai.activeProfile)
+        model.ai.recordUsage(category: .chat, inputTokens: 8200, outputTokens: 1450)
+        model.ai.recordUsage(category: .translation, inputTokens: 1200, outputTokens: 320)
+        _ = model.ai.addOrUpdateMemory(content: "最爱治愈日常番，拒绝胃痛党争", category: "口味偏好", isPinned: true, sourceHint: "聊《轻音少女》时记住")
+
+        let pendingProposal = AIActionProposalCardData(
+            kind: .updateCollection,
+            title: "修改追番状态 · 《轻音少女》",
+            summary: "设为「在看」并评分 9 分",
+            beforeSummary: "当前：想看",
+            afterSummary: "目标：在看 · 9 分",
+            subjectID: "bgm-1424",
+            subjectTitle: "轻音少女",
+            targetFollowStateRaw: "watching",
+            targetRating: 9
+        )
+        let executedProposal = AIActionProposalCardData(
+            kind: .toggleReminder,
+            title: "开启开播提醒 · 《葬送的芙莉莲》",
+            summary: "更新时在本机接收新番开播提醒",
+            beforeSummary: "当前：已关闭",
+            afterSummary: "目标：开启提醒",
+            status: .executed,
+            resultMessage: "已开启《葬送的芙莉莲》开播提醒",
+            subjectID: "bgm-400602",
+            subjectTitle: "葬送的芙莉莲",
+            targetReminderEnabled: true,
+            previousReminderEnabled: false
+        )
+
+        let convID = AICompanionModel.unifiedConversationID
+        model.ai.messages = [
+            AIMessageRecord(
+                conversationID: convID,
+                role: .user,
+                content: "帮我把《轻音少女》加入在看并打 9 分，再开启《葬送的芙莉莲》开播提醒！"
+            ),
+            AIMessageRecord(
+                conversationID: convID,
+                role: .assistant,
+                content: "两张确认卡片都准备好啦～另外附上防剧透测试：||阿乌拉最后输给了藏魔力的芙莉莲||，点一下就能展开查看。",
+                modelID: "deepseek-flash",
+                providerKind: .deepseek,
+                richCards: [.actionProposal(pendingProposal), .actionProposal(executedProposal)],
+                state: .completed,
+                isStarred: true
+            )
+        ]
+
+        try await attachSnapshot(
+            of: IOSAIChatView(model: model, onClose: {}, onOpenSettings: {}),
+            name: "ios-b34-action-cards-spoiler-light",
+            scheme: .light
+        )
+        try await attachSnapshot(
+            of: IOSAIChatView(model: model, onClose: {}, onOpenSettings: {}),
+            name: "ios-b34-action-cards-spoiler-dark",
+            scheme: .dark
+        )
+        try await attachSnapshot(
+            of: NavigationStack { SharedAISettingsView(model: model) },
+            name: "ios-b34-settings-router-usage-dark",
+            scheme: .dark
+        )
+        try await attachSnapshot(
+            of: NavigationStack { SharedAIMemoriesManagerView(ai: model.ai) },
+            name: "ios-b34-memories-2-light",
+            scheme: .light
+        )
+    }
 }
 
 private struct PlayerVideoSnapshotBackdrop: View {

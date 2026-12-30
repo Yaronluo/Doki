@@ -1,6 +1,25 @@
 # 工作记录
 
-> 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-22）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
+> 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-23）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
+
+## 2026-12-29 · AI-ACTION-AGENT-001（含 Batch 3 AI-ROUTER-MEMORY-UX-001）· 三端看板娘多槽位任务路由、记忆 2.0、斜杠/提及/剧透与时间戳、HITL 审批行动卡片、trace.moe 识番与播放器字幕弹幕感知
+
+- 需求与边界：按用户指令推进三端看板娘第三、四批核心能力升级（仍严格不接入语音、拍照与 MCP 客户端），补齐成本路由、长期记忆治理、高频快捷交互、可控应用内动作审批、帧级以图搜番与播放器本地实时画面感知。
+- 核心改动：
+  - **Batch 3 · 多槽位路由、Token 账本与记忆 2.0（[`AIMessageModels.swift`](../../Packages/DokiAI/Sources/DokiAI/AIMessageModels.swift)、[`AIToolAndPersonaModels.swift`](../../Packages/DokiAI/Sources/DokiAI/AIToolAndPersonaModels.swift)、[`AICompanionModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AICompanionModel.swift)、[`AISyncModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AISyncModel.swift)、[`SharedAISettingsView.swift`](../../App/AppleShared/Screens/SharedAISettingsView.swift)、[`TVAISettingsView.swift`](../../App/tvOS/Screens/Settings/TVAISettingsView.swift)）**：
+    - 新增 `AITaskRole`（主聊 / 轻量快模型 / 故障备用模型）与 `AIUsageLedger` 分项统计账本：翻译、AI 搜番与播放器微吐槽自动走轻量槽位并强制关闭思考；主聊首轮遇 429/5xx/网络异常且尚未吐字时自动降级一次备用模型；路由配置纳入 SyncServer 同步（排除本机 Ollama）。
+    - 升级 `AIMemoryRecord`（向后兼容 `personaID` / `isPinned` / `sourceHint`）与纯 Swift `AIMemoryRecallEngine`：按锁定、角色隔离、关键词相关性与时间召回 Top-12，写入时自动识别重复与极性矛盾替换旧记忆并保护锁定条目不被 60 条上限淘汰；设置页补齐多槽位选择器、Token 用量账本与记忆锁定/专属开关。
+  - **Batch 3 · 交互与排版升级（[`AIMarkdownParser.swift`](../../Packages/DokiAI/Sources/DokiAI/AIMarkdownParser.swift)、[`SharedAIMarkdownView.swift`](../../App/AppleShared/AI/SharedAIMarkdownView.swift)、[`SharedAIPlatformBridge.swift`](../../App/AppleShared/AI/SharedAIPlatformBridge.swift)、[`SharedAITranslationComponents.swift`](../../App/AppleShared/AI/SharedAITranslationComponents.swift)、[`TVAITranslationButton.swift`](../../App/tvOS/Components/TVAITranslationButton.swift)、[`MacAIChatView.swift`](../../App/macOS/Screens/MacAIChatView.swift)、[`IOSAIChatView.swift`](../../App/iOS/Screens/IOSAIChatView.swift)、[`MacRootView.swift`](../../App/macOS/MacRootView.swift)、[`DokiMacApp.swift`](../../App/macOS/DokiMacApp.swift)、[`MacMenuBarExtra.swift`](../../App/macOS/MacMenuBarExtra.swift)、[`MacPlayerAICompanionDrawer.swift`](../../App/macOS/Player/MacPlayerAICompanionDrawer.swift)、[`IOSPlayerAICompanionDrawer.swift`](../../App/iOS/Player/IOSPlayerAICompanionDrawer.swift)）**：
+    - Markdown 支持 `||剧透遮罩||` 点按揭晓与播放器内 `mm:ss` / `h:mm:ss` 可点击跳转胶囊（视觉实测发现并即时以 `\u{00A0}` 不换行空格修复胶囊跨行断裂）；
+    - 新增消息星标收藏（含 iOS「仅看星标」搜索筛选）、引用回复条、单话题 Markdown 导出、`/` 7 项斜杠命令栏、`@` 追番快速提及栏、三端单条「重新翻译」、Mac 随页悬浮抽屉左边缘拖拽调宽（`340–620pt` 持久化）与点击卡片不自动收起抽屉、Mac `⌘⇧N` / `⌘.` 快捷键与菜单栏「问看板娘」入口。
+  - **Batch 4 · HITL 受控行动卡片、trace.moe 识番与播放器本地字幕弹幕感知（[`AITraceMoeClient.swift`](../../Packages/DokiAI/Sources/DokiAI/AITraceMoeClient.swift)、[`AppModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AppModel.swift)、[`AICompanionTools.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AICompanionTools.swift)、[`SharedAIRichCards.swift`](../../App/AppleShared/AI/SharedAIRichCards.swift)、[`MacPlayerScreen.swift`](../../App/macOS/Player/MacPlayerScreen.swift)、[`IOSPlayerScreen.swift`](../../App/iOS/Player/IOSPlayerScreen.swift)）**：
+    - 新增 5 项 HITL 提案工具（`propose_collection_update` / `propose_episode_progress` / `propose_start_playback` / `propose_airing_reminder` / `propose_memory_change`）与 `SharedAIActionProposalCard`（支持主聊与双端播放器陪看抽屉）：永不静默修改数据，点击「确认执行」前自动保存回滚快照，支持一键「撤销」与「取消」，卡片在 `selectRelevantCards` 锁定 Tier 0 且持久化状态至 SQLite。
+    - 新增纯 Swift `AITraceMoeClient` 与 `identify_anime_scene` 工具：按需将用户所发动画截图送 trace.moe 帧级识番（默认过滤 NSFW），自动交叉检索 Bangumi 补齐权威番剧卡与精确集数/时间戳。
+    - 新增 `AIPlayerSceneSnapshotBuilder` 与 `get_player_scene_context` 工具：纯本地零额外请求读取 Mac/iOS 播放器当前时间 ±45s 外挂字幕、±30s 实时弹幕与热词，并将 `DanmakuEnergyCurve` 3 处高能峰值自动注入 `prepareWatchAlongCues` 锚定微吐槽触发点。
+- 验证：
+  - 共享包主机单测（`acceptance.py test AI-ACTION-AGENT-001 --host`）：`DokiAI` **41/41**、`DokiAppCore` **305/305** 全绿（覆盖多槽位路由/503 降级/用量账本、记忆冲突替换与锁定、剧透与时间戳解析、5 项 HITL 提案执行/撤销/取消、trace.moe 鉴图解析与本地字幕弹幕快照）。
+  - 三端定向单测与快照：`DokiMacTests/AICompanionMacTests` **8/8**、`DokiiOSTests/AICompanionIOSTests` **17/17**（含新增浅/深色 HITL 行动卡、剧透遮罩、设置多槽位路由与记忆 2.0 快照）、`DokiTVTests/AICompanionTVTests` **5/5**（含新增多槽位路由与「重译」按钮快照）全绿。
+  - 真实联网与实播视觉验收（两轮深度实测）：`cua-driver` 后台启动新编真实联网 macOS Debug `Doki.app`，实测 `/` 斜杠栏、`@` 追番提及栏、设置页「多槽位任务路由 + 实时 Token 账本（1 次 · 15.1K tokens）」、记忆 2.0 管理弹窗、随页悬浮抽屉、星标/引用回复/`/导出`、真实日文条目单条「重新翻译」、`||剧透遮罩||` 原地点击揭晓；实测真实 DeepSeek 调 `propose_memory_change` / `propose_airing_reminder` / `propose_start_playback` 全链路确认执行、撤销回滚与直拉播放器；实测真实播放《轻音少女》第 1 话快门截帧调公网 `api.trace.moe` 以 98% 相似度精准命中 `01:21`，并实点 `▸ 05:00` 胶囊验证 `AVPlayer` 真实跳转至第 5 分钟；实测实时弹幕流下 `get_player_scene_context` 汇总弹幕热梗与高能点；同期深度实测抓出并修复 5 项缺陷（Mac 悬浮抽屉 `topicDividerRow` `.fixedSize()` 横向溢出、拖拽调宽改 `.global` 坐标系与 12pt 热区、Mac 抽屉右键补星标/引用、iPhone 气泡补金色星标指示、`trace.moe` 交叉检索优先精确匹配本篇）并重测复验；`acceptance.py check AI-ACTION-AGENT-001` 返回 `verified`（`errors: []`）。未覆盖安装 `~/Applications/Doki.app`。
 
 ## 2026-12-29 · AI-LIVE-QA-FIX-001 · 三端真实联网 AI 实测 13 项问题全量修复与复测
 
@@ -949,26 +968,3 @@
   - macOS 定向编译与离屏快照（`DokiMacTests/BrowseRenderingSnapshotTests`）：**2/2** 通过（覆盖 7 Tab 与 `MacSettingsRouter` 映射及服务折叠/展开快照）。
   - iOS 模拟器编译、单元与 UI 回归：`DokiiOSTests/BrowseModelTests`（**21/21**）、`DokiiOSTests/ShellModelTests`（**1/1**）及 `DokiiOSUITests/BrowseSmokeUITests/testIntegrationSettingsBuiltInServicesAndDisclosure`（深/浅色双态 **1/1**）全部通过。
   - 实图验收：`cua-driver` 后台启动真实联网 macOS Debug `Doki.app`，逐 Tab 实拍并人工审阅 7 个 Tab 浅色与「服务」深色终图（`.local/artifacts/MAC-SETTINGS-FIX-001/screens/`），实网点击验证 Bangumi 路线测速（`内置云端加速 · 360 ms`）、TMDB 鉴权通过（`上次通过于 18:20`）与弹弹play 检查中禁用态；同步审阅 iPhone 17 模拟器深/浅色「服务与凭据」终图。已按用户授权构建覆盖安装最新 `Personal` 增量 `-O` 包至 `~/Applications/Doki.app`（`93M`）并启动；注：`MacPlayerScreen.swift` 仅增加 1 行 `MacSettingsRouter.shared.select(.playback)` 未触及播放内核，未重装实体 iPhone / Apple TV。
-
-## 2026-12-23 · BANGUMI-ROUTE-SIMPLIFY-001 · 彻底移除 Go ECH 与 `agm.lat` 公共镜像，收口为纯 Swift 两档 Bangumi 路线
-
-- 需求与背景：用户反馈切到 ECH 会绕过自建云端加速与自建 VPS 归档源站，要求彻底移除 Go ECH 静态库与 `agm.lat` 公共镜像，并将 Bangumi 网络路线收口为极简两档（云端加速完整 12s 超时 + 故障回退官方 / 仅官方直连）。
-- 核心改动（[ADR-301](../architecture/DECISIONS.md)）：
-  1. **彻底移除 Go ECH 源码、构建脚本与静态库链接（[`project.yml`](../../project.yml)、[`BangumiArtworkRouting.swift`](../../App/AppleShared/Adapters/BangumiArtworkRouting.swift)）**：删除 `Native/ECH/`、`scripts/build-ech-library.sh`、`App/AppleShared/Adapters/ECHBridge.h`、`App/AppleShared/Adapters/ECHTransport.swift`、`Packages/DokiCore/Tests/DokiCoreTests/ECHRouteTests.swift` 及 `.local/ech/`，移除三端 `Build ECH transport` 脚本、`SWIFT_OBJC_BRIDGING_HEADER` 与 `-lDokiECH` 链接，以纯 Swift `BangumiArtworkRouting` + `URLSessionBangumiTransportFactory` 替代并重新运行 `xcodegen generate`。
-  2. **两档纯 Swift 路由与防误冷却加固（[`BangumiRoute.swift`](../../Packages/DokiCore/Sources/DokiCore/BangumiRoute.swift)、[`PlatformEnvironment.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/PlatformEnvironment.swift)、[`AppModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AppModel.swift)、[`AppModelUpgrades.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AppModelUpgrades.swift)、[`DokiBackupService.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/DokiBackupService.swift)）**：`BangumiRouteMode` 收口为 `.cloud` / `.official`，兼容迁移旧配置与备份中的 `auto`/`custom`/`encrypted`/`mirror`；取消并发抢跑与 3s 短探超时，云端加速全程使用 `12s` 超时；在实网自测中额外抓出并修复两处缺陷：① 私有带凭据请求（如 `/v0/me`）上游偶发 502 不再污染公开云端冷却，公开请求连续失败 2 次才触发 60s 冷却回退官方；② `testBangumiRoute()` 测速前重置冷却与熔断并 `bypassCircuit: true`，确保直探首选云端加速。保留 `lain.bangumi.lat`/`lain.agm.lat` 历史图床归一化兼容本地旧缓存；同步修复 [`scripts/tests/test_danmaku_relay.py`](../../scripts/tests/test_danmaku_relay.py) 滞后的 `__doki_cv=3` 缓存键与 `waitUntil` 断言。
-  3. **三端设置页与测试同步（[`SharedExtendedSettingsViews.swift`](../../App/AppleShared/Screens/SharedExtendedSettingsViews.swift)、[`BangumiRouteSettingsView.swift`](../../App/tvOS/Screens/Profile/BangumiRouteSettingsView.swift)、[`AboutView.swift`](../../App/tvOS/Screens/Profile/AboutView.swift)、[`CatalogUITests.swift`](../../App/tvOSUITests/CatalogUITests.swift)）**：iOS/macOS 路由策略改为「云端加速 / 官方直连」并移除「故障排查覆盖」Picker；tvOS 路由页收口为两档，诊断页移除「ECH 连接」行；更新三端单测并同步 `scripts/tv-opt-in-tests.txt`、`scripts/acceptance.py`、`scripts/check-docs.py`、`docs/PROJECT_SPEC.md` 与 `docs/SETUP.md`。
-- 验证结果：
-  - 共享包与脚本全量主机单测（`acceptance.py test BANGUMI-ROUTE-SIMPLIFY-001 --host`）：`DokiCore` **549/549**、`DokiAppCore` **228/228**、`DokiPlayback` **59/59**、`DokiUI` **8/8**、`scripts/tests` **102/102**，共 **946/946** 全绿。
-  - 三端纯 Swift 编译与定向回归：`DokiMacTests`（`ShellModelTests` + `BrowseModelTests` + 设置快照）**15/15**、`DokiiOSTests`（`ShellModelTests` + `BrowseModelTests`）**22/22**、`DokiTVTests`（`BangumiAccessTests` + `TVPagesModelTests` + `AppModelTests` 路由/图床用例）**27/27** 全部通过。
-  - 界面实图与实网核验：`cua-driver` 后台启动真实联网 macOS Debug `Doki.app`，实看「服务与凭据 → Bangumi 网络路线」收起与展开终图并实点「测试线路」命中 **`内置云端加速 · 227 ms`**（`.local/artifacts/BANGUMI-ROUTE-SIMPLIFY-001/screens/mac-route-live-verified.png` / `mac-route-expanded.png`）；实看 iPhone 17 模拟器设置与 Apple TV 4K 模拟器诊断页终图（确认「资料线路：内置云端加速」且无 ECH 残留行）。已按用户授权构建覆盖安装最新 `Personal` 增量 `-O` 包至 `~/Applications/Doki.app`（去掉 Go 静态库后包体积由 `100M` 降至 `93M`）并启动；未重装实体 iPhone / Apple TV，未执行 Git 提交。
-
-## 2026-12-23 · BANGUMI-RELAY-KV-FIX-001 · 解绑线上 `BGM_CACHE` KV 并修复 Worker L1 SWR KV 写节流失效缺陷
-
-- 需求与背景：用户收到 Cloudflare 配额耗尽邮件。通过 Cloudflare GraphQL 与 KV API 排查确认：Workers 请求量正常（12-22 仅 11,804 / 100,000，0 报错），耗尽的是 **Workers KV 免费版每日 1,000 次写入上限**（12-22 写入 1,784 次，12-23 截至中午又写入 407 次）。根因为三项叠加：① 前批新绑定 `BGM_CACHE` KV 后已上线自建 VPS 归档源站；② 缓存键版本 `v1→v3` 触发全量重写；③ `doki-relay-worker.js` 在 L1 Edge Cache 命中后 `STALE-REVALIDATING` / `x-doki-no-cache` 刷新路径中 `kvEntry` 为 `null`，导致内容哈希与时间间隔节流完全失效，每次 L1 过期均无条件重复 `put`。
-- 核心改动（按用户确认采用方案 A）：
-  1. **跳过冗余 KV 与修复写节流（[`scripts/cloudflare/doki-relay-worker.js`](../../scripts/cloudflare/doki-relay-worker.js)）**：配置 `BGM_ARCHIVE_ORIGIN` 时直接由自建归档源站承接持久 L2 缓存，跳过 KV 读写；对未配置归档源站但绑定 KV 的场景，在 L1 响应头持久化 `x-doki-body-hash` 与 `x-doki-kv-written-at`（响应客户端前剥离）并通过 `extractKVMetaFromCached` 恢复节流元数据，同时在后台 SWR 刷新分支补齐 `x-doki-partial-images` 守卫。
-  2. **线上解绑 KV 并重部署**：从本地 `.local/wrangler-doki-relay.jsonc` 移除 `kv_namespaces` 绑定并经 `wrangler deploy --keep-vars` 重新发布 `doki-relay` Worker（保留全部 Secrets 与环境变量）。
-  3. **回归单测（[`scripts/tests/test_tmdb_relay.py`](../../scripts/tests/test_tmdb_relay.py)）**：新增 `test_bangumi_kv_write_throttle_survives_l1_stale_revalidation` 验证 L1 `STALE-REVALIDATING` 与强制刷新在正文未变时不重复写 KV，并扩展归档源站用例断言同时绑定 KV 时读写均为 0。
-- 验证结果：
-  - Python 单测（`scripts/tests/test_bgm_archive.py` + `scripts/tests/test_tmdb_relay.py`）：**21/21** 全绿。
-  - 线上实网核验：Cloudflare Worker settings 确认已无 `kv_namespace` 绑定且全部 Secret 完好；实测线上 Bangumi 详情（`no-cache`）、POST 搜索与 TMDB 配置均返回 HTTP 200（`x-doki-origin-source=live-cache`/`archive`）；已按用户确认删除 `BGM_CACHE` KV 命名空间本体（剩余 KV 命名空间为 0）。

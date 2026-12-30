@@ -70,6 +70,7 @@ struct MacAIChatView: View {
     @State private var greetingSeed = Int.random(in: 0..<100)
     @State private var copiedMessageID: String?
     @State private var editingMessage: AIMessageRecord?
+    @State private var quotedReplyText: String?
     @State private var hoveredUserMessageID: String?
     @State private var isStreamReady = false
     @State private var streamHydrationTask: Task<Void, Never>?
@@ -1109,6 +1110,13 @@ struct MacAIChatView: View {
                     reduceMotion: reduceMotion,
                     copied: copiedMessageID == msg.id,
                     onCopy: { copyMessage(msg) },
+                    onToggleStar: { ai.toggleMessageStar(msg.id) },
+                    onQuote: {
+                        let snippet = String(msg.visibleText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(90))
+                        guard !snippet.isEmpty else { return }
+                        quotedReplyText = snippet
+                        isInputFocused = true
+                    },
                     onDelete: { ai.deleteMessage(msg.id) },
                     onRetry: { ai.retryLastMessage() },
                     onProcessExpandedChange: isLastMessage
@@ -1167,14 +1175,18 @@ struct MacAIChatView: View {
         return HStack(spacing: 10) {
             Rectangle()
                 .fill(Color.primary.opacity(scheme == .dark ? 0.12 : 0.08))
+                .frame(minWidth: 12, maxWidth: .infinity)
                 .frame(height: 0.5)
             HStack(spacing: 6) {
                 Text(msg.content)
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                 Text("· \(SharedAIChatTimestamp.displayLabel(for: msg.createdAt))")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
+                    .fixedSize()
                 if isTrailingUndoable {
                     Button("撤销") {
                         ai.undoTrailingTopicDivider()
@@ -1182,11 +1194,13 @@ struct MacAIChatView: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(SharedAITheme.accent)
                     .buttonStyle(.plain)
+                    .fixedSize()
                 }
             }
-            .fixedSize()
+            .layoutPriority(1)
             Rectangle()
                 .fill(Color.primary.opacity(scheme == .dark ? 0.12 : 0.08))
+                .frame(minWidth: 12, maxWidth: .infinity)
                 .frame(height: 0.5)
         }
         .padding(.vertical, 6)
@@ -1467,6 +1481,28 @@ struct MacAIChatView: View {
                 .frame(maxWidth: composerMaxWidth)
             }
 
+            if let quoted = quotedReplyText, !quoted.isEmpty {
+                SharedAIQuoteReplyBanner(previewText: quoted, scheme: scheme) {
+                    quotedReplyText = nil
+                }
+                .frame(maxWidth: composerMaxWidth)
+            }
+
+            if ai.isActiveProviderReady {
+                SharedAIComposerSuggestionsBar(
+                    model: model,
+                    inputText: $inputText,
+                    scheme: scheme,
+                    reduceTransparency: reduceTransparency,
+                    onRunSlashCommand: { handleSlashCommand($0) },
+                    onSelectMentionSubject: { subject in
+                        let ctx = model.aiPageContext(for: subject)
+                        ai.activePageContext = ctx
+                    }
+                )
+                .frame(maxWidth: composerMaxWidth)
+            }
+
             HStack(alignment: .bottom, spacing: 8) {
                 composerPlusMenu(diameter: pillHeightControl)
 
@@ -1572,6 +1608,17 @@ struct MacAIChatView: View {
                 pasteClipboardImage()
             } label: {
                 Label("粘贴剪贴板图片 (⌘V)", systemImage: "doc.on.clipboard")
+            }
+            if ai.hasSubstantiveMessages {
+                Button {
+                    let md = ai.exportCurrentTopicMarkdown()
+                    if !md.isEmpty {
+                        SharedAIClipboard.copy(md)
+                        model.showToast("已复制当前话题 Markdown 到剪贴板")
+                    }
+                } label: {
+                    Label("复制本话题为 Markdown", systemImage: "doc.richtext")
+                }
             }
             if ai.activeProfile.providerKind != .appleFoundation {
                 Divider()
@@ -1708,12 +1755,56 @@ struct MacAIChatView: View {
     private func submitCurrentInput() {
         let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || stagedAttachment != nil else { return }
+        if let exactCmd = SharedAISlashCommand(rawValue: trimmed), stagedAttachment == nil {
+            handleSlashCommand(exactCmd)
+            return
+        }
         let attachment = stagedAttachment
+        let quote = quotedReplyText
         inputText = ""
         stagedAttachment = nil
         stagedThumbnail = nil
-        let finalPrompt = trimmed.isEmpty && attachment != nil ? "帮我看看这张图片里的内容" : trimmed
+        quotedReplyText = nil
+        var finalPrompt = trimmed.isEmpty && attachment != nil ? "帮我看看这张图片里的内容" : trimmed
+        if let quote, !quote.isEmpty {
+            finalPrompt = "【引用回复：「\(quote)」】\n\(finalPrompt)"
+        }
         send(finalPrompt, attachment: attachment)
+    }
+
+    private func handleSlashCommand(_ cmd: SharedAISlashCommand) {
+        inputText = ""
+        switch cmd {
+        case .recap:
+            if let ctx = currentContext {
+                send("帮我无剧透梳理一下「\(ctx.badgeTitle)」目前的前情回顾与核心看点")
+            } else {
+                send("帮我回顾一下我最近在追的几部番的进度和看点")
+            }
+        case .report:
+            send("帮我生成一份今年宅力报告，统计已看、在追与口味基因")
+        case .recommend:
+            send("按我的追番口味画像，帮我推荐 3 部还没看过的高分番")
+        case .sourceDoctor:
+            if let ctx = currentContext {
+                send("帮我排查一下「\(ctx.badgeTitle)」的片源和可用订阅")
+            } else {
+                send("帮我检查当前片源订阅状态并推荐可用的公开聚合订阅")
+            }
+        case .newTopic:
+            _ = ai.startNewTopic(context: currentContext)
+        case .clearContext:
+            ai.clearPageContext()
+            onClearPageContext?()
+        case .exportMarkdown:
+            let md = ai.exportCurrentTopicMarkdown()
+            if !md.isEmpty {
+                SharedAIClipboard.copy(md)
+                model.showToast("已复制当前话题 Markdown 到剪贴板")
+            } else {
+                model.showToast("当前话题暂无可导出内容")
+            }
+        }
     }
 
     private func send(_ prompt: String, attachment: AIImageAttachment? = nil) {
@@ -1903,6 +1994,8 @@ private struct MacAIAssistantMessageRow: View {
     let reduceMotion: Bool
     let copied: Bool
     let onCopy: () -> Void
+    let onToggleStar: () -> Void
+    let onQuote: () -> Void
     let onDelete: () -> Void
     let onRetry: () -> Void
     var onProcessExpandedChange: ((Bool) -> Void)? = nil
@@ -2019,12 +2112,22 @@ private struct MacAIAssistantMessageRow: View {
                         Button(action: onCopy) {
                             Label(copied ? "已复制" : "复制回复", systemImage: copied ? "checkmark" : "doc.on.doc")
                         }
+                        Button(action: onQuote) {
+                            Label("引用回复", systemImage: "quote.bubble")
+                        }
+                        Button(action: onToggleStar) {
+                            Label(
+                                message.isStarred ? "取消星标收藏" : "星标收藏",
+                                systemImage: message.isStarred ? "star.slash" : "star"
+                            )
+                        }
                     }
                     if canRetry {
                         Button(action: onRetry) {
                             Label("重新生成", systemImage: "arrow.counterclockwise")
                         }
                     }
+                    Divider()
                     Button(role: .destructive, action: onDelete) {
                         Label("删除消息", systemImage: "trash")
                     }
@@ -2061,6 +2164,15 @@ private struct MacAIAssistantMessageRow: View {
                             Button(action: onCopy) {
                                 Label("复制回复", systemImage: "doc.on.doc")
                             }
+                            Button(action: onQuote) {
+                                Label("引用回复", systemImage: "quote.bubble")
+                            }
+                            Button(action: onToggleStar) {
+                                Label(
+                                    message.isStarred ? "取消星标收藏" : "星标收藏",
+                                    systemImage: message.isStarred ? "star.slash" : "star"
+                                )
+                            }
                             if canRetry {
                                 Button(action: onRetry) {
                                     Label("重新生成", systemImage: "arrow.counterclockwise")
@@ -2071,9 +2183,14 @@ private struct MacAIAssistantMessageRow: View {
                                 Label("删除消息", systemImage: "trash")
                             }
                         }
+                        if message.isStarred {
+                            Image(systemName: "star.fill")
+                                .font(.caption2)
+                                .foregroundStyle(SharedAITheme.ratingGold)
+                        }
                     }
-                    .opacity(isHoveringRow || copied ? 1 : 0)
-                    .allowsHitTesting(isHoveringRow || copied)
+                    .opacity(isHoveringRow || copied || message.isStarred ? 1 : 0)
+                    .allowsHitTesting(isHoveringRow || copied || message.isStarred)
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHoveringRow || copied)
                 }
 

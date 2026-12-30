@@ -975,6 +975,8 @@ private struct MacAIFloatingDrawerOverlay: View {
     @Environment(\.dokiReduceMotion) private var reduceMotion
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @State private var containerWidth: CGFloat = 1200
+    @AppStorage("doki.mac.aiDrawerCustomWidth.v1") private var customDrawerWidth: Double = 0
+    @State private var dragStartWidth: CGFloat? = nil
 
     private var activeTab: AppTab {
         switch model.selectedTab {
@@ -990,7 +992,8 @@ private struct MacAIFloatingDrawerOverlay: View {
             openSettings()
             return
         }
-        onCloseDrawer()
+        // Keep the floating AI drawer open while browsing recommended anime/credits/studios
+        // so users can compare multiple recommendations without repeatedly reopening ⌘J.
         if aiHost.isShowingMainChat {
             aiHost.mainChatPath.append(route)
             return
@@ -1036,7 +1039,11 @@ private struct MacAIFloatingDrawerOverlay: View {
 
     var body: some View {
         let isVisible = aiHost.isContextDrawerVisible
-        let drawerWidth = MacAICompanionHostState.floatingDrawerWidth(forWindowWidth: containerWidth)
+        let defaultWidth = MacAICompanionHostState.floatingDrawerWidth(forWindowWidth: containerWidth)
+        let maxAllowedWidth = max(360, min(620, containerWidth * 0.52))
+        let drawerWidth = customDrawerWidth > 0
+            ? min(maxAllowedWidth, max(340, CGFloat(customDrawerWidth)))
+            : defaultWidth
 
         ZStack(alignment: .trailing) {
             if isVisible {
@@ -1055,6 +1062,32 @@ private struct MacAIFloatingDrawerOverlay: View {
                 )
                 .frame(width: drawerWidth)
                 .frame(maxHeight: .infinity)
+                .clipped()
+                .overlay(alignment: .leading) {
+                    Color.clear
+                        .frame(width: 12)
+                        .contentShape(Rectangle())
+                        .onHover { inside in
+                            if inside {
+                                NSCursor.resizeLeftRight.push()
+                            } else {
+                                NSCursor.pop()
+                            }
+                        }
+                        .gesture(
+                            DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                                .onChanged { value in
+                                    let base = dragStartWidth ?? drawerWidth
+                                    if dragStartWidth == nil { dragStartWidth = drawerWidth }
+                                    let proposed = base - value.translation.width
+                                    customDrawerWidth = Double(min(maxAllowedWidth, max(340, proposed)))
+                                }
+                                .onEnded { _ in
+                                    dragStartWidth = nil
+                                }
+                        )
+                        .accessibilityLabel("拖拽调整看板娘面板宽度")
+                }
                 .background {
                     if !reduceTransparency {
                         drawerShape.fill(.ultraThinMaterial)

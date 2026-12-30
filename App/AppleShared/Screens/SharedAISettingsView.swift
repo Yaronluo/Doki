@@ -37,6 +37,7 @@ struct SharedAISettingsView: View {
     var body: some View {
         Form {
             modelSection
+            taskRoutingSection
             credentialsSection
             webSearchSection
             privacySection
@@ -45,6 +46,7 @@ struct SharedAISettingsView: View {
             aiSearchSection
             #endif
             translationSection
+            usageLedgerSection
             advancedSection
             resetSection
         }
@@ -690,8 +692,115 @@ struct SharedAISettingsView: View {
         } header: {
             Text("陪看与记忆")
         } footer: {
-            Text("记忆仅保存在本机当前账号；陪看气泡按分集进度生成，不涉及弹幕。")
+            Text("支持全局与单角色专属记忆；开启 SyncServer AI 同步后将自动跨端同步。陪看气泡按分集进度生成，不涉及弹幕。")
         }
+    }
+
+    // MARK: - 1.5. Multi-Slot Task Model Routing
+
+    private var taskRoutingSection: some View {
+        let readyProfiles = ai.profiles.filter { ai.isProfileReady($0) }
+        return Section {
+            Picker("轻量快模型", selection: Binding(
+                get: { ai.lightweightProfileID ?? "" },
+                set: { newID in
+                    ai.setTaskRoutingSlot(.lightweight, profileID: newID.isEmpty ? nil : newID, modelID: nil)
+                }
+            )) {
+                Text("跟随主聊模型（自动关思考）").tag("")
+                ForEach(readyProfiles) { profile in
+                    Text("\(profile.providerKind.displayName) · \(profile.modelID)").tag(profile.id)
+                }
+            }
+            #if os(iOS)
+            .pickerStyle(.navigationLink)
+            #endif
+            .accessibilityIdentifier("ai-lightweight-routing-picker")
+            .aiSettingsRowCard()
+
+            if let lightPID = ai.lightweightProfileID,
+               let lightProfile = ai.profiles.first(where: { $0.id == lightPID }),
+               lightProfile.effectiveModels.count > 1 {
+                Picker("轻量指定模型", selection: Binding(
+                    get: { ai.lightweightModelID ?? lightProfile.modelID },
+                    set: { newModel in
+                        ai.setTaskRoutingSlot(.lightweight, profileID: lightPID, modelID: newModel)
+                    }
+                )) {
+                    ForEach(lightProfile.effectiveModels) { item in
+                        Text(item.displayName).tag(item.id)
+                    }
+                }
+                #if os(iOS)
+                .pickerStyle(.navigationLink)
+                #endif
+                .aiSettingsRowCard()
+            }
+
+            Picker("故障备用模型", selection: Binding(
+                get: { ai.fallbackProfileID ?? "" },
+                set: { newID in
+                    ai.setTaskRoutingSlot(.fallback, profileID: newID.isEmpty ? nil : newID, modelID: nil)
+                }
+            )) {
+                Text("不启用").tag("")
+                ForEach(readyProfiles) { profile in
+                    Text("\(profile.providerKind.displayName) · \(profile.modelID)").tag(profile.id)
+                }
+            }
+            #if os(iOS)
+            .pickerStyle(.navigationLink)
+            #endif
+            .accessibilityIdentifier("ai-fallback-routing-picker")
+            .aiSettingsRowCard()
+        } header: {
+            Text("多槽位任务路由")
+        } footer: {
+            Text("翻译、AI 聚合搜索与播放器微吐槽自动走轻量快模型并关闭深度思考；主模型遇限流或 5xx 时自动切一次备用模型。")
+        }
+    }
+
+    // MARK: - 6.5. Token Usage Ledger
+
+    private var usageLedgerSection: some View {
+        let ledger = ai.usageLedger
+        return Section {
+            LabeledContent("累计调用", value: "\(ledger.totalRequests) 次 · \(Self.formattedTokenCount(ledger.totalTokens)) tokens")
+                .aiSettingsRowCard()
+
+            ForEach(AIUsageCategory.allCases) { category in
+                let stat = ledger.summary(for: category)
+                if stat.requestCount > 0 || stat.totalTokens > 0 {
+                    LabeledContent(
+                        category.title,
+                        value: "\(stat.requestCount) 次 · \(Self.formattedTokenCount(stat.totalTokens))"
+                    )
+                    .aiSettingsRowCard()
+                }
+            }
+
+            if ledger.totalRequests > 0 || ledger.totalTokens > 0 {
+                Button("清零用量统计") {
+                    ai.resetUsageLedger()
+                }
+                .accessibilityIdentifier("ai-reset-usage-button")
+                .aiSettingsRowCard()
+            }
+        } header: {
+            Text("用量统计")
+        } footer: {
+            Text("按功能分项记录本机累计请求次数与 Token 消耗（部分未返回 usage 字段的网关按字符数估算）。")
+        }
+    }
+
+    private static func formattedTokenCount(_ count: Int) -> String {
+        if count >= 1_000_000 {
+            return String(format: "%.2fM", Double(count) / 1_000_000)
+        }
+        if count >= 1_000 {
+            return String(format: "%.1fK", Double(count) / 1_000)
+        }
+        return "\(count)"
     }
 
     // MARK: - 5.5. AI Search (iOS & macOS)
@@ -1035,6 +1144,7 @@ struct SharedAIMemoriesManagerView: View {
     var showsNavigationTitle: Bool = true
     @State private var newContent = ""
     @State private var newCategory = "口味偏好"
+    @State private var newPersonaOnly = false
     @State private var editingMemoryID: String?
     @State private var showClearConfirm = false
 
@@ -1050,6 +1160,9 @@ struct SharedAIMemoriesManagerView: View {
                 }
                 .aiSettingsRowCard()
 
+                Toggle("仅「\(ai.activePersona.name)」专属记忆", isOn: $newPersonaOnly)
+                    .aiSettingsRowCard()
+
                 #if os(macOS)
                 TextField("内容", text: $newContent, prompt: Text("记录口味、雷区或偏好"))
                 #else
@@ -1059,8 +1172,15 @@ struct SharedAIMemoriesManagerView: View {
 
                 HStack {
                     Button(editingMemoryID == nil ? "保存记忆" : "更新记忆") {
-                        if ai.addOrUpdateMemory(content: newContent, category: newCategory, id: editingMemoryID) != nil {
+                        if ai.addOrUpdateMemory(
+                            content: newContent,
+                            category: newCategory,
+                            id: editingMemoryID,
+                            personaID: newPersonaOnly ? ai.activePersona.id : nil,
+                            sourceHint: "手动记录"
+                        ) != nil {
                             newContent = ""
+                            newPersonaOnly = false
                             editingMemoryID = nil
                         }
                     }
@@ -1077,6 +1197,7 @@ struct SharedAIMemoriesManagerView: View {
                         Button("取消编辑", role: .cancel) {
                             editingMemoryID = nil
                             newContent = ""
+                            newPersonaOnly = false
                         }
                         #if os(macOS)
                         .controlSize(.small)
@@ -1088,7 +1209,7 @@ struct SharedAIMemoriesManagerView: View {
                 .aiSettingsRowCard()
             }
 
-            Section("已保存的羁绊记忆（\(ai.memories.count)）") {
+            Section("已保存的羁绊记忆（\(ai.memories.count)/60）") {
                 if ai.memories.isEmpty {
                     Text("暂无记忆。聊天中告诉我你的口味或雷区，或直接在上方手动记录。")
                         .font(.footnote)
@@ -1101,11 +1222,31 @@ struct SharedAIMemoriesManagerView: View {
                                 editingMemoryID = item.id
                                 newCategory = categories.contains(item.category) ? item.category : "通用"
                                 newContent = item.content
+                                newPersonaOnly = item.personaID != nil
                             } label: {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(item.category)
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.secondary)
+                                    HStack(spacing: 6) {
+                                        Text(item.category)
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(.secondary)
+                                        if item.isPinned {
+                                            Label("已锁定", systemImage: "pin.fill")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(SharedAITheme.accent)
+                                        }
+                                        if let pid = item.personaID {
+                                            let owner = ai.personas.first(where: { $0.id == pid })?.name ?? "角色专属"
+                                            Text("仅 \(owner)")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        if let hint = item.sourceHint, !hint.isEmpty {
+                                            Text("· \(hint)")
+                                                .font(.caption2)
+                                                .foregroundStyle(.tertiary)
+                                                .lineLimit(1)
+                                        }
+                                    }
                                     Text(item.content)
                                         .font(.subheadline)
                                         .foregroundStyle(.primary)
@@ -1116,10 +1257,22 @@ struct SharedAIMemoriesManagerView: View {
                             }
                             .buttonStyle(.plain)
 
+                            Button {
+                                ai.toggleMemoryPin(item.id)
+                            } label: {
+                                Image(systemName: item.isPinned ? "pin.fill" : "pin")
+                                    .font(.caption)
+                                    .foregroundStyle(item.isPinned ? SharedAITheme.accent : .secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help(item.isPinned ? "取消锁定" : "锁定记忆（优先召回且不自动淘汰）")
+                            .accessibilityLabel(item.isPinned ? "取消锁定记忆" : "锁定记忆")
+
                             Button(role: .destructive) {
                                 if editingMemoryID == item.id {
                                     editingMemoryID = nil
                                     newContent = ""
+                                    newPersonaOnly = false
                                 }
                                 ai.deleteMemory(item.id)
                             } label: {

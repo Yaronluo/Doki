@@ -35,6 +35,7 @@ struct MacPlayerDrawerHost: View {
     var aiDraft: MacPlayerAICompanionDraftState? = nil
     var currentTimeSecondsProvider: (() -> Int)? = nil
     var onCaptureAIFrame: (() async -> CGImage?)? = nil
+    var onSeekToTime: ((Int) -> Void)? = nil
     var onOpenAISettings: (() -> Void)? = nil
 
     private var drawerAccessibilityID: String {
@@ -102,6 +103,7 @@ struct MacPlayerDrawerHost: View {
                         currentTimeSecondsProvider: currentTimeSecondsProvider ?? { 0 },
                         reduceTransparency: reduceTransparency,
                         onCaptureFrame: onCaptureAIFrame ?? { nil },
+                        onSeekToTime: onSeekToTime,
                         onOpenAISettings: onOpenAISettings ?? {},
                         onClose: onClose
                     )

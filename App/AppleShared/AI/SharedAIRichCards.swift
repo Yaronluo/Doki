@@ -128,6 +128,13 @@ struct SharedAIRichCardsRail: View {
         }
     }
 
+    private var actionProposalCards: [AIActionProposalCardData] {
+        cards.compactMap {
+            if case .actionProposal(let data) = $0 { return data }
+            return nil
+        }
+    }
+
     private enum EntityPanelItem: Identifiable {
         case integratedCredit(AICreditCardData, SubjectCardGroup)
         case integratedStudio(AIStudioCardData, SubjectCardGroup)
@@ -237,6 +244,16 @@ struct SharedAIRichCardsRail: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            ForEach(actionProposalCards) { proposal in
+                SharedAIActionProposalCard(
+                    model: model,
+                    messageID: messageID,
+                    proposal: proposal,
+                    scheme: scheme,
+                    isCompactDark: false
+                )
+            }
+
             ForEach(orderedEntityPanels) { panel in
                 switch panel {
                 case .integratedCredit(let credit, let group):
@@ -1413,6 +1430,209 @@ private struct SharedOptionalZoomSourceModifier: ViewModifier {
         #else
         content
         #endif
+    }
+}
+
+/// Inline HITL confirmation & one-tap undo card for AI-proposed in-app actions.
+struct SharedAIActionProposalCard: View {
+    @Bindable var model: AppModel
+    let messageID: String
+    let proposal: AIActionProposalCardData
+    let scheme: ColorScheme
+    var isCompactDark: Bool = false
+
+    @State private var isExecuting = false
+
+    private var kindIcon: String {
+        switch proposal.kind {
+        case .updateCollection: "heart.text.square.fill"
+        case .markEpisodeProgress: "checkmark.circle.badge.plus"
+        case .startPlayback: "play.circle.fill"
+        case .toggleReminder: "bell.badge.fill"
+        case .updateMemory: "brain.head.profile"
+        }
+    }
+
+    private var primaryButtonTitle: String {
+        switch proposal.kind {
+        case .startPlayback: "立即播放"
+        default: "确认执行"
+        }
+    }
+
+    private var statusBadge: (text: String, color: Color, icon: String) {
+        switch proposal.status {
+        case .pending:
+            return ("待你确认", SharedAITheme.accent, "hand.tap.fill")
+        case .executed:
+            return ("已生效", .green, "checkmark.circle.fill")
+        case .undone:
+            return ("已撤销", .secondary, "arrow.uturn.backward.circle.fill")
+        case .cancelled:
+            return ("已取消", .secondary, "xmark.circle.fill")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: isCompactDark ? 8 : 10) {
+            HStack(alignment: .center, spacing: 8) {
+                Image(systemName: kindIcon)
+                    .font(isCompactDark ? .caption.weight(.semibold) : .subheadline.weight(.semibold))
+                    .foregroundStyle(SharedAITheme.accent)
+                    .frame(width: isCompactDark ? 24 : 28, height: isCompactDark ? 24 : 28)
+                    .background(Circle().fill(SharedAITheme.accent.opacity(0.16)))
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(proposal.title)
+                        .font(isCompactDark ? .caption.weight(.semibold) : .subheadline.weight(.semibold))
+                        .foregroundStyle(isCompactDark ? .white : .primary)
+                        .lineLimit(2)
+                    Text(proposal.summary)
+                        .font(.caption)
+                        .foregroundStyle(isCompactDark ? Color.white.opacity(0.72) : .secondary)
+                        .lineLimit(2)
+                }
+
+                Spacer(minLength: 4)
+
+                Label(statusBadge.text, systemImage: statusBadge.icon)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(statusBadge.color)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(statusBadge.color.opacity(0.14)))
+            }
+
+            // Before -> After diff pill
+            VStack(alignment: .leading, spacing: 3) {
+                if let before = proposal.beforeSummary, !before.isEmpty {
+                    Text(before)
+                        .font(.caption2)
+                        .foregroundStyle(isCompactDark ? Color.white.opacity(0.58) : .secondary)
+                        .lineLimit(2)
+                }
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.right")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(SharedAITheme.accent)
+                    Text(proposal.afterSummary)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(isCompactDark ? Color.white.opacity(0.92) : .primary)
+                        .lineLimit(2)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(
+                        isCompactDark
+                        ? Color.white.opacity(0.06)
+                        : Color.primary.opacity(scheme == .dark ? 0.06 : 0.04)
+                    )
+            )
+
+            // Action row
+            switch proposal.status {
+            case .pending:
+                HStack(spacing: 8) {
+                    Button {
+                        guard !isExecuting else { return }
+                        isExecuting = true
+                        Task { @MainActor in
+                            _ = await model.executeAIActionProposal(messageID: messageID, proposalID: proposal.id)
+                            isExecuting = false
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if isExecuting {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            } else {
+                                Image(systemName: proposal.kind == .startPlayback ? "play.fill" : "checkmark")
+                                    .font(.caption.weight(.bold))
+                            }
+                            Text(primaryButtonTitle)
+                                .font(.caption.weight(.semibold))
+                        }
+                        .frame(maxWidth: isCompactDark ? .infinity : nil)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(SharedAITheme.accent)
+                    .controlSize(isCompactDark ? .small : .regular)
+                    .disabled(isExecuting)
+                    .accessibilityIdentifier("ai-action-proposal-confirm-\(proposal.id)")
+
+                    Button("取消") {
+                        model.cancelAIActionProposal(messageID: messageID, proposalID: proposal.id)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(isCompactDark ? .small : .regular)
+                    .disabled(isExecuting)
+                    .accessibilityIdentifier("ai-action-proposal-cancel-\(proposal.id)")
+
+                    Spacer(minLength: 0)
+                }
+
+            case .executed:
+                HStack(spacing: 8) {
+                    if let note = proposal.resultMessage, !note.isEmpty {
+                        Label(note, systemImage: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 4)
+                    if proposal.canUndo {
+                        Button {
+                            guard !isExecuting else { return }
+                            isExecuting = true
+                            Task { @MainActor in
+                                _ = await model.undoAIActionProposal(messageID: messageID, proposalID: proposal.id)
+                                isExecuting = false
+                            }
+                        } label: {
+                            Label("撤销", systemImage: "arrow.uturn.backward")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isExecuting)
+                        .accessibilityIdentifier("ai-action-proposal-undo-\(proposal.id)")
+                    }
+                }
+
+            case .undone, .cancelled:
+                if let note = proposal.resultMessage, !note.isEmpty {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(isCompactDark ? Color.white.opacity(0.62) : .secondary)
+                        .lineLimit(2)
+                }
+            }
+        }
+        .padding(isCompactDark ? 10 : 13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: isCompactDark ? 12 : 16, style: .continuous)
+                .fill(
+                    isCompactDark
+                    ? Color.white.opacity(0.08)
+                    : Color.primary.opacity(scheme == .dark ? 0.065 : 0.035)
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: isCompactDark ? 12 : 16, style: .continuous)
+                .strokeBorder(
+                    proposal.status == .pending
+                    ? SharedAITheme.accent.opacity(isCompactDark ? 0.45 : 0.35)
+                    : Color.primary.opacity(isCompactDark ? 0.12 : 0.09),
+                    lineWidth: proposal.status == .pending ? 1 : 0.6
+                )
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("ai-action-proposal-card")
     }
 }
 

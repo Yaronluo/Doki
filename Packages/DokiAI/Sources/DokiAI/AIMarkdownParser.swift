@@ -130,17 +130,25 @@ public struct AIMarkdownInlineStyle: OptionSet, Sendable, Equatable, Hashable {
     public static let italic = AIMarkdownInlineStyle(rawValue: 1 << 1)
     public static let strikethrough = AIMarkdownInlineStyle(rawValue: 1 << 2)
     public static let code = AIMarkdownInlineStyle(rawValue: 1 << 3)
+    public static let spoiler = AIMarkdownInlineStyle(rawValue: 1 << 4)
 }
 
 public struct AIMarkdownInlineSpan: Sendable, Equatable, Hashable {
     public let text: String
     public let style: AIMarkdownInlineStyle
     public let linkURL: URL?
+    public let timestampSeconds: Int?
 
-    public init(text: String, style: AIMarkdownInlineStyle = [], linkURL: URL? = nil) {
+    public init(
+        text: String,
+        style: AIMarkdownInlineStyle = [],
+        linkURL: URL? = nil,
+        timestampSeconds: Int? = nil
+    ) {
         self.text = text
         self.style = style
         self.linkURL = linkURL
+        self.timestampSeconds = timestampSeconds
     }
 }
 
@@ -803,6 +811,28 @@ public enum AIMarkdownParser {
                 }
             }
 
+            // 7.5. Spoiler `||...||`
+            if ch == "|", i + 1 < end, chars[i + 1] == "|" {
+                if let closeIdx = findClosingDelimiter(chars, delimiter: "|", count: 2, from: i + 2, end: end, forbidOuterWhitespace: false) {
+                    flushBuffer()
+                    parseInlineSlice(
+                        chars,
+                        start: i + 2,
+                        end: closeIdx,
+                        style: style.union(.spoiler),
+                        linkURL: linkURL,
+                        depth: depth + 1,
+                        into: &output
+                    )
+                    i = closeIdx + 2
+                    continue
+                } else {
+                    buffer.append("||")
+                    i += 2
+                    continue
+                }
+            }
+
             // 8. Italic `*...*` (requires non-whitespace after opening `*` and before closing `*` to preserve `3 * 4`)
             if ch == "*",
                (i + 1 >= end || chars[i + 1] != "*"),
@@ -991,15 +1021,82 @@ public enum AIMarkdownParser {
         return (start + 1, closeBracket, url, urlEnd + 1)
     }
 
+    /// Splits playback timestamp tokens (`04:23`, `12:05`, `1:02:15`) out of normal prose spans
+    /// so player watch-along drawers can turn them into clickable Seek pills.
+    public static func splitTimestamps(in spans: [AIMarkdownInlineSpan]) -> [AIMarkdownInlineSpan] {
+        guard let regex = try? NSRegularExpression(pattern: #"(?<![0-9:])(\d{1,2}:\d{2}(?::\d{2})?)(?![0-9:])"#) else {
+            return spans
+        }
+        var output: [AIMarkdownInlineSpan] = []
+        for span in spans {
+            if span.style.contains(.code) || span.style.contains(.spoiler) || span.linkURL != nil || span.timestampSeconds != nil {
+                output.append(span)
+                continue
+            }
+            let nsText = span.text as NSString
+            let matches = regex.matches(in: span.text, range: NSRange(location: 0, length: nsText.length))
+            guard !matches.isEmpty else {
+                output.append(span)
+                continue
+            }
+            var cursor = 0
+            for match in matches {
+                let tokenRange = match.range(at: 1)
+                let token = nsText.substring(with: tokenRange)
+                guard let seconds = parsePlayerTimestampSeconds(token) else { continue }
+                if tokenRange.location > cursor {
+                    let prefix = nsText.substring(with: NSRange(location: cursor, length: tokenRange.location - cursor))
+                    if !prefix.isEmpty {
+                        output.append(AIMarkdownInlineSpan(text: prefix, style: span.style, linkURL: nil))
+                    }
+                }
+                output.append(
+                    AIMarkdownInlineSpan(
+                        text: token,
+                        style: span.style,
+                        linkURL: nil,
+                        timestampSeconds: seconds
+                    )
+                )
+                cursor = tokenRange.location + tokenRange.length
+            }
+            if cursor < nsText.length {
+                let tail = nsText.substring(with: NSRange(location: cursor, length: nsText.length - cursor))
+                if !tail.isEmpty {
+                    output.append(AIMarkdownInlineSpan(text: tail, style: span.style, linkURL: nil))
+                }
+            }
+        }
+        return output
+    }
+
+    public static func parsePlayerTimestampSeconds(_ token: String) -> Int? {
+        let parts = token.split(separator: ":").compactMap { Int($0) }
+        if parts.count == 2 {
+            let m = parts[0], s = parts[1]
+            guard (0...179).contains(m), (0...59).contains(s) else { return nil }
+            return m * 60 + s
+        } else if parts.count == 3 {
+            let h = parts[0], m = parts[1], s = parts[2]
+            guard (0...5).contains(h), (0...59).contains(m), (0...59).contains(s) else { return nil }
+            return h * 3600 + m * 60 + s
+        }
+        return nil
+    }
+
     private static func mergeAdjacentSpans(_ spans: [AIMarkdownInlineSpan]) -> [AIMarkdownInlineSpan] {
         var result: [AIMarkdownInlineSpan] = []
         result.reserveCapacity(spans.count)
         for span in spans where !span.text.isEmpty {
-            if let last = result.last, last.style == span.style && last.linkURL == span.linkURL {
+            if let last = result.last,
+               last.style == span.style,
+               last.linkURL == span.linkURL,
+               last.timestampSeconds == span.timestampSeconds {
                 result[result.count - 1] = AIMarkdownInlineSpan(
                     text: last.text + span.text,
                     style: last.style,
-                    linkURL: last.linkURL
+                    linkURL: last.linkURL,
+                    timestampSeconds: last.timestampSeconds
                 )
             } else {
                 result.append(span)

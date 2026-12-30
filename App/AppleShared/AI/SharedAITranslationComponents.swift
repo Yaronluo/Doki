@@ -86,6 +86,20 @@ struct SharedAIMetadataTranslatePill: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isTranslating)
+                .contextMenu {
+                    if cachedText != nil {
+                        Button("重新翻译", systemImage: "arrow.clockwise") {
+                            Task {
+                                await ai.retranslateMetadata(
+                                    entityType: entityType,
+                                    entityID: entityID,
+                                    sourceText: sourceText,
+                                    glossary: glossary
+                                )
+                            }
+                        }
+                    }
+                }
                 #if os(macOS)
                 .onHover { inside in
                     withAnimation(.easeOut(duration: 0.14)) {

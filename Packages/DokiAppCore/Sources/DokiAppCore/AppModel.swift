@@ -1236,6 +1236,11 @@ public final class AppModel {
     @ObservationIgnored var homeSyncConfigurationRevision = 0
     @ObservationIgnored var deviceProgress: ProgressBook?
     @ObservationIgnored private var storedAICompanion: AICompanionModel?
+    /// Live snapshot provider set by the active player screen (macOS/iOS) so the AI
+    /// watch-along tool `get_player_scene_context` can read nearby subtitles & danmaku locally.
+    @ObservationIgnored public var activePlayerSceneSnapshotProvider: (() -> AIPlayerSceneSnapshot?)?
+    /// Optional test/override trace.moe client for `identify_anime_scene`.
+    @ObservationIgnored public var traceMoeClientOverride: AITraceMoeClient?
 
     public var ai: AICompanionModel {
         if let storedAICompanion {

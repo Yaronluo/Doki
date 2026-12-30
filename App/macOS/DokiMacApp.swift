@@ -115,6 +115,19 @@ struct DokiMacApp: App {
                     NotificationCenter.default.post(name: .dokiMacToggleAIContextDrawer, object: nil)
                 }
                 .keyboardShortcut("j", modifiers: [.command])
+
+                Divider()
+
+                Button("开启新话题") {
+                    model.ai.startNewTopic()
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+
+                Button("停止生成") {
+                    model.ai.stopStreaming()
+                }
+                .keyboardShortcut(".", modifiers: [.command])
+                .disabled(!model.ai.isStreaming)
             }
         }
 

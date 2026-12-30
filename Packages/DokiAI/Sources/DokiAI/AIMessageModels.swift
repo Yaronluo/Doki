@@ -275,10 +275,101 @@ public struct AIImageAttachment: Codable, Sendable, Equatable, Hashable {
     }
 }
 
+public enum AITaskRole: String, Codable, Sendable, CaseIterable, Identifiable, Hashable {
+    /// Main conversation, reasoning, multi-modal vision, and agentic tool calling.
+    case chat
+    /// Fast, low-cost model for metadata/episode translation, AI search expansion, and watch-along cues.
+    case lightweight
+    /// Automatic failover profile used once when the primary chat model fails with a recoverable error.
+    case fallback
+
+    public var id: String { rawValue }
+}
+
+public enum AIUsageCategory: String, Codable, Sendable, CaseIterable, Identifiable, Hashable {
+    case chat
+    case translation
+    case search
+    case watchAlong
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .chat: "对话与陪看"
+        case .translation: "资料与分集翻译"
+        case .search: "AI 聚合搜索"
+        case .watchAlong: "播放器微吐槽"
+        }
+    }
+}
+
+public struct AIUsageCategorySummary: Codable, Sendable, Equatable, Hashable {
+    public var inputTokens: Int
+    public var outputTokens: Int
+    public var requestCount: Int
+
+    public init(inputTokens: Int = 0, outputTokens: Int = 0, requestCount: Int = 0) {
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.requestCount = requestCount
+    }
+
+    public var totalTokens: Int { inputTokens + outputTokens }
+}
+
+public struct AIUsageLedger: Codable, Sendable, Equatable, Hashable {
+    public var byCategory: [String: AIUsageCategorySummary]
+    public var updatedAt: Date
+
+    public init(byCategory: [String: AIUsageCategorySummary] = [:], updatedAt: Date = .now) {
+        self.byCategory = byCategory
+        self.updatedAt = updatedAt
+    }
+
+    public func summary(for category: AIUsageCategory) -> AIUsageCategorySummary {
+        byCategory[category.rawValue] ?? AIUsageCategorySummary()
+    }
+
+    public var totalInputTokens: Int {
+        byCategory.values.reduce(0) { $0 + $1.inputTokens }
+    }
+
+    public var totalOutputTokens: Int {
+        byCategory.values.reduce(0) { $0 + $1.outputTokens }
+    }
+
+    public var totalTokens: Int { totalInputTokens + totalOutputTokens }
+
+    public var totalRequests: Int {
+        byCategory.values.reduce(0) { $0 + $1.requestCount }
+    }
+
+    public mutating func record(
+        category: AIUsageCategory,
+        inputTokens: Int = 0,
+        outputTokens: Int = 0,
+        requests: Int = 1
+    ) {
+        var current = summary(for: category)
+        current.inputTokens += max(0, inputTokens)
+        current.outputTokens += max(0, outputTokens)
+        current.requestCount += max(0, requests)
+        byCategory[category.rawValue] = current
+        updatedAt = .now
+    }
+}
+
 public struct AIMemoryRecord: Codable, Sendable, Identifiable, Equatable, Hashable {
     public var id: String
     public var content: String
     public var category: String
+    /// Nil = global account taste memory shared by all personas; non-nil = scoped to a specific persona.
+    public var personaID: String?
+    /// Pinned memories are prioritized during recall and never auto-evicted.
+    public var isPinned: Bool
+    /// Optional provenance hint describing where this memory came from (e.g. "聊《葬送的芙莉莲》时记住").
+    public var sourceHint: String?
     public var createdAt: Date
     public var updatedAt: Date
 
@@ -286,14 +377,36 @@ public struct AIMemoryRecord: Codable, Sendable, Identifiable, Equatable, Hashab
         id: String = UUID().uuidString,
         content: String,
         category: String = "口味偏好",
+        personaID: String? = nil,
+        isPinned: Bool = false,
+        sourceHint: String? = nil,
         createdAt: Date = .now,
         updatedAt: Date = .now
     ) {
         self.id = id
         self.content = content
         self.category = category
+        self.personaID = personaID
+        self.isPinned = isPinned
+        self.sourceHint = sourceHint
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, content, category, personaID, isPinned, sourceHint, createdAt, updatedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        content = try c.decode(String.self, forKey: .content)
+        category = try c.decodeIfPresent(String.self, forKey: .category) ?? "口味偏好"
+        personaID = try c.decodeIfPresent(String.self, forKey: .personaID)
+        isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+        sourceHint = try c.decodeIfPresent(String.self, forKey: .sourceHint)
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        updatedAt = try c.decode(Date.self, forKey: .updatedAt)
     }
 }
 
@@ -313,6 +426,45 @@ public struct AIWatchAlongCue: Codable, Sendable, Identifiable, Equatable, Hasha
         self.progressFraction = min(0.95, max(0.03, progressFraction))
         self.text = text
         self.personaName = personaName
+    }
+}
+
+/// Pure-local snapshot of the active player's subtitle cues, nearby danmaku comments,
+/// and danmaku density hotspots around the current playback position.
+public struct AIPlayerSceneSnapshot: Codable, Sendable, Equatable, Hashable {
+    public let subjectID: String
+    public let subjectTitle: String
+    public let episodeID: String
+    public let episodeLabel: String
+    public let currentTimeSeconds: Int
+    public let durationSeconds: Int
+    public let nearbySubtitles: [String]
+    public let nearbyDanmaku: [String]
+    public let topDanmakuKeywords: [String]
+    public let danmakuHotspotFractions: [Double]
+
+    public init(
+        subjectID: String,
+        subjectTitle: String,
+        episodeID: String,
+        episodeLabel: String,
+        currentTimeSeconds: Int,
+        durationSeconds: Int = 0,
+        nearbySubtitles: [String] = [],
+        nearbyDanmaku: [String] = [],
+        topDanmakuKeywords: [String] = [],
+        danmakuHotspotFractions: [Double] = []
+    ) {
+        self.subjectID = subjectID
+        self.subjectTitle = subjectTitle
+        self.episodeID = episodeID
+        self.episodeLabel = episodeLabel
+        self.currentTimeSeconds = max(0, currentTimeSeconds)
+        self.durationSeconds = max(0, durationSeconds)
+        self.nearbySubtitles = nearbySubtitles
+        self.nearbyDanmaku = nearbyDanmaku
+        self.topDanmakuKeywords = topDanmakuKeywords
+        self.danmakuHotspotFractions = danmakuHotspotFractions
     }
 }
 
@@ -398,6 +550,8 @@ public struct AIMessageRecord: Codable, Sendable, Identifiable, Equatable, Hasha
     public var contextEpisodeLabel: String?
     /// True when the message or divider originated inside the player watch-along drawer.
     public var isPlayerMessage: Bool?
+    /// True when the user starred/bookmarked this message for quick recall in timeline search.
+    public var isStarred: Bool
 
     public init(
         id: String = UUID().uuidString,
@@ -420,7 +574,8 @@ public struct AIMessageRecord: Codable, Sendable, Identifiable, Equatable, Hasha
         resetsModelContext: Bool? = nil,
         contextSubjectID: String? = nil,
         contextEpisodeLabel: String? = nil,
-        isPlayerMessage: Bool? = nil
+        isPlayerMessage: Bool? = nil,
+        isStarred: Bool = false
     ) {
         self.id = id
         self.conversationID = conversationID
@@ -443,6 +598,7 @@ public struct AIMessageRecord: Codable, Sendable, Identifiable, Equatable, Hasha
         self.contextSubjectID = contextSubjectID
         self.contextEpisodeLabel = contextEpisodeLabel
         self.isPlayerMessage = isPlayerMessage
+        self.isStarred = isStarred
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -450,6 +606,7 @@ public struct AIMessageRecord: Codable, Sendable, Identifiable, Equatable, Hasha
         case modelID, providerKind, personaID, toolStatusNotes, toolTraces, richCards, imageAttachment, usage
         case state, createdAt
         case topicDividerKind, resetsModelContext, contextSubjectID, contextEpisodeLabel, isPlayerMessage
+        case isStarred
     }
 
     public init(from decoder: any Decoder) throws {
@@ -475,6 +632,7 @@ public struct AIMessageRecord: Codable, Sendable, Identifiable, Equatable, Hasha
         contextSubjectID = try c.decodeIfPresent(String.self, forKey: .contextSubjectID)
         contextEpisodeLabel = try c.decodeIfPresent(String.self, forKey: .contextEpisodeLabel)
         isPlayerMessage = try c.decodeIfPresent(Bool.self, forKey: .isPlayerMessage)
+        isStarred = try c.decodeIfPresent(Bool.self, forKey: .isStarred) ?? false
     }
 
     public var visibleText: String {

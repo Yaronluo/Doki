@@ -88,6 +88,10 @@ public struct AISyncSettingsPayload: Codable, Sendable, Equatable {
     public var aiSearchEnabled: Bool
     public var confirmBeforeSendingScreenshot: Bool
     public var watchAlongBubblesEnabled: Bool
+    public var lightweightProfileID: String?
+    public var lightweightModelID: String?
+    public var fallbackProfileID: String?
+    public var fallbackModelID: String?
 
     public init(
         activeProfileID: String,
@@ -99,7 +103,11 @@ public struct AISyncSettingsPayload: Codable, Sendable, Equatable {
         autoTranslateForeignMetadata: Bool,
         aiSearchEnabled: Bool,
         confirmBeforeSendingScreenshot: Bool,
-        watchAlongBubblesEnabled: Bool
+        watchAlongBubblesEnabled: Bool,
+        lightweightProfileID: String? = nil,
+        lightweightModelID: String? = nil,
+        fallbackProfileID: String? = nil,
+        fallbackModelID: String? = nil
     ) {
         self.activeProfileID = activeProfileID
         self.profiles = profiles
@@ -111,6 +119,10 @@ public struct AISyncSettingsPayload: Codable, Sendable, Equatable {
         self.aiSearchEnabled = aiSearchEnabled
         self.confirmBeforeSendingScreenshot = confirmBeforeSendingScreenshot
         self.watchAlongBubblesEnabled = watchAlongBubblesEnabled
+        self.lightweightProfileID = lightweightProfileID
+        self.lightweightModelID = lightweightModelID
+        self.fallbackProfileID = fallbackProfileID
+        self.fallbackModelID = fallbackModelID
     }
 }
 

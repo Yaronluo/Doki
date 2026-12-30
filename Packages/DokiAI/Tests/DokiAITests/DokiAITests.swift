@@ -2205,4 +2205,103 @@ struct DokiAITests {
         let unclosed = "摘要内容\n<｜DSML｜function_calls><｜DSML｜invoke name=\"x\">"
         #expect(AIProtocolMarkupSanitizer.stripInternalToolMarkup(unclosed) == "摘要内容")
     }
+
+    @Test("Batch 3: Markdown parser handles ||spoiler|| spans and player timestamp splitting")
+    func spoilerAndTimestampInlineParsing() {
+        let spans = AIMarkdownParser.parseInline("注意：||芙莉莲其实藏了魔力||，另外 04:23 和 1:02:15 是高能点，代码 `09:10` 不应拆。")
+        let spoilerSpan = spans.first(where: { $0.style.contains(.spoiler) })
+        #expect(spoilerSpan?.text == "芙莉莲其实藏了魔力")
+
+        let withTimes = AIMarkdownParser.splitTimestamps(in: spans)
+        let timeSpans = withTimes.compactMap { $0.timestampSeconds }
+        #expect(timeSpans == [263, 3735])
+        #expect(withTimes.contains { $0.style.contains(.code) && $0.text == "09:10" && $0.timestampSeconds == nil })
+    }
+
+    @Test("Batch 3: AIMemoryRecallEngine isolates personas, prioritizes pinned/relevant items, and detects conflicts")
+    func memoryRecallEngineScoringAndConflictResolution() {
+        var list: [AIMemoryRecord] = (0..<18).map { i in
+            AIMemoryRecord(id: "m-\(i)", content: "普通偏好条目 \(i)", category: "通用")
+        }
+        list.append(AIMemoryRecord(id: "m-pinned", content: "坚决不看后宫党争", category: "雷区", isPinned: true))
+        list.append(AIMemoryRecord(id: "m-frieren", content: "最爱《葬送的芙莉莲》的配乐与公路片氛围", category: "口味偏好"))
+        list.append(AIMemoryRecord(id: "m-other-persona", content: "只对小唯说的秘密", category: "通用", personaID: "persona-yui"))
+        list.append(AIMemoryRecord(id: "m-mine-persona", content: "叫我前辈就好", category: "通用", personaID: "persona-doki-default"))
+
+        let recalled = AIMemoryRecallEngine.selectRelevantMemories(
+            list,
+            query: "聊聊芙莉莲的配乐",
+            pageContext: nil,
+            activePersonaID: "persona-doki-default",
+            limit: 12
+        )
+        #expect(recalled.count == 12)
+        #expect(recalled.first?.id == "m-pinned")
+        #expect(recalled.contains { $0.id == "m-frieren" })
+        #expect(recalled.contains { $0.id == "m-mine-persona" })
+        #expect(!recalled.contains { $0.id == "m-other-persona" })
+
+        let existing = [
+            AIMemoryRecord(id: "c1", content: "很喜欢看催泪治愈番", category: "口味偏好"),
+            AIMemoryRecord(id: "c2", content: "偏爱京都动画", category: "口味偏好")
+        ]
+        let conflicts = AIMemoryRecallEngine.detectConflictingMemoryIDs(
+            newContent: "最近讨厌催泪治愈番",
+            category: "雷区",
+            personaID: nil,
+            in: existing
+        )
+        #expect(conflicts == ["c1"])
+    }
+
+    @Test("Batch 4: AITraceMoeClient parses results, filters NSFW by default, and ActionProposal round-trips Codable")
+    func traceMoeParsingAndActionProposalCodable() throws {
+        let json = """
+        {
+          "result": [
+            {
+              "anilist": { "id": 154587, "title": { "native": "葬送のフリーレン", "romaji": "Sousou no Frieren", "english": "Frieren" }, "isAdult": false },
+              "episode": 10,
+              "from": 263.4,
+              "to": 266.0,
+              "similarity": 0.942
+            },
+            {
+              "anilist": { "id": 999999, "title": { "native": "Adult Sample" }, "isAdult": true },
+              "episode": 1,
+              "from": 12.0,
+              "to": 14.0,
+              "similarity": 0.99
+            }
+          ]
+        }
+        """
+        let filtered = try AITraceMoeClient.parseResponse(Data(json.utf8), includeAdult: false)
+        #expect(filtered.count == 1)
+        #expect(filtered.first?.titleNative == "葬送のフリーレン")
+        #expect(filtered.first?.episode == "10")
+        #expect(filtered.first?.formattedTimestamp == "04:23")
+        #expect(filtered.first?.similarityPercent == 94)
+
+        let unfiltered = try AITraceMoeClient.parseResponse(Data(json.utf8), includeAdult: true)
+        #expect(unfiltered.count == 2)
+        #expect(unfiltered.first?.isAdult == true)
+
+        let proposal = AIActionProposalCardData(
+            kind: .updateCollection,
+            title: "修改追番状态 · 《葬送的芙莉莲》",
+            summary: "设为「在看」并评分 9 分",
+            beforeSummary: "当前：想看",
+            afterSummary: "目标：在看 · 9 分",
+            subjectID: "bgm-400602",
+            subjectTitle: "葬送的芙莉莲",
+            targetFollowStateRaw: "watching",
+            targetRating: 9
+        )
+        let card = AIRichCard.actionProposal(proposal)
+        let encoded = try JSONEncoder().encode(card)
+        let decoded = try JSONDecoder().decode(AIRichCard.self, from: encoded)
+        #expect(decoded == card)
+        #expect(proposal.canUndo == false)
+    }
 }

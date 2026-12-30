@@ -509,6 +509,24 @@ struct IOSPlayerScreen: View {
             }
 #endif
             syncRouteIfNeeded()
+            model.activePlayerSceneSnapshotProvider = {
+                guard let subject = currentSubject, let ep = currentEpisodeItem else { return nil }
+                let dur = PlayerSkipTiming.effectiveEpisodeDuration(
+                    playerDuration: playerModel.duration,
+                    routeDuration: activeRoute?.durationSeconds ?? ep.durationSeconds
+                )
+                return AIPlayerSceneSnapshotBuilder.build(
+                    subjectID: subject.id,
+                    subjectTitle: subject.title,
+                    episodeID: ep.id,
+                    episodeLabel: model.episodeShortLabel(for: ep, in: subject),
+                    currentTimeSeconds: playerModel.currentTime,
+                    durationSeconds: dur,
+                    danmakuTimeline: currentTimeline,
+                    externalSubtitles: playerModel.externalSubtitleTrack,
+                    subtitleOffsetSeconds: playerModel.externalSubtitleOffsetSeconds
+                )
+            }
             scheduleControlsAutoHide()
             syncPlaybackIdleTimer()
         }
@@ -700,12 +718,20 @@ struct IOSPlayerScreen: View {
                 watchAlongEpisodeID = ep.id
                 shownWatchAlongCueIDs.removeAll()
             }
+            let hotspots = AIPlayerSceneSnapshotBuilder.hotspotFractions(
+                from: currentTimeline,
+                duration: PlayerSkipTiming.effectiveEpisodeDuration(
+                    playerDuration: playerModel.duration,
+                    routeDuration: activeRoute?.durationSeconds ?? ep.durationSeconds
+                )
+            )
             await model.ai.prepareWatchAlongCues(
                 subjectTitle: subject.title,
                 episodeID: ep.id,
                 episodeLabel: model.episodeShortLabel(for: ep, in: subject),
                 episodeTitle: ep.title,
-                episodeSynopsis: ep.synopsis
+                episodeSynopsis: ep.synopsis,
+                hotspotFractions: hotspots
             )
             while !Task.isCancelled && model.ai.watchAlongBubblesEnabled {
                 evaluateWatchAlongCueIfNeeded()
@@ -765,6 +791,9 @@ struct IOSPlayerScreen: View {
                         containerWidth: 400,
                         trailingSafeInset: 0,
                         onCaptureFrame: captureCleanFrameForAI,
+                        onSeekToTime: { seconds in
+                            Task { _ = await playerModel.seek(to: Double(seconds), exact: false) }
+                        },
                         onDismiss: { showAICompanion = false }
                     )
                     .presentationDetents([.medium, .large])
@@ -934,6 +963,9 @@ struct IOSPlayerScreen: View {
                     containerWidth: containerWidth,
                     trailingSafeInset: horizontalSafeInset,
                     onCaptureFrame: captureCleanFrameForAI,
+                    onSeekToTime: { seconds in
+                        Task { _ = await playerModel.seek(to: Double(seconds), exact: false) }
+                    },
                     onDismiss: {
                         withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
                             showAICompanion = false
@@ -3208,6 +3240,7 @@ struct IOSPlayerScreen: View {
     }
 
     private func cleanupOnTeardown() {
+        model.activePlayerSceneSnapshotProvider = nil
         idleTimer.release()
         guard !didTearDown else { return }
         didTearDown = true

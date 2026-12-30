@@ -1,7 +1,30 @@
-# 工作日志历史归档（2026-10 至 2026-12-22）
+# 工作日志历史归档（2026-10 至 2026-12-23）
 
 > 本文件为只读历史归档，近期活跃批次见 [WORK_LOG.md](../handoff/WORK_LOG.md)。
 
+
+## 2026-12-23 · BANGUMI-ROUTE-SIMPLIFY-001 · 彻底移除 Go ECH 与 `agm.lat` 公共镜像，收口为纯 Swift 两档 Bangumi 路线
+
+- 需求与背景：用户反馈切到 ECH 会绕过自建云端加速与自建 VPS 归档源站，要求彻底移除 Go ECH 静态库与 `agm.lat` 公共镜像，并将 Bangumi 网络路线收口为极简两档（云端加速完整 12s 超时 + 故障回退官方 / 仅官方直连）。
+- 核心改动（[ADR-301](../architecture/DECISIONS.md)）：
+  1. **彻底移除 Go ECH 源码、构建脚本与静态库链接（[`project.yml`](../../project.yml)、[`BangumiArtworkRouting.swift`](../../App/AppleShared/Adapters/BangumiArtworkRouting.swift)）**：删除 `Native/ECH/`、`scripts/build-ech-library.sh`、`App/AppleShared/Adapters/ECHBridge.h`、`App/AppleShared/Adapters/ECHTransport.swift`、`Packages/DokiCore/Tests/DokiCoreTests/ECHRouteTests.swift` 及 `.local/ech/`，移除三端 `Build ECH transport` 脚本、`SWIFT_OBJC_BRIDGING_HEADER` 与 `-lDokiECH` 链接，以纯 Swift `BangumiArtworkRouting` + `URLSessionBangumiTransportFactory` 替代并重新运行 `xcodegen generate`。
+  2. **两档纯 Swift 路由与防误冷却加固（[`BangumiRoute.swift`](../../Packages/DokiCore/Sources/DokiCore/BangumiRoute.swift)、[`PlatformEnvironment.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/PlatformEnvironment.swift)、[`AppModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AppModel.swift)、[`AppModelUpgrades.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AppModelUpgrades.swift)、[`DokiBackupService.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/DokiBackupService.swift)）**：`BangumiRouteMode` 收口为 `.cloud` / `.official`，兼容迁移旧配置与备份中的 `auto`/`custom`/`encrypted`/`mirror`；取消并发抢跑与 3s 短探超时，云端加速全程使用 `12s` 超时；在实网自测中额外抓出并修复两处缺陷：① 私有带凭据请求（如 `/v0/me`）上游偶发 502 不再污染公开云端冷却，公开请求连续失败 2 次才触发 60s 冷却回退官方；② `testBangumiRoute()` 测速前重置冷却与熔断并 `bypassCircuit: true`，确保直探首选云端加速。保留 `lain.bangumi.lat`/`lain.agm.lat` 历史图床归一化兼容本地旧缓存；同步修复 [`scripts/tests/test_danmaku_relay.py`](../../scripts/tests/test_danmaku_relay.py) 滞后的 `__doki_cv=3` 缓存键与 `waitUntil` 断言。
+  3. **三端设置页与测试同步（[`SharedExtendedSettingsViews.swift`](../../App/AppleShared/Screens/SharedExtendedSettingsViews.swift)、[`BangumiRouteSettingsView.swift`](../../App/tvOS/Screens/Profile/BangumiRouteSettingsView.swift)、[`AboutView.swift`](../../App/tvOS/Screens/Profile/AboutView.swift)、[`CatalogUITests.swift`](../../App/tvOSUITests/CatalogUITests.swift)）**：iOS/macOS 路由策略改为「云端加速 / 官方直连」并移除「故障排查覆盖」Picker；tvOS 路由页收口为两档，诊断页移除「ECH 连接」行；更新三端单测并同步 `scripts/tv-opt-in-tests.txt`、`scripts/acceptance.py`、`scripts/check-docs.py`、`docs/PROJECT_SPEC.md` 与 `docs/SETUP.md`。
+- 验证结果：
+  - 共享包与脚本全量主机单测（`acceptance.py test BANGUMI-ROUTE-SIMPLIFY-001 --host`）：`DokiCore` **549/549**、`DokiAppCore` **228/228**、`DokiPlayback` **59/59**、`DokiUI` **8/8**、`scripts/tests` **102/102**，共 **946/946** 全绿。
+  - 三端纯 Swift 编译与定向回归：`DokiMacTests`（`ShellModelTests` + `BrowseModelTests` + 设置快照）**15/15**、`DokiiOSTests`（`ShellModelTests` + `BrowseModelTests`）**22/22**、`DokiTVTests`（`BangumiAccessTests` + `TVPagesModelTests` + `AppModelTests` 路由/图床用例）**27/27** 全部通过。
+  - 界面实图与实网核验：`cua-driver` 后台启动真实联网 macOS Debug `Doki.app`，实看「服务与凭据 → Bangumi 网络路线」收起与展开终图并实点「测试线路」命中 **`内置云端加速 · 227 ms`**（`.local/artifacts/BANGUMI-ROUTE-SIMPLIFY-001/screens/mac-route-live-verified.png` / `mac-route-expanded.png`）；实看 iPhone 17 模拟器设置与 Apple TV 4K 模拟器诊断页终图（确认「资料线路：内置云端加速」且无 ECH 残留行）。已按用户授权构建覆盖安装最新 `Personal` 增量 `-O` 包至 `~/Applications/Doki.app`（去掉 Go 静态库后包体积由 `100M` 降至 `93M`）并启动；未重装实体 iPhone / Apple TV，未执行 Git 提交。
+
+## 2026-12-23 · BANGUMI-RELAY-KV-FIX-001 · 解绑线上 `BGM_CACHE` KV 并修复 Worker L1 SWR KV 写节流失效缺陷
+
+- 需求与背景：用户收到 Cloudflare 配额耗尽邮件。通过 Cloudflare GraphQL 与 KV API 排查确认：Workers 请求量正常（12-22 仅 11,804 / 100,000，0 报错），耗尽的是 **Workers KV 免费版每日 1,000 次写入上限**（12-22 写入 1,784 次，12-23 截至中午又写入 407 次）。根因为三项叠加：① 前批新绑定 `BGM_CACHE` KV 后已上线自建 VPS 归档源站；② 缓存键版本 `v1→v3` 触发全量重写；③ `doki-relay-worker.js` 在 L1 Edge Cache 命中后 `STALE-REVALIDATING` / `x-doki-no-cache` 刷新路径中 `kvEntry` 为 `null`，导致内容哈希与时间间隔节流完全失效，每次 L1 过期均无条件重复 `put`。
+- 核心改动（按用户确认采用方案 A）：
+  1. **跳过冗余 KV 与修复写节流（[`scripts/cloudflare/doki-relay-worker.js`](../../scripts/cloudflare/doki-relay-worker.js)）**：配置 `BGM_ARCHIVE_ORIGIN` 时直接由自建归档源站承接持久 L2 缓存，跳过 KV 读写；对未配置归档源站但绑定 KV 的场景，在 L1 响应头持久化 `x-doki-body-hash` 与 `x-doki-kv-written-at`（响应客户端前剥离）并通过 `extractKVMetaFromCached` 恢复节流元数据，同时在后台 SWR 刷新分支补齐 `x-doki-partial-images` 守卫。
+  2. **线上解绑 KV 并重部署**：从本地 `.local/wrangler-doki-relay.jsonc` 移除 `kv_namespaces` 绑定并经 `wrangler deploy --keep-vars` 重新发布 `doki-relay` Worker（保留全部 Secrets 与环境变量）。
+  3. **回归单测（[`scripts/tests/test_tmdb_relay.py`](../../scripts/tests/test_tmdb_relay.py)）**：新增 `test_bangumi_kv_write_throttle_survives_l1_stale_revalidation` 验证 L1 `STALE-REVALIDATING` 与强制刷新在正文未变时不重复写 KV，并扩展归档源站用例断言同时绑定 KV 时读写均为 0。
+- 验证结果：
+  - Python 单测（`scripts/tests/test_bgm_archive.py` + `scripts/tests/test_tmdb_relay.py`）：**21/21** 全绿。
+  - 线上实网核验：Cloudflare Worker settings 确认已无 `kv_namespace` 绑定且全部 Secret 完好；实测线上 Bangumi 详情（`no-cache`）、POST 搜索与 TMDB 配置均返回 HTTP 200（`x-doki-origin-source=live-cache`/`archive`）；已按用户确认删除 `BGM_CACHE` KV 命名空间本体（剩余 KV 命名空间为 0）。
 
 ## 2026-12-22 · BANGUMI-ARCHIVE-PERF-001 · 自建 VPS 老番 Archive-First / Top-3000 封面预热与客户端防 ECH 抢占优化
 

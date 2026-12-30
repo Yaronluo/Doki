@@ -46,8 +46,12 @@ struct SharedAIMarkdownView: View {
     /// When `false`, short plain-text replies hug their content width naturally
     /// inside a chat bubble while tables, code blocks, and dividers still expand.
     var expandsToFullWidth: Bool = true
+    /// Optional playback seek callback; when non-nil, timestamps (`04:23`, `1:02:15`)
+    /// render as clickable pills that jump directly to that second in the active player.
+    var onSeekToTime: ((Int) -> Void)? = nil
 
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
+    @State private var revealedSpoilers: Set<String> = []
 
     private var blocks: [AIMarkdownBlock] {
         SharedAIMarkdownBlockCache.blocks(for: text)
@@ -76,6 +80,27 @@ struct SharedAIMarkdownView: View {
         }
         .frame(maxWidth: shouldExpand ? .infinity : nil, alignment: .leading)
         .textSelection(.enabled)
+        .environment(\.openURL, OpenURLAction { url in
+            guard let scheme = url.scheme?.lowercased() else { return .systemAction }
+            if scheme == "doki-ai-spoiler", let key = url.host, !key.isEmpty {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    if revealedSpoilers.contains(key) {
+                        revealedSpoilers.remove(key)
+                    } else {
+                        revealedSpoilers.insert(key)
+                    }
+                }
+                return .handled
+            }
+            if scheme == "doki-ai-seek",
+               let raw = url.host,
+               let seconds = Int(raw),
+               let onSeekToTime {
+                onSeekToTime(seconds)
+                return .handled
+            }
+            return .systemAction
+        })
     }
 
     // MARK: - Block Spacing Rhythm
@@ -291,7 +316,8 @@ struct SharedAIMarkdownView: View {
         defaultBold: Bool,
         textColor: Color
     ) -> Text {
-        Text(
+        let revealedKey = revealedSpoilers.isEmpty ? "" : revealedSpoilers.sorted().joined(separator: ",")
+        return Text(
             SharedAIMarkdownInlineRenderer.attributedString(
                 from: raw,
                 baseFont: baseFont,
@@ -300,7 +326,9 @@ struct SharedAIMarkdownView: View {
                 textColor: textColor,
                 scheme: scheme,
                 isCompactDark: style == .compact,
-                cacheKeySuffix: "\(fontKey)|\(style == .editorial ? 1 : 0)|\(defaultBold ? 1 : 0)|\(scheme == .dark ? 1 : 0)"
+                enableTimestamps: onSeekToTime != nil,
+                revealedSpoilers: revealedSpoilers,
+                cacheKeySuffix: "\(fontKey)|\(style == .editorial ? 1 : 0)|\(defaultBold ? 1 : 0)|\(scheme == .dark ? 1 : 0)|\(onSeekToTime != nil ? 1 : 0)|\(revealedKey)"
             )
         )
     }
@@ -329,6 +357,8 @@ enum SharedAIMarkdownInlineRenderer {
         textColor: Color,
         scheme: ColorScheme,
         isCompactDark: Bool,
+        enableTimestamps: Bool = false,
+        revealedSpoilers: Set<String> = [],
         cacheKeySuffix: String? = nil
     ) -> AttributedString {
         let cacheKey: NSString? = cacheKeySuffix.map { "\($0)|\(raw)" as NSString }
@@ -336,19 +366,51 @@ enum SharedAIMarkdownInlineRenderer {
             return hit.value
         }
 
-        let spans = AIMarkdownParser.parseInline(raw)
+        let parsedSpans = AIMarkdownParser.parseInline(raw)
+        let spans = enableTimestamps ? AIMarkdownParser.splitTimestamps(in: parsedSpans) : parsedSpans
         var result = AttributedString()
 
         let codeBg: Color = {
             if isCompactDark { return Color.white.opacity(0.14) }
             return scheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.065)
         }()
+        let spoilerMaskedBg: Color = {
+            if isCompactDark { return Color.white.opacity(0.22) }
+            return scheme == .dark ? Color.white.opacity(0.20) : Color.black.opacity(0.13)
+        }()
+        let spoilerRevealedBg: Color = SharedAITheme.accent.opacity(isCompactDark ? 0.22 : (scheme == .dark ? 0.18 : 0.11))
+        let seekBg: Color = SharedAITheme.accent.opacity(isCompactDark ? 0.24 : (scheme == .dark ? 0.20 : 0.12))
 
-        for span in spans {
-            var segment = AttributedString(span.text)
+        for (idx, span) in spans.enumerated() {
             let isBold = defaultBold || span.style.contains(.bold)
             let isItalic = span.style.contains(.italic)
 
+            if span.style.contains(.spoiler) {
+                let spoilerKey = "sp-\(idx)-\(abs(span.text.hashValue % 100_000))"
+                let isRevealed = revealedSpoilers.contains(spoilerKey)
+                var segment = AttributedString(isRevealed ? "\u{00A0}\(span.text)\u{00A0}" : "\u{00A0}剧透·点此揭晓\u{00A0}")
+                var f = baseFont
+                if isBold || !isRevealed { f = f.bold() }
+                if isItalic && isRevealed { f = f.italic() }
+                segment.font = f
+                segment.foregroundColor = isRevealed ? textColor : (isCompactDark ? Color.white.opacity(0.88) : Color.secondary)
+                segment.backgroundColor = isRevealed ? spoilerRevealedBg : spoilerMaskedBg
+                segment.link = URL(string: "doki-ai-spoiler://\(spoilerKey)")
+                result.append(segment)
+                continue
+            }
+
+            if let seconds = span.timestampSeconds {
+                var segment = AttributedString("\u{00A0}▸\u{00A0}\(span.text)\u{00A0}")
+                segment.font = codeFont.bold()
+                segment.foregroundColor = SharedAITheme.accent
+                segment.backgroundColor = seekBg
+                segment.link = URL(string: "doki-ai-seek://\(seconds)")
+                result.append(segment)
+                continue
+            }
+
+            var segment = AttributedString(span.text)
             if span.style.contains(.code) {
                 var f = codeFont
                 if isBold { f = f.bold() }

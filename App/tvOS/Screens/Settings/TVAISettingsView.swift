@@ -195,6 +195,50 @@ struct TVAISettingsView: View {
                     }
                 }
 
+                SettingsGroup(
+                    title: "多槽位路由与用量统计",
+                    footer: "轻量快模型用于翻译、AI 搜番与微吐槽（自动关闭深度思考）；主模型遇限流或 5xx 时自动切一次备用模型。"
+                ) {
+                    let readyProfiles = ai.profiles.filter { $0.providerKind != .appleFoundation && ai.isProfileReady($0) }
+                    SettingsChoiceLink(
+                        title: "轻量快模型",
+                        valueText: ai.lightweightProfileID.flatMap { id in
+                            ai.profiles.first(where: { $0.id == id }).map { "\($0.providerKind.displayName) · \($0.modelID)" }
+                        } ?? "跟随主模型",
+                        options: [SettingsChoice(title: "跟随主模型（自动关思考）", detail: nil, value: "")] + readyProfiles.map {
+                            SettingsChoice(title: "\($0.providerKind.displayName) · \($0.modelID)", detail: nil, value: $0.id)
+                        },
+                        selection: Binding(
+                            get: { ai.lightweightProfileID ?? "" },
+                            set: { ai.setTaskRoutingSlot(.lightweight, profileID: $0.isEmpty ? nil : $0, modelID: nil) }
+                        )
+                    )
+
+                    SettingsChoiceLink(
+                        title: "故障备用模型",
+                        valueText: ai.fallbackProfileID.flatMap { id in
+                            ai.profiles.first(where: { $0.id == id }).map { "\($0.providerKind.displayName) · \($0.modelID)" }
+                        } ?? "不启用",
+                        options: [SettingsChoice(title: "不启用", detail: nil, value: "")] + readyProfiles.map {
+                            SettingsChoice(title: "\($0.providerKind.displayName) · \($0.modelID)", detail: nil, value: $0.id)
+                        },
+                        selection: Binding(
+                            get: { ai.fallbackProfileID ?? "" },
+                            set: { ai.setTaskRoutingSlot(.fallback, profileID: $0.isEmpty ? nil : $0, modelID: nil) }
+                        )
+                    )
+
+                    SettingsActionRow(
+                        title: "累计用量：\(ai.usageLedger.totalRequests) 次 · \(ai.usageLedger.totalTokens) tokens",
+                        detail: ai.usageLedger.totalRequests > 0 ? "点击清零统计" : "尚无本机调用记录",
+                        symbol: "chart.bar",
+                        identifier: "tv-ai-usage-reset",
+                        enabled: ai.usageLedger.totalRequests > 0
+                    ) {
+                        ai.resetUsageLedger()
+                    }
+                }
+
                 SettingsGroup(title: "隐私与自定义接口") {
                     SettingsToggleRow(
                         title: "允许读取追番台账",

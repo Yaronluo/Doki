@@ -46,6 +46,7 @@ struct IOSPlayerAICompanionDrawer: View {
     let containerWidth: CGFloat
     let trailingSafeInset: CGFloat
     let onCaptureFrame: () async -> CGImage?
+    let onSeekToTime: ((Int) -> Void)?
     let onDismiss: () -> Void
 
     init(
@@ -61,6 +62,7 @@ struct IOSPlayerAICompanionDrawer: View {
         containerWidth: CGFloat,
         trailingSafeInset: CGFloat,
         onCaptureFrame: @escaping () async -> CGImage?,
+        onSeekToTime: ((Int) -> Void)? = nil,
         onDismiss: @escaping () -> Void
     ) {
         self.model = model
@@ -74,6 +76,7 @@ struct IOSPlayerAICompanionDrawer: View {
         self.containerWidth = containerWidth
         self.trailingSafeInset = trailingSafeInset
         self.onCaptureFrame = onCaptureFrame
+        self.onSeekToTime = onSeekToTime
         self.onDismiss = onDismiss
     }
 
@@ -549,6 +552,7 @@ struct IOSPlayerAICompanionDrawer: View {
                                         onSendFollowUp: { prompt in
                                             sendFollowUpPrompt(prompt)
                                         },
+                                        onSeekToTime: onSeekToTime,
                                         onPreviewImage: { image, caption in
                                             lightboxItem = IOSPlayerAIImageLightboxItem(image: image, caption: caption)
                                         }
@@ -971,6 +975,7 @@ private struct IOSPlayerCompactMessageRow: View {
     let canRetry: Bool
     let onRetry: () -> Void
     let onSendFollowUp: (String) -> Void
+    var onSeekToTime: ((Int) -> Void)? = nil
     let onPreviewImage: (UIImage, String?) -> Void
 
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
@@ -1112,7 +1117,8 @@ private struct IOSPlayerCompactMessageRow: View {
                     text: visibleText,
                     scheme: .dark,
                     style: .compact,
-                    expandsToFullWidth: !message.richCards.isEmpty || visibleText.count > 24
+                    expandsToFullWidth: !message.richCards.isEmpty || visibleText.count > 24,
+                    onSeekToTime: onSeekToTime
                 )
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
@@ -1141,6 +1147,7 @@ private struct IOSPlayerCompactMessageRow: View {
             if message.state != .streaming && !message.richCards.isEmpty {
                 IOSPlayerCompactRichCards(
                     model: model,
+                    messageID: message.id,
                     cards: message.richCards,
                     currentSubjectID: currentSubjectID,
                     reduceTransparency: reduceTransparency,
@@ -1175,6 +1182,7 @@ private struct IOSPlayerCompactMessageRow: View {
 
 private struct IOSPlayerCompactRichCards: View {
     @Bindable var model: AppModel
+    let messageID: String
     let cards: [AIRichCard]
     let currentSubjectID: String
     let reduceTransparency: Bool
@@ -1713,50 +1721,60 @@ private struct IOSPlayerCompactRichCards: View {
 
     @ViewBuilder
     private func specialtyCompactCard(_ card: AIRichCard) -> some View {
-        let info: (icon: String, title: String, subtitle: String?) = {
-            switch card {
-            case .sourceCandidate(let sc):
-                return ("antenna.radiowaves.left.and.right", "片源订阅 · \(sc.suggestedName)", "\(sc.usableRuleCount) 站可用 · 可在主看板娘页一键订阅")
-            case .sourceDoctor(let sd):
-                return ("stethoscope", "片源医生 · \(sd.headline)", sd.detail)
-            case .seriesRoadmap(let rm):
-                return ("list.number", "系列路线图 · 《\(rm.seriesTitle)》", "共 \(rm.steps.count) 部 · \(rm.steps.prefix(2).map(\.title).joined(separator: " → "))")
-            case .castOverlap(let co):
-                return ("person.2.fill", "声优/Staff 羁绊 · \(co.items.count) 位", co.items.prefix(3).map(\.personName).joined(separator: "、"))
-            case .reviewDraft(let rd):
-                return ("square.and.pencil", "短评草稿 · 《\(rd.subjectTitle)》", rd.draftText)
-            case .watchReport(let wr):
-                return ("chart.bar.fill", wr.periodTitle, wr.headline)
-            default:
-                return ("sparkles", "相关卡片", nil)
-            }
-        }()
-
-        HStack(alignment: .top, spacing: 9) {
-            Image(systemName: info.icon)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(IOSPalette.accent)
-                .frame(width: 24, height: 24)
-                .background(Circle().fill(IOSPalette.accent.opacity(0.16)))
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(info.title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.92))
-                    .lineLimit(1)
-                if let subtitle = info.subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.58))
-                        .lineLimit(2)
+        if case .actionProposal(let proposal) = card {
+            SharedAIActionProposalCard(
+                model: model,
+                messageID: messageID,
+                proposal: proposal,
+                scheme: .dark,
+                isCompactDark: true
+            )
+        } else {
+            let info: (icon: String, title: String, subtitle: String?) = {
+                switch card {
+                case .sourceCandidate(let sc):
+                    return ("antenna.radiowaves.left.and.right", "片源订阅 · \(sc.suggestedName)", "\(sc.usableRuleCount) 站可用 · 可在主看板娘页一键订阅")
+                case .sourceDoctor(let sd):
+                    return ("stethoscope", "片源医生 · \(sd.headline)", sd.detail)
+                case .seriesRoadmap(let rm):
+                    return ("list.number", "系列路线图 · 《\(rm.seriesTitle)》", "共 \(rm.steps.count) 部 · \(rm.steps.prefix(2).map(\.title).joined(separator: " → "))")
+                case .castOverlap(let co):
+                    return ("person.2.fill", "声优/Staff 羁绊 · \(co.items.count) 位", co.items.prefix(3).map(\.personName).joined(separator: "、"))
+                case .reviewDraft(let rd):
+                    return ("square.and.pencil", "短评草稿 · 《\(rd.subjectTitle)》", rd.draftText)
+                case .watchReport(let wr):
+                    return ("chart.bar.fill", wr.periodTitle, wr.headline)
+                default:
+                    return ("sparkles", "相关卡片", nil)
                 }
+            }()
+
+            HStack(alignment: .top, spacing: 9) {
+                Image(systemName: info.icon)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(IOSPalette.accent)
+                    .frame(width: 24, height: 24)
+                    .background(Circle().fill(IOSPalette.accent.opacity(0.16)))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(info.title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .lineLimit(1)
+                    if let subtitle = info.subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.58))
+                            .lineLimit(2)
+                    }
+                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8.5)
+            .background(cardSurface)
+            .overlay(cardBorder)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8.5)
-        .background(cardSurface)
-        .overlay(cardBorder)
     }
 
     // MARK: - Helpers

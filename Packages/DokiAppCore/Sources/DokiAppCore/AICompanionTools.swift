@@ -1,6 +1,8 @@
 import Foundation
 import DokiCore
 import DokiAI
+import DokiPlayback
+import DokiDanmaku
 
 @MainActor
 public protocol AICompanionToolExecuting: AnyObject {
@@ -360,6 +362,114 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
                   }
                 }
                 """
+            ),
+            AIToolDefinition(
+                name: "propose_collection_update",
+                description: "生成一张需用户点击确认的「修改追番状态/评分」提案卡片（不会静默修改数据，支持一键撤销）。当用户说“帮我把某番加入想看/在看/已看/搁置/抛弃”或“帮我给某番打 X 分”时调用。",
+                parametersSchemaJSON: """
+                {
+                  "type": "object",
+                  "properties": {
+                    "subject_id": { "type": "string", "description": "作品 ID（留空时可传 query 或使用当前关联作品）" },
+                    "query": { "type": "string", "description": "番剧名（未知 subject_id 时定位）" },
+                    "target_state": {
+                      "type": "string",
+                      "enum": ["planned", "watching", "completed", "paused", "dropped"],
+                      "description": "目标追番状态：planned=想看，watching=在看，completed=已看，paused=搁置，dropped=抛弃"
+                    },
+                    "rating": { "type": "integer", "description": "可选 1-10 分 Bangumi 个人评分" },
+                    "comment": { "type": "string", "description": "可选简短评价（≤200 字）" }
+                  },
+                  "required": ["target_state"]
+                }
+                """
+            ),
+            AIToolDefinition(
+                name: "propose_episode_progress",
+                description: "生成一张需用户点击确认的「标记看到第 N 话」进度更新提案卡片（不会静默修改数据，支持一键撤销）。当用户说“我已经看到第 N 话了，帮我标记一下”时调用。",
+                parametersSchemaJSON: """
+                {
+                  "type": "object",
+                  "properties": {
+                    "subject_id": { "type": "string", "description": "作品 ID（留空时可传 query 或使用当前关联作品）" },
+                    "query": { "type": "string", "description": "番剧名" },
+                    "up_to_episode": { "type": "integer", "description": "标记为已看的截止集数（例如 12 表示将第 1 话至第 12 话标为已看）" }
+                  },
+                  "required": ["up_to_episode"]
+                }
+                """
+            ),
+            AIToolDefinition(
+                name: "propose_start_playback",
+                description: "生成一张需用户点击确认的「立即播放某部番/第 N 话」提案卡片。当用户说“帮我直接放《XX》/放第 N 话”时调用。",
+                parametersSchemaJSON: """
+                {
+                  "type": "object",
+                  "properties": {
+                    "subject_id": { "type": "string", "description": "作品 ID（留空时可传 query 或使用当前关联作品）" },
+                    "query": { "type": "string", "description": "番剧名" },
+                    "episode_number": { "type": "integer", "description": "可选指定集数；留空则按续播/下一话规则起播" }
+                  }
+                }
+                """
+            ),
+            AIToolDefinition(
+                name: "propose_airing_reminder",
+                description: "生成一张需用户点击确认的「开启/关闭新番开播提醒」提案卡片（支持一键撤销）。",
+                parametersSchemaJSON: """
+                {
+                  "type": "object",
+                  "properties": {
+                    "subject_id": { "type": "string", "description": "作品 ID（留空时可传 query 或使用当前关联作品）" },
+                    "query": { "type": "string", "description": "番剧名" },
+                    "enabled": { "type": "boolean", "description": "true=开启开播提醒，false=关闭开播提醒" }
+                  },
+                  "required": ["enabled"]
+                }
+                """
+            ),
+            AIToolDefinition(
+                name: "propose_memory_change",
+                description: "生成一张需用户点击确认的「新增/修改/删除长期羁绊记忆」提案卡片（支持一键撤销）。当用户明确要求修改或删除之前记下的偏好记忆时调用。",
+                parametersSchemaJSON: """
+                {
+                  "type": "object",
+                  "properties": {
+                    "operation": {
+                      "type": "string",
+                      "enum": ["add", "update", "delete"],
+                      "description": "操作类型：add=新增，update=修改现有记忆，delete=删除记忆"
+                    },
+                    "memory_id": { "type": "string", "description": "目标记忆 ID（update/delete 可选；未提供时按关键词模糊匹配）" },
+                    "content": { "type": "string", "description": "新增/更新后的记忆内容，或 delete 时用于定位的关键词" },
+                    "category": { "type": "string", "description": "分类：口味偏好 / 本命角色 / 雷区 / 通用" },
+                    "persona_only": { "type": "boolean", "description": "是否仅当前看板娘可见，默认 false" }
+                  },
+                  "required": ["operation"]
+                }
+                """
+            ),
+            AIToolDefinition(
+                name: "identify_anime_scene",
+                description: "通过 trace.moe 帧级以图识番服务精准识别用户刚发送的动画截图，返回高置信度番剧名、具体集数、精确到秒的时间戳（如 04:23）并自动交叉检索 Bangumi 站内档案卡片。仅当用户消息附带了图片且询问这是哪部番/第几集/哪一幕时调用。",
+                parametersSchemaJSON: """
+                {
+                  "type": "object",
+                  "properties": {
+                    "include_adult": { "type": "boolean", "description": "是否包含成人向结果，默认 false" }
+                  }
+                }
+                """
+            ),
+            AIToolDefinition(
+                name: "get_player_scene_context",
+                description: "纯本地读取当前播放器画面附近的字幕台词（±45秒）、实时弹幕内容（±30秒）与弹幕高能热词。仅在用户处于播放器陪看模式并询问“刚才说了什么/弹幕都在刷什么梗/这里发生什么了”时调用。",
+                parametersSchemaJSON: """
+                {
+                  "type": "object",
+                  "properties": {}
+                }
+                """
             )
         ]
         if !webSearchAvailable {
@@ -441,6 +551,20 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             return await runDraftBangumiReview(model: model, call: call, args: args)
         case "get_watch_report":
             return runGetWatchReport(model: model, call: call, args: args, allowLibrary: allowLibrary)
+        case "propose_collection_update":
+            return await runProposeCollectionUpdate(model: model, call: call, args: args)
+        case "propose_episode_progress":
+            return await runProposeEpisodeProgress(model: model, call: call, args: args)
+        case "propose_start_playback":
+            return await runProposeStartPlayback(model: model, call: call, args: args)
+        case "propose_airing_reminder":
+            return await runProposeAiringReminder(model: model, call: call, args: args)
+        case "propose_memory_change":
+            return runProposeMemoryChange(model: model, call: call, args: args)
+        case "identify_anime_scene":
+            return await runIdentifyAnimeScene(model: model, call: call, args: args)
+        case "get_player_scene_context":
+            return runGetPlayerSceneContext(model: model, call: call)
         default:
             return AIToolExecutionOutput(
                 toolCallID: call.id,
@@ -3101,8 +3225,26 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         }
         let content = (args["content"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let category = (args["category"] as? String ?? "口味偏好").trimmingCharacters(in: .whitespacesAndNewlines)
+        let personaOnly = (args["persona_only"] as? Bool) ?? false
         let scopeGuard = expectedScope.isEmpty ? nil : expectedScope
-        guard let saved = model.ai.addOrUpdateMemory(content: content, category: category, expectedScope: scopeGuard) else {
+        let sourceHint: String = {
+            switch model.ai.activePageContext {
+            case .subject(_, let title, _, _, _, _, _, _, _),
+                 .player(_, let title, _, _, _, _, _):
+                return "聊《\(title)》时记住"
+            case .studio(_, _, let name, _):
+                return "聊「\(name)」时记住"
+            default:
+                return "聊天中记住"
+            }
+        }()
+        guard let saved = model.ai.addOrUpdateMemory(
+            content: content,
+            category: category,
+            personaID: personaOnly ? model.ai.activePersona.id : nil,
+            sourceHint: sourceHint,
+            expectedScope: scopeGuard
+        ) else {
             return AIToolExecutionOutput(toolCallID: call.id, toolName: call.name, content: #"{"error":"empty_memory"}"#)
         }
         return AIToolExecutionOutput(
@@ -3507,6 +3649,541 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             content: Self.encodeJSON(reportPayload),
             summaryNote: "已汇总\(title)",
             cards: [.watchReport(card)]
+        )
+    }
+
+    // MARK: - HITL Action Proposal Tools
+
+    private func runProposeCollectionUpdate(
+        model: AppModel,
+        call: AIToolCall,
+        args: [String: Any]
+    ) async -> AIToolExecutionOutput {
+        guard let subject = await resolveTargetSubject(model: model, args: args) else {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: #"{"error":"subject_not_found","hint":"未定位到具体番剧，请先传准确番名 query 或先搜索确认 subject_id。"}"#,
+                summaryNote: "未定位到目标番剧"
+            )
+        }
+        let rawState = (args["target_state"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let targetState: Subject.FollowState
+        switch rawState {
+        case "planned", "wish", "想看": targetState = .planned
+        case "watching", "do", "在看": targetState = .watching
+        case "completed", "collect", "已看", "看过": targetState = .completed
+        case "paused", "on_hold", "onhold", "搁置": targetState = .paused
+        case "dropped", "抛弃": targetState = .dropped
+        default:
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: #"{"error":"invalid_target_state","hint":"target_state 必须是 planned / watching / completed / paused / dropped 之一。"}"#
+            )
+        }
+        let rating = Self.intArg(args["rating"]).flatMap { (1...10).contains($0) ? $0 : nil }
+        let comment = (args["comment"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanComment = (comment?.isEmpty == false) ? String(comment!.prefix(200)) : nil
+
+        let currentlyCollected = model.hasCollection(for: subject)
+        let currentState = model.resolvedFollowState(for: subject.id)
+        let currentRate = model.accountCollectionRates[subject.id] ?? 0
+        var beforeParts: [String] = [currentlyCollected ? "当前：\(currentState.title)" : "当前：未收藏"]
+        if currentRate > 0 { beforeParts.append("\(currentRate) 分") }
+        var afterParts: [String] = ["目标：\(targetState.title)"]
+        if let rating { afterParts.append("\(rating) 分") }
+        if let cleanComment { afterParts.append("评语「\(String(cleanComment.prefix(18)))」") }
+
+        let proposal = AIActionProposalCardData(
+            kind: .updateCollection,
+            title: "修改追番状态 · 《\(subject.title)》",
+            summary: rating != nil ? "设为「\(targetState.title)」并评分 \(rating!) 分" : "将追番状态设为「\(targetState.title)」",
+            beforeSummary: beforeParts.joined(separator: " · "),
+            afterSummary: afterParts.joined(separator: " · "),
+            subjectID: subject.id,
+            subjectTitle: subject.title,
+            posterURL: subject.preferredCardPosterURL?.absoluteString,
+            targetFollowStateRaw: targetState.rawValue,
+            targetRating: rating,
+            targetComment: cleanComment
+        )
+        return AIToolExecutionOutput(
+            toolCallID: call.id,
+            toolName: call.name,
+            content: Self.encodeJSON([
+                "proposal_emitted": true,
+                "requires_user_confirmation": true,
+                "subject_id": subject.id,
+                "subject_title": subject.title,
+                "before": proposal.beforeSummary ?? "",
+                "after": proposal.afterSummary,
+                "instruction": "已生成原生确认卡片，尚未实际修改数据；请在回复中简明告知用户点击卡片上的「确认执行」即可生效（支持撤销）。"
+            ]),
+            summaryNote: "已生成修改提案：《\(subject.title)》→ \(targetState.title)",
+            cards: [.actionProposal(proposal)]
+        )
+    }
+
+    private func runProposeEpisodeProgress(
+        model: AppModel,
+        call: AIToolCall,
+        args: [String: Any]
+    ) async -> AIToolExecutionOutput {
+        guard let subject = await resolveTargetSubject(model: model, args: args) else {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: #"{"error":"subject_not_found","hint":"未定位到具体番剧，请传准确番名 query 或 subject_id。"}"#,
+                summaryNote: "未定位到目标番剧"
+            )
+        }
+        guard let upTo = Self.intArg(args["up_to_episode"]), upTo >= 1 else {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: #"{"error":"invalid_episode","hint":"up_to_episode 必须是大于等于 1 的整数集号。"}"#
+            )
+        }
+        if model.episodes(for: subject).isEmpty && !model.usesFixtures {
+            await model.refreshSubjectMetadata(subject.id)
+        }
+        let allEps = model.episodes(for: subject)
+        let targetEp = allEps.first(where: { $0.number == upTo })
+            ?? allEps.last(where: { $0.number <= upTo })
+            ?? allEps.last
+        let watchedBefore = allEps.filter { model.isWatched($0) }.count
+        let newlyMarkedCount = targetEp.map { ep in
+            allEps.filter { $0.sort <= ep.sort && !model.isWatched($0) }.count
+        } ?? upTo
+        let resolvedNumber = targetEp?.number ?? upTo
+
+        let proposal = AIActionProposalCardData(
+            kind: .markEpisodeProgress,
+            title: "更新观看进度 · 《\(subject.title)》",
+            summary: "将第 1 话至第 \(resolvedNumber) 话标为已看（新增 \(newlyMarkedCount) 话）",
+            beforeSummary: "当前已看 \(watchedBefore) 话",
+            afterSummary: "标为已看至第 \(resolvedNumber) 话",
+            subjectID: subject.id,
+            subjectTitle: subject.title,
+            posterURL: subject.preferredCardPosterURL?.absoluteString,
+            targetUpToEpisodeNumber: resolvedNumber,
+            targetEpisodeID: targetEp?.id
+        )
+        return AIToolExecutionOutput(
+            toolCallID: call.id,
+            toolName: call.name,
+            content: Self.encodeJSON([
+                "proposal_emitted": true,
+                "requires_user_confirmation": true,
+                "subject_id": subject.id,
+                "subject_title": subject.title,
+                "up_to_episode": resolvedNumber,
+                "newly_marked_count": newlyMarkedCount,
+                "instruction": "已生成进度确认卡片，尚未写入数据；请提示用户点击卡片「确认执行」（支持撤销）。"
+            ]),
+            summaryNote: "已生成进度提案：《\(subject.title)》至第 \(resolvedNumber) 话",
+            cards: [.actionProposal(proposal)]
+        )
+    }
+
+    private func runProposeStartPlayback(
+        model: AppModel,
+        call: AIToolCall,
+        args: [String: Any]
+    ) async -> AIToolExecutionOutput {
+        guard let subject = await resolveTargetSubject(model: model, args: args) else {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: #"{"error":"subject_not_found","hint":"未定位到具体番剧，请传准确番名 query 或 subject_id。"}"#,
+                summaryNote: "未定位到目标番剧"
+            )
+        }
+        let epNum = Self.intArg(args["episode_number"]).flatMap { $0 >= 1 ? $0 : nil }
+        let afterText = epNum.map { "立即播放第 \($0) 话" } ?? "按续播/下一话规则立即起播"
+        let proposal = AIActionProposalCardData(
+            kind: .startPlayback,
+            title: "立即播放 · 《\(subject.title)》",
+            summary: afterText,
+            beforeSummary: subject.year > 0 ? "\(subject.year) 年" : nil,
+            afterSummary: afterText,
+            subjectID: subject.id,
+            subjectTitle: subject.title,
+            posterURL: subject.preferredCardPosterURL?.absoluteString,
+            targetEpisodeNumber: epNum
+        )
+        return AIToolExecutionOutput(
+            toolCallID: call.id,
+            toolName: call.name,
+            content: Self.encodeJSON([
+                "proposal_emitted": true,
+                "requires_user_confirmation": true,
+                "subject_id": subject.id,
+                "subject_title": subject.title,
+                "episode_number": epNum as Any,
+                "instruction": "已生成起播确认卡片，请提示用户点击卡片按钮即可直接打开播放器。"
+            ]),
+            summaryNote: "已生成起播提案：《\(subject.title)》",
+            cards: [.actionProposal(proposal)]
+        )
+    }
+
+    private func runProposeAiringReminder(
+        model: AppModel,
+        call: AIToolCall,
+        args: [String: Any]
+    ) async -> AIToolExecutionOutput {
+        guard let subject = await resolveTargetSubject(model: model, args: args) else {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: #"{"error":"subject_not_found","hint":"未定位到具体番剧，请传准确番名 query 或 subject_id。"}"#,
+                summaryNote: "未定位到目标番剧"
+            )
+        }
+        let enabled = (args["enabled"] as? Bool) ?? true
+        let currentEnabled = model.reminderOverrides[subject.id] ?? (model.resolvedFollowState(for: subject.id) == .watching)
+        let proposal = AIActionProposalCardData(
+            kind: .toggleReminder,
+            title: "\(enabled ? "开启" : "关闭")开播提醒 · 《\(subject.title)》",
+            summary: enabled ? "更新时在本机接收新番开播提醒" : "关闭这部番的本机开播提醒",
+            beforeSummary: currentEnabled ? "当前：已开启" : "当前：已关闭",
+            afterSummary: enabled ? "目标：开启提醒" : "目标：关闭提醒",
+            subjectID: subject.id,
+            subjectTitle: subject.title,
+            posterURL: subject.preferredCardPosterURL?.absoluteString,
+            targetReminderEnabled: enabled
+        )
+        return AIToolExecutionOutput(
+            toolCallID: call.id,
+            toolName: call.name,
+            content: Self.encodeJSON([
+                "proposal_emitted": true,
+                "requires_user_confirmation": true,
+                "subject_id": subject.id,
+                "subject_title": subject.title,
+                "enabled": enabled,
+                "instruction": "已生成开播提醒确认卡片，请提示用户点击卡片「确认执行」（支持撤销）。"
+            ]),
+            summaryNote: "已生成提醒提案：《\(subject.title)》",
+            cards: [.actionProposal(proposal)]
+        )
+    }
+
+    private func runProposeMemoryChange(
+        model: AppModel,
+        call: AIToolCall,
+        args: [String: Any]
+    ) -> AIToolExecutionOutput {
+        let op = (args["operation"] as? String ?? "add").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let content = (args["content"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let category = (args["category"] as? String ?? "口味偏好").trimmingCharacters(in: .whitespacesAndNewlines)
+        let personaOnly = (args["persona_only"] as? Bool) ?? false
+        let rawMemID = (args["memory_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let matchedExisting: AIMemoryRecord? = {
+            if let rawMemID, !rawMemID.isEmpty, let byID = model.ai.memories.first(where: { $0.id == rawMemID }) {
+                return byID
+            }
+            if !content.isEmpty {
+                return model.ai.memories.first(where: { $0.content.localizedCaseInsensitiveContains(content) })
+            }
+            return nil
+        }()
+
+        let title: String
+        let summary: String
+        let beforeSummary: String?
+        let afterSummary: String
+
+        switch op {
+        case "delete":
+            guard let target = matchedExisting else {
+                return AIToolExecutionOutput(
+                    toolCallID: call.id,
+                    toolName: call.name,
+                    content: #"{"error":"memory_not_found","hint":"未在长期记忆库中匹配到要删除的条目。"}"#,
+                    summaryNote: "未匹配到要删除的记忆"
+                )
+            }
+            title = "删除羁绊记忆"
+            summary = "移除「\(target.category)」记忆条目"
+            beforeSummary = "原内容：\(target.content)"
+            afterSummary = "操作：删除此记忆"
+            let proposal = AIActionProposalCardData(
+                kind: .updateMemory,
+                title: title,
+                summary: summary,
+                beforeSummary: beforeSummary,
+                afterSummary: afterSummary,
+                memoryOperation: "delete",
+                memoryID: target.id,
+                memoryContent: target.content,
+                memoryCategory: target.category,
+                memoryPersonaID: target.personaID
+            )
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: Self.encodeJSON([
+                    "proposal_emitted": true,
+                    "requires_user_confirmation": true,
+                    "operation": "delete",
+                    "memory_id": target.id,
+                    "before": target.content
+                ]),
+                summaryNote: "已生成删除记忆提案",
+                cards: [.actionProposal(proposal)]
+            )
+
+        case "update":
+            guard !content.isEmpty else {
+                return AIToolExecutionOutput(
+                    toolCallID: call.id,
+                    toolName: call.name,
+                    content: #"{"error":"empty_content"}"#
+                )
+            }
+            title = "更新羁绊记忆"
+            summary = "更新「\(category.isEmpty ? "口味偏好" : category)」记忆"
+            beforeSummary = matchedExisting.map { "原内容：\($0.content)" }
+            afterSummary = "新内容：\(content)"
+            let proposal = AIActionProposalCardData(
+                kind: .updateMemory,
+                title: title,
+                summary: summary,
+                beforeSummary: beforeSummary,
+                afterSummary: afterSummary,
+                memoryOperation: matchedExisting != nil ? "update" : "add",
+                memoryID: matchedExisting?.id,
+                memoryContent: content,
+                memoryCategory: category.isEmpty ? (matchedExisting?.category ?? "口味偏好") : category,
+                memoryPersonaID: personaOnly ? model.ai.activePersona.id : matchedExisting?.personaID
+            )
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: Self.encodeJSON([
+                    "proposal_emitted": true,
+                    "requires_user_confirmation": true,
+                    "operation": proposal.memoryOperation ?? "update",
+                    "after": content
+                ]),
+                summaryNote: "已生成更新记忆提案",
+                cards: [.actionProposal(proposal)]
+            )
+
+        default:
+            guard !content.isEmpty else {
+                return AIToolExecutionOutput(
+                    toolCallID: call.id,
+                    toolName: call.name,
+                    content: #"{"error":"empty_content"}"#
+                )
+            }
+            let effectiveCat = category.isEmpty ? "口味偏好" : category
+            let proposal = AIActionProposalCardData(
+                kind: .updateMemory,
+                title: "新增羁绊记忆",
+                summary: "记入「\(effectiveCat)」\(personaOnly ? "（仅当前看板娘）" : "（全局共享）")",
+                beforeSummary: nil,
+                afterSummary: content,
+                memoryOperation: "add",
+                memoryContent: content,
+                memoryCategory: effectiveCat,
+                memoryPersonaID: personaOnly ? model.ai.activePersona.id : nil
+            )
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: Self.encodeJSON([
+                    "proposal_emitted": true,
+                    "requires_user_confirmation": true,
+                    "operation": "add",
+                    "after": content
+                ]),
+                summaryNote: "已生成新增记忆提案",
+                cards: [.actionProposal(proposal)]
+            )
+        }
+    }
+
+    // MARK: - trace.moe Anime Scene Identification
+
+    private func runIdentifyAnimeScene(
+        model: AppModel,
+        call: AIToolCall,
+        args: [String: Any]
+    ) async -> AIToolExecutionOutput {
+        guard let latestUserImage = model.ai.messages.reversed().first(where: {
+            $0.role == .user && $0.imageAttachment != nil
+        })?.imageAttachment else {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: #"{"error":"no_image_attached","hint":"当前对话中未找到用户发送的动画截图，请提醒用户先粘贴或选择一张动画截图再识番。"}"#,
+                summaryNote: "未检测到图片附件"
+            )
+        }
+
+        guard let imageData = Data(base64Encoded: latestUserImage.base64Data), !imageData.isEmpty else {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: #"{"error":"invalid_image_data","hint":"图片附件解码失败，请提醒用户重新选择或粘贴动画截图。"}"#,
+                summaryNote: "图片附件解码失败"
+            )
+        }
+        let includeAdult = (args["include_adult"] as? Bool) ?? false
+        let client = model.traceMoeClientOverride ?? AITraceMoeClient()
+        let matches: [AITraceMoeMatch]
+        do {
+            matches = try await client.search(
+                imageData: imageData,
+                mimeType: latestUserImage.mimeType,
+                includeAdult: includeAdult
+            )
+        } catch {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: Self.encodeJSON([
+                    "error": "tracemoe_failed",
+                    "message": error.localizedDescription,
+                    "hint": "trace.moe 暂时不可用，请基于视觉线索结合 web_search 或 get_subject_detail 谨慎作答。"
+                ]),
+                summaryNote: "trace.moe 识番失败"
+            )
+        }
+
+        guard let top = matches.first else {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: #"{"hits":[],"note":"trace.moe 未命中匹配画面，可能是非动画截图、同人图或裁剪过大。"}"#,
+                summaryNote: "未命中动画画面"
+            )
+        }
+
+        // Cross-match top hit against Bangumi catalog to emit an actionable Subject card.
+        var matchedSubject: Subject?
+        let titleCandidates = [top.titleNative, top.titleRomaji, top.titleEnglish]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        for query in titleCandidates {
+            let hits = await fetchSubjects(model: model, query: query, limit: 6)
+            let qKey = SubjectSearch.key(query)
+            let exactHit = hits.first { hit in
+                let origKey = SubjectSearch.key(hit.originalTitle)
+                let titleKey = SubjectSearch.key(hit.title)
+                return (!qKey.isEmpty && (origKey == qKey || titleKey == qKey))
+            }
+            if let best = exactHit ?? Self.bestSubjectMatch(in: hits, query: query) ?? hits.first {
+                model.catalogSubjects[best.id] = model.catalogSubjects[best.id] ?? best
+                matchedSubject = best
+                break
+            }
+        }
+
+        var cards: [AIRichCard] = []
+        if let subject = matchedSubject {
+            cards.append(.subject(AISubjectCardData(
+                id: subject.id,
+                title: subject.title,
+                originalTitle: subject.originalTitle.isEmpty ? nil : subject.originalTitle,
+                subtitle: top.episode.map { "第 \($0) 话 · \(top.formattedTimestamp)（相似度 \(top.similarityPercent)%）" }
+                    ?? "\(top.formattedTimestamp)（相似度 \(top.similarityPercent)%）",
+                posterURL: subject.preferredCardPosterURL?.absoluteString,
+                rating: subject.rating,
+                year: subject.year > 0 ? subject.year : nil,
+                totalEpisodes: subject.totalEpisodes > 0 ? subject.totalEpisodes : nil,
+                section: .detail
+            )))
+        }
+
+        let topItems: [[String: Any]] = matches.prefix(3).map { hit in
+            [
+                "title_native": hit.titleNative ?? "",
+                "title_romaji": hit.titleRomaji ?? "",
+                "title_english": hit.titleEnglish ?? "",
+                "preferred_title": hit.preferredTitle,
+                "episode": hit.episode ?? "",
+                "timestamp": hit.formattedTimestamp,
+                "from_seconds": Int(hit.fromSeconds.rounded()),
+                "similarity_percent": hit.similarityPercent
+            ]
+        }
+
+        var payload: [String: Any] = [
+            "hits": topItems,
+            "confidence_warning": top.similarity < 0.85 ? "最高相似度低于 85%，可能是裁剪、滤镜或相似构图，请如实提示用户置信度不高。" : ""
+        ]
+        if let subject = matchedSubject {
+            payload["bangumi_subject_id"] = subject.id
+            payload["bangumi_title"] = subject.title
+        }
+
+        let displayTitle = matchedSubject?.title ?? top.preferredTitle
+        let epText = top.episode.map { " 第 \($0) 话" } ?? ""
+        return AIToolExecutionOutput(
+            toolCallID: call.id,
+            toolName: call.name,
+            content: Self.encodeJSON(payload),
+            summaryNote: "识番命中：《\(displayTitle)》\(epText) \(top.formattedTimestamp)（\(top.similarityPercent)%）",
+            cards: cards
+        )
+    }
+
+    // MARK: - Local Player Scene Context (Subtitles + Danmaku)
+
+    private func runGetPlayerSceneContext(
+        model: AppModel,
+        call: AIToolCall
+    ) -> AIToolExecutionOutput {
+        guard let snapshot = model.activePlayerSceneSnapshotProvider?() else {
+            return AIToolExecutionOutput(
+                toolCallID: call.id,
+                toolName: call.name,
+                content: #"{"available":false,"message":"当前没有活跃的播放器画面上下文；仅在播放器陪看模式中可读取附近字幕与弹幕。"}"#,
+                summaryNote: "当前未在播放视频"
+            )
+        }
+
+        func formatSec(_ sec: Int) -> String {
+            let s = max(0, sec)
+            let h = s / 3600
+            let m = (s % 3600) / 60
+            let r = s % 60
+            return h > 0 ? String(format: "%d:%02d:%02d", h, m, r) : String(format: "%02d:%02d", m, r)
+        }
+
+        let hotspotLabels: [String] = snapshot.durationSeconds > 0
+            ? snapshot.danmakuHotspotFractions.prefix(5).map { frac in
+                formatSec(Int((frac * Double(snapshot.durationSeconds)).rounded()))
+            }
+            : []
+
+        let payload: [String: Any] = [
+            "available": true,
+            "subject_id": snapshot.subjectID,
+            "subject_title": snapshot.subjectTitle,
+            "episode_label": snapshot.episodeLabel,
+            "current_timestamp": formatSec(snapshot.currentTimeSeconds),
+            "duration_timestamp": snapshot.durationSeconds > 0 ? formatSec(snapshot.durationSeconds) : "",
+            "nearby_subtitles": Array(snapshot.nearbySubtitles.prefix(12)),
+            "nearby_danmaku": Array(snapshot.nearbyDanmaku.prefix(24)),
+            "top_danmaku_keywords": Array(snapshot.topDanmakuKeywords.prefix(8)),
+            "danmaku_hotspot_timestamps": hotspotLabels,
+            "instruction": "以上为纯本地读取的当前画面附近字幕与弹幕快照；若引用具体时间点，可直接写出 `mm:ss` 格式（如 \(formatSec(snapshot.currentTimeSeconds))），界面会自动渲染为可点击跳转按钮。仍须严守防剧透纪律，不剧透后续剧情。"
+        ]
+        let subCount = snapshot.nearbySubtitles.count
+        let dmCount = snapshot.nearbyDanmaku.count
+        return AIToolExecutionOutput(
+            toolCallID: call.id,
+            toolName: call.name,
+            content: Self.encodeJSON(payload),
+            summaryNote: "已读取 \(formatSec(snapshot.currentTimeSeconds)) 附近字幕 \(subCount) 条、弹幕 \(dmCount) 条"
         )
     }
 
@@ -4085,5 +4762,442 @@ public extension AppModel {
             }
             await self.playSubjectFromAI(subject)
         }
+    }
+
+    // MARK: - HITL Action Proposal Execution & Undo
+
+    /// Executes an approved AI Action Proposal card, capturing a rollback snapshot
+    /// before mutating any state so the user can undo reversible changes in one tap.
+    @discardableResult
+    func executeAIActionProposal(messageID: String, proposalID: String) async -> String {
+        guard let proposal = ai.actionProposalCard(messageID: messageID, proposalID: proposalID) else {
+            return "未找到该操作提案。"
+        }
+        guard proposal.status == .pending else {
+            return proposal.resultMessage ?? "该操作已处理。"
+        }
+
+        switch proposal.kind {
+        case .updateCollection:
+            guard let subjectID = proposal.subjectID,
+                  let subject = await ensureSubjectLoadedForAI(subjectID) else {
+                showToast("未能加载该番剧信息")
+                return "未能加载该番剧信息。"
+            }
+            let targetRaw = proposal.targetFollowStateRaw ?? Subject.FollowState.watching.rawValue
+            let targetState = Subject.FollowState(rawValue: targetRaw) ?? .watching
+            let prevHadCollection = hasCollection(for: subject)
+            let prevFollowState = resolvedFollowState(for: subject.id)
+            let prevDraft = collectionEditorDraft(for: subject)
+
+            setFollowState(subject, state: targetState)
+            if proposal.targetRating != nil || (proposal.targetComment?.isEmpty == false) {
+                var nextDraft = collectionEditorDraft(for: subject)
+                if let r = proposal.targetRating, (1...10).contains(r) {
+                    nextDraft.rate = r
+                }
+                if let c = proposal.targetComment?.trimmingCharacters(in: .whitespacesAndNewlines), !c.isEmpty {
+                    nextDraft.comment = String(c.prefix(380))
+                }
+                _ = saveCollectionEditorDraft(nextDraft, original: prevDraft, subject: subject)
+            }
+
+            let ratingPart = proposal.targetRating.map { " · \($0) 分" } ?? ""
+            let msg = "已将《\(subject.title)》设为「\(targetState.title)」\(ratingPart)"
+            ai.updateActionProposalCard(messageID: messageID, proposalID: proposalID) { card in
+                card.status = .executed
+                card.resultMessage = msg
+                card.previousHadCollection = prevHadCollection
+                card.previousFollowStateRaw = prevFollowState.rawValue
+                card.previousRating = prevDraft.rate
+                card.previousComment = prevDraft.comment
+            }
+            return msg
+
+        case .markEpisodeProgress:
+            guard let subjectID = proposal.subjectID,
+                  let subject = await ensureSubjectLoadedForAI(subjectID) else {
+                showToast("未能加载该番剧信息")
+                return "未能加载该番剧信息。"
+            }
+            if episodes(for: subject).isEmpty && !usesFixtures {
+                await refreshSubjectMetadata(subject.id)
+            }
+            let allEps = episodes(for: subject)
+            let targetNumber = proposal.targetUpToEpisodeNumber ?? 1
+            let targetEpisode: Episode? = {
+                if let exactID = proposal.targetEpisodeID, let ep = allEps.first(where: { $0.id == exactID }) {
+                    return ep
+                }
+                return allEps.first(where: { $0.number == targetNumber })
+                    ?? allEps.last(where: { $0.number <= targetNumber })
+                    ?? allEps.last
+            }()
+            guard let targetEpisode else {
+                showToast("暂无可标记的分集数据")
+                return "暂无可标记的分集数据。"
+            }
+            let newlyMarkedIDs = allEps
+                .filter { $0.sort <= targetEpisode.sort && !isWatched($0) }
+                .map(\.id)
+            markEpisodesWatchedUpTo(targetEpisode, in: subject)
+            let msg = newlyMarkedIDs.isEmpty
+                ? "《\(subject.title)》第 \(targetEpisode.number) 话及之前本来就是已看状态"
+                : "已将《\(subject.title)》共 \(newlyMarkedIDs.count) 话标为已看（截至第 \(targetEpisode.number) 话）"
+            ai.updateActionProposalCard(messageID: messageID, proposalID: proposalID) { card in
+                card.status = .executed
+                card.resultMessage = msg
+                card.markedEpisodeIDs = newlyMarkedIDs
+            }
+            return msg
+
+        case .startPlayback:
+            guard let subjectID = proposal.subjectID,
+                  let subject = await ensureSubjectLoadedForAI(subjectID) else {
+                showToast("未能加载该番剧信息")
+                return "未能加载该番剧信息。"
+            }
+            if episodes(for: subject).isEmpty && !usesFixtures {
+                await refreshSubjectMetadata(subject.id)
+            }
+            let latest = self.subject(id: subject.id) ?? subject
+            if let epNum = proposal.targetEpisodeNumber,
+               let ep = episodes(for: latest).first(where: { $0.number == epNum }) {
+                presentPlayer(for: latest, episode: ep)
+            } else {
+                await playSubjectFromAI(latest)
+            }
+            let epText = proposal.targetEpisodeNumber.map { " 第 \($0) 话" } ?? ""
+            let msg = "已开始播放《\(latest.title)》\(epText)"
+            ai.updateActionProposalCard(messageID: messageID, proposalID: proposalID) { card in
+                card.status = .executed
+                card.resultMessage = msg
+            }
+            return msg
+
+        case .toggleReminder:
+            guard let subjectID = proposal.subjectID,
+                  let subject = await ensureSubjectLoadedForAI(subjectID) else {
+                showToast("未能加载该番剧信息")
+                return "未能加载该番剧信息。"
+            }
+            let enabled = proposal.targetReminderEnabled ?? true
+            let prevOverride = reminderOverrides[subject.id]
+            let prevEffective = prevOverride ?? (resolvedFollowState(for: subject.id) == .watching)
+            setAiringReminder(enabled, for: subject)
+            let msg = enabled
+                ? "已开启《\(subject.title)》开播提醒"
+                : "已关闭《\(subject.title)》开播提醒"
+            showToast(msg)
+            ai.updateActionProposalCard(messageID: messageID, proposalID: proposalID) { card in
+                card.status = .executed
+                card.resultMessage = msg
+                card.previousReminderEnabled = prevEffective
+            }
+            return msg
+
+        case .updateMemory:
+            let op = (proposal.memoryOperation ?? "add").lowercased()
+            let content = (proposal.memoryContent ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let category = (proposal.memoryCategory ?? "口味偏好").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if op == "delete" {
+                let target = proposal.memoryID.flatMap { id in ai.memories.first(where: { $0.id == id }) }
+                    ?? ai.memories.first(where: { !content.isEmpty && $0.content.localizedCaseInsensitiveContains(content) })
+                guard let target else {
+                    let msg = "未找到对应记忆，无需删除"
+                    ai.updateActionProposalCard(messageID: messageID, proposalID: proposalID) { card in
+                        card.status = .executed
+                        card.resultMessage = msg
+                    }
+                    return msg
+                }
+                ai.deleteMemory(target.id)
+                let msg = "已删除记忆：「\(String(target.content.prefix(24)))」"
+                showToast(msg)
+                ai.updateActionProposalCard(messageID: messageID, proposalID: proposalID) { card in
+                    card.status = .executed
+                    card.resultMessage = msg
+                    card.previousMemoryContent = target.content
+                    card.previousMemoryCategory = target.category
+                    card.previousMemoryPersonaID = target.personaID
+                }
+                return msg
+            } else if op == "update", let memID = proposal.memoryID,
+                      let existing = ai.memories.first(where: { $0.id == memID }), !content.isEmpty {
+                let prevContent = existing.content
+                let prevCategory = existing.category
+                let prevPersona = existing.personaID
+                ai.deleteMemory(existing.id)
+                let saved = ai.addOrUpdateMemory(
+                    content: content,
+                    category: category.isEmpty ? prevCategory : category,
+                    personaID: proposal.memoryPersonaID ?? prevPersona,
+                    sourceHint: "由确认卡片修改"
+                )
+                let msg = "已更新记忆：「\(String(content.prefix(24)))」"
+                showToast(msg)
+                ai.updateActionProposalCard(messageID: messageID, proposalID: proposalID) { card in
+                    card.status = .executed
+                    card.resultMessage = msg
+                    card.previousMemoryContent = prevContent
+                    card.previousMemoryCategory = prevCategory
+                    card.previousMemoryPersonaID = prevPersona
+                    card.createdMemoryID = saved?.id
+                }
+                return msg
+            } else {
+                guard !content.isEmpty else {
+                    return "记忆内容为空，未能保存。"
+                }
+                let saved = ai.addOrUpdateMemory(
+                    content: content,
+                    category: category.isEmpty ? "口味偏好" : category,
+                    personaID: proposal.memoryPersonaID,
+                    sourceHint: "由确认卡片记住"
+                )
+                let msg = "已保存记忆：「\(String(content.prefix(24)))」"
+                showToast(msg)
+                ai.updateActionProposalCard(messageID: messageID, proposalID: proposalID) { card in
+                    card.status = .executed
+                    card.resultMessage = msg
+                    card.createdMemoryID = saved?.id
+                }
+                return msg
+            }
+        }
+    }
+
+    /// Reverts a previously executed reversible AI Action Proposal using its saved before-snapshot.
+    @discardableResult
+    func undoAIActionProposal(messageID: String, proposalID: String) async -> String {
+        guard let proposal = ai.actionProposalCard(messageID: messageID, proposalID: proposalID) else {
+            return "未找到该操作提案。"
+        }
+        guard proposal.canUndo else {
+            return "该操作不可撤销。"
+        }
+
+        switch proposal.kind {
+        case .updateCollection:
+            guard let subjectID = proposal.subjectID,
+                  let subject = await ensureSubjectLoadedForAI(subjectID) else {
+                return "未能加载该番剧信息。"
+            }
+            let currentDraft = collectionEditorDraft(for: subject)
+            if proposal.previousHadCollection == false {
+                followOverrides.removeValue(forKey: subject.id)
+                accountCollectionRates.removeValue(forKey: subject.id)
+                if subject.isRealCatalog {
+                    catalogSubjects[subject.id]?.followState = .planned
+                    persistCatalog()
+                }
+            } else if let prevRaw = proposal.previousFollowStateRaw,
+                      let prevState = Subject.FollowState(rawValue: prevRaw) {
+                setFollowState(subject, state: prevState)
+            }
+            if let prevRate = proposal.previousRating {
+                var revertDraft = currentDraft
+                revertDraft.rate = prevRate
+                revertDraft.comment = proposal.previousComment ?? ""
+                _ = saveCollectionEditorDraft(revertDraft, original: currentDraft, subject: subject)
+                accountCollectionRates[subject.id] = prevRate > 0 ? prevRate : nil
+            }
+            let msg = "已撤销对《\(subject.title)》的收藏修改"
+            showToast(msg)
+            ai.updateActionProposalCard(messageID: messageID, proposalID: proposalID) { card in
+                card.status = .undone
+                card.resultMessage = msg
+            }
+            return msg
+
+        case .markEpisodeProgress:
+            guard let subjectID = proposal.subjectID,
+                  let subject = await ensureSubjectLoadedForAI(subjectID) else {
+                return "未能加载该番剧信息。"
+            }
+            let ids = Set(proposal.markedEpisodeIDs ?? [])
+            for ep in episodes(for: subject) where ids.contains(ep.id) {
+                markWatched(ep, watched: false)
+            }
+            let msg = "已撤销《\(subject.title)》共 \(ids.count) 话的已看标记"
+            showToast(msg)
+            ai.updateActionProposalCard(messageID: messageID, proposalID: proposalID) { card in
+                card.status = .undone
+                card.resultMessage = msg
+            }
+            return msg
+
+        case .toggleReminder:
+            guard let subjectID = proposal.subjectID,
+                  let subject = await ensureSubjectLoadedForAI(subjectID) else {
+                return "未能加载该番剧信息。"
+            }
+            let prev = proposal.previousReminderEnabled ?? false
+            setAiringReminder(prev, for: subject)
+            let msg = "已恢复《\(subject.title)》的开播提醒状态"
+            showToast(msg)
+            ai.updateActionProposalCard(messageID: messageID, proposalID: proposalID) { card in
+                card.status = .undone
+                card.resultMessage = msg
+            }
+            return msg
+
+        case .updateMemory:
+            let op = (proposal.memoryOperation ?? "add").lowercased()
+            if op == "delete", let prevContent = proposal.previousMemoryContent {
+                _ = ai.addOrUpdateMemory(
+                    content: prevContent,
+                    category: proposal.previousMemoryCategory ?? "口味偏好",
+                    personaID: proposal.previousMemoryPersonaID,
+                    sourceHint: "撤销删除后恢复"
+                )
+            } else if op == "update" {
+                if let createdID = proposal.createdMemoryID {
+                    ai.deleteMemory(createdID)
+                }
+                if let prevContent = proposal.previousMemoryContent {
+                    _ = ai.addOrUpdateMemory(
+                        content: prevContent,
+                        category: proposal.previousMemoryCategory ?? "口味偏好",
+                        personaID: proposal.previousMemoryPersonaID,
+                        sourceHint: "撤销修改后恢复"
+                    )
+                }
+            } else if let createdID = proposal.createdMemoryID {
+                ai.deleteMemory(createdID)
+            }
+            let msg = "已撤销该条记忆变更"
+            showToast(msg)
+            ai.updateActionProposalCard(messageID: messageID, proposalID: proposalID) { card in
+                card.status = .undone
+                card.resultMessage = msg
+            }
+            return msg
+
+        case .startPlayback:
+            return "起播操作不支持撤销。"
+        }
+    }
+
+    func cancelAIActionProposal(messageID: String, proposalID: String) {
+        ai.updateActionProposalCard(messageID: messageID, proposalID: proposalID) { card in
+            guard card.status == .pending else { return }
+            card.status = .cancelled
+            card.resultMessage = "已取消，未做任何修改"
+        }
+    }
+}
+
+/// Pure local builder for `AIPlayerSceneSnapshot` from already-loaded `DanmakuTimeline`
+/// and `ExternalSubtitleTrack` data (zero extra network requests).
+public enum AIPlayerSceneSnapshotBuilder {
+    public static func hotspotFractions(
+        from timeline: DanmakuTimeline?,
+        duration: Double
+    ) -> [Double] {
+        guard let timeline, timeline.items.count >= 12 else { return [] }
+        let curve = DanmakuEnergyCurve.compute(from: timeline, duration: max(duration, 60), binCount: 36)
+        guard !curve.isEmpty, curve.bins.count >= 12 else { return [] }
+        let n = curve.bins.count
+        let ranges: [Range<Int>] = [
+            1..<max(2, n / 3),
+            max(2, n / 3)..<max(3, (2 * n) / 3),
+            max(3, (2 * n) / 3)..<max(4, n - 1)
+        ]
+        var picks: [Double] = []
+        for range in ranges {
+            if let bestIdx = range.max(by: { curve.counts[$0] < curve.counts[$1] }),
+               curve.counts[bestIdx] > 0 {
+                let frac = (Double(bestIdx) + 0.5) / Double(n)
+                picks.append(min(0.92, max(0.05, frac)))
+            }
+        }
+        return picks.count == 3 ? picks : []
+    }
+
+    public static func build(
+        subjectID: String,
+        subjectTitle: String,
+        episodeID: String,
+        episodeLabel: String,
+        currentTimeSeconds: Double,
+        durationSeconds: Double,
+        danmakuTimeline: DanmakuTimeline?,
+        externalSubtitles: ExternalSubtitleTrack?,
+        subtitleOffsetSeconds: Double = 0
+    ) -> AIPlayerSceneSnapshot {
+        let now = max(0, currentTimeSeconds.isFinite ? currentTimeSeconds : 0)
+        let dur = max(0, durationSeconds.isFinite ? durationSeconds : 0)
+
+        // Nearby external subtitles within ±45s
+        var nearbySubtitles: [String] = []
+        if let track = externalSubtitles, !track.cues.isEmpty {
+            let shiftedNow = now - subtitleOffsetSeconds
+            let lo = shiftedNow - 45
+            let hi = shiftedNow + 45
+            for cue in track.cues where cue.endTime >= lo && cue.startTime <= hi {
+                let clean = cue.text
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty {
+                    let ts = formatSec(Int(max(0, cue.startTime).rounded()))
+                    nearbySubtitles.append("[\(ts)] \(String(clean.prefix(80)))")
+                    if nearbySubtitles.count >= 12 { break }
+                }
+            }
+        }
+
+        // Nearby danmaku within ±30s + frequency-ranked meme/keyword terms
+        var nearbyDanmaku: [String] = []
+        var keywordCounts: [String: Int] = [:]
+        if let timeline = danmakuTimeline, !timeline.items.isEmpty {
+            let lo = max(0, now - 30)
+            let hi = now + 30
+            var seenLines = Set<String>()
+            for item in timeline.items where item.displayable && item.timeSeconds >= lo && item.timeSeconds <= hi {
+                let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { continue }
+                let key = text.lowercased()
+                if text.count >= 2 && text.count <= 22 {
+                    keywordCounts[text, default: 0] += 1
+                }
+                if seenLines.insert(key).inserted, nearbyDanmaku.count < 24 {
+                    let ts = formatSec(Int(max(0, item.timeSeconds).rounded()))
+                    nearbyDanmaku.append("[\(ts)] \(String(text.prefix(48)))")
+                }
+            }
+        }
+
+        let topKeywords = keywordCounts
+            .filter { $0.value >= 2 }
+            .sorted { lhs, rhs in
+                if lhs.value != rhs.value { return lhs.value > rhs.value }
+                return lhs.key.count < rhs.key.count
+            }
+            .prefix(8)
+            .map(\.key)
+
+        let hotspots = hotspotFractions(from: danmakuTimeline, duration: dur)
+
+        return AIPlayerSceneSnapshot(
+            subjectID: subjectID,
+            subjectTitle: subjectTitle,
+            episodeID: episodeID,
+            episodeLabel: episodeLabel,
+            currentTimeSeconds: Int(now.rounded()),
+            durationSeconds: Int(dur.rounded()),
+            nearbySubtitles: nearbySubtitles,
+            nearbyDanmaku: nearbyDanmaku,
+            topDanmakuKeywords: topKeywords,
+            danmakuHotspotFractions: hotspots
+        )
+    }
+
+    private static func formatSec(_ seconds: Int) -> String {
+        let s = max(0, seconds)
+        let m = s / 60
+        let r = s % 60
+        return String(format: "%02d:%02d", m, r)
     }
 }
