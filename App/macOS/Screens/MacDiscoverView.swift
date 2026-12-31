@@ -577,7 +577,7 @@ struct MacDiscoverView: View {
                 }
             } else {
                 MacHorizontalRail {
-                    LazyHStack(alignment: .top, spacing: 20) {
+                    LazyHStack(alignment: .top, spacing: 14) {
                         ForEach(Array(subjects.prefix(10).enumerated()), id: \.element.id) { index, subject in
                             MacTopTenCard(
                                 rank: index + 1,

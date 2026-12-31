@@ -1,6 +1,6 @@
 # 当前状态（唯一实时事实摘要）
 
-> 最后更新：2026-12-31（`MAC-DISCOVER-TYPO-SIDEBAR-001` 已落地并通过 Mac 42/42 与真实联网 `cua-driver` 终图实看验收：macOS 发现页 Hero 升级电影级结构化元数据行与 13.5pt 呼吸感简介，侧栏全站选中态改为中性灰玻璃胶囊并升级双层 `.hierarchical` SF Symbols 图标与悬停微动效）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
+> 最后更新：2027-01-01（`MAC-TOPTEN-IOS-PARITY-001` 已落地并通过 Mac 32/32 与真实联网 `cua-driver` 终图实看验收：macOS 发现页 TOP 10 排名数字对齐 iPhone 端前景浮雕压角风格，1–10 统一纯白微透 1.7pt 外描边 + 主题溶色饱满字身 + 立体阴影）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
 
 ## 1. 三端与共享模块状态
 
@@ -23,6 +23,7 @@
 
 | 日期 | 任务 ID | 状态 | 一句话摘要 | 详情 |
 |---|---|---|---|---|
+| 2027-01-01 | `MAC-TOPTEN-IOS-PARITY-001` | `verified` | 对齐 macOS 发现页 TOP 10 排名数字至 iPhone 端风格（`MacTopTenCard`）：数字升至前景压住海报左下角（`.allowsHitTesting(false)` 不挡点击）、1–10 统一纯白微透 1.7pt 矢量外描边（先描边再叠 `numberFill()` 遮罩去除粉白割裂与粗线框感）并加统一前景浮雕阴影，同步收紧 TOP 10 卡片间距至 14pt 与双位数 `10` 紧凑比例；Mac 32/32 与 `cua-driver` 真实联网 1–10 全列实图全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-31 | `MAC-DISCOVER-TYPO-SIDEBAR-001` | `verified` | 精修 macOS 发现页 Hero 文案排印与侧栏视觉动效：新增 `MacHeroMetadataRow`（细框年份徽标 + 中点题材 + 竖线话数）与 13.5pt / 4.5 行距 / 440pt 宽呼吸感简介；侧栏改用 `MacSidebarNavRow` / `MacSidebarAINavRow` 实现全站中性灰玻璃选中态（彻底去粉色）、双层 `.hierarchical` 精致 SF Symbols（`safari` / `square.stack.3d.up` / `calendar.badge.clock` / `magnifyingglass` / `person.crop.circle`）与原生 `.symbolEffect` / 头像俏皮悬停微动效；Mac 42/42 与 `cua-driver` 真实联网实图全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-31 | `MAC-DISCOVER-HERO-STAGE-001` | `verified` | 升级 macOS 发现页 Hero 占屏比与画幅呼吸感：`MacDetailPane` 计入顶部安全区并首测即生效（后续 16pt 防抖），`MacDiscoverMetrics.heroHeight` 提升至 72% 全视口（`480–760pt`），底缘 alpha 渐隐下移至 66%、CoreImage 柔焦下移至下 36% 且 Hero 与首行间距收紧至 14pt 消除底部分色空带；Mac 32/32 与 `cua-driver` 1365×904 / 1020×680 真实联网实图全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-31 | `MAC-DISCOVER-CINEMA-001` | `verified` | 升级 macOS 发现页为常驻宝石深彩影院画布（ADR-311）：外层 macOS 26 `.backgroundExtensionEffect()` 侧栏透色与发现根页单色柔光侧栏、68% 视口 CoreImage 景深柔焦 Hero（纯 alpha 羽化零接缝、悬停无缩边抖动、一体暗透口碑胶囊、双钮液态玻璃、居中悬停微缩预览分页器、透明顶栏柔和羽化 + 74pt 下滑渐隐遮罩与 AI 玻璃球）、洁净 `14pt`/`13pt` 镜面高光大圆角卡片、TOP 10 溶色大数字、暗玻徽标、径向题材展卡、柔暗角影人头像与页底双胶囊（移除冗余浮动切镜/翻页箭头）；Mac 32/32、iOS 26/26 与 `cua-driver` 真实联网实图全绿 | [WORK_LOG](WORK_LOG.md) |

@@ -609,8 +609,10 @@ struct MacPosterCard: View {
     }
 }
 
-/// Netflix-inspired horizontal TOP 10 card with oversized stylized rank digit
-/// stroked and filled with the active anime theme color, tucked behind the poster edge.
+/// Netflix-inspired horizontal TOP 10 card aligned with iPhone's
+/// `IOSTopTenPosterCard`: oversized rounded-black numeral filled with the
+/// active anime theme color, crisp uniform outer hairline stroke, and subtle
+/// foreground drop shadow overlapping the bottom-left corner of the poster.
 struct MacTopTenCard<NumberFill: View>: View {
     let rank: Int
     let subject: Subject
@@ -638,53 +640,34 @@ struct MacTopTenCard<NumberFill: View>: View {
         )
     }
 
-    private var numeralOverlap: CGFloat {
-        rank >= 10 ? 6 : 10
+    private var posterLeading: CGFloat {
+        rank >= 10 ? 58 : 40
     }
 
     private var rankBadge: some View {
         let glyph = glyphGeometry
-        let isTopThree = rank <= 3
         let shape = DokiTightNumeralShape(geometry: glyph)
-        let strokeGradient: LinearGradient = if scheme == .dark {
-            if isTopThree {
-                LinearGradient(
-                    colors: [
-                        MacDesignTokens.accent(for: .dark),
-                        Color(red: 1.0, green: 0.72, blue: 0.79).opacity(0.72)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            } else {
-                LinearGradient(
-                    colors: [
-                        Color.white.opacity(0.84),
-                        Color.white.opacity(0.36)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            }
-        } else {
-            LinearGradient(
-                colors: [
-                    isTopThree ? MacDesignTokens.accent(for: .light) : Color.black.opacity(0.54),
-                    isTopThree ? MacDesignTokens.accent(for: .light).opacity(0.60) : Color.black.opacity(0.28)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
+        let strokeColor: Color = scheme == .dark ? .white.opacity(0.68) : .black.opacity(0.36)
+
         return ZStack {
+            // Draw stroke behind the masked fill so only the crisp 1.7pt outer
+            // half shows, matching iPhone's refined outer-stroked silhouette.
+            shape
+                .stroke(strokeColor, style: StrokeStyle(lineWidth: 3.4, lineJoin: .round))
             numberFill()
                 .mask(shape)
-            shape
-                .stroke(strokeGradient, style: StrokeStyle(lineWidth: 3.0, lineJoin: .round))
         }
         .frame(width: glyph.size.width, height: glyph.size.height)
-        .shadow(color: cinemaStyle ? .black.opacity(0.32) : .clear, radius: 10, y: 4)
-        .offset(y: hovering && !reduceMotion ? -4 : 0)
+        .compositingGroup()
+        .shadow(
+            color: .black.opacity(scheme == .dark ? 0.55 : 0.14),
+            radius: 8,
+            x: 2.5,
+            y: 2.5
+        )
+        .scaleEffect(x: rank >= 10 ? 0.86 : 1.0, anchor: .leading)
+        .offset(x: -2, y: hovering && !reduceMotion ? 2 : 5)
+        .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 
@@ -703,15 +686,10 @@ struct MacTopTenCard<NumberFill: View>: View {
     }
 
     var body: some View {
-        let glyph = glyphGeometry
-        let posterLeading = max(0, glyph.size.width - numeralOverlap)
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 9) {
             ZStack(alignment: .bottomLeading) {
-                rankBadge
-                    .zIndex(0)
-
                 ZStack(alignment: .topTrailing) {
                     Button {
                         model.pushMacSubject(subject.id)
@@ -791,7 +769,10 @@ struct MacTopTenCard<NumberFill: View>: View {
                     }
                 }
                 .padding(.leading, posterLeading)
-                .zIndex(1)
+                .zIndex(0)
+
+                rankBadge
+                    .zIndex(1)
             }
             .frame(width: posterLeading + posterWidth, height: posterHeight, alignment: .bottomLeading)
 

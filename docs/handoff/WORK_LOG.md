@@ -2,6 +2,12 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-23）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2027-01-01 · MAC-TOPTEN-IOS-PARITY-001 · macOS 发现页 TOP 10 排名数字对齐 iPhone 端前景浮雕风格
+
+- 需求与诊断：用户反馈 Mac 端 TOP 10 数字观感不如 iPhone 端；对比 [`IOSComponents.swift`](../../App/iOS/DesignSystem/IOSComponents.swift) 与 [`MacDiscoverCards.swift`](../../App/macOS/Screens/MacDiscoverCards.swift) 定位四项差异：Mac 数字藏在海报后方被裁切、前 3 名粉色描边与 4–10 灰白描边割裂、`3.0pt` 居中描边偏粗空心且缺少前景压角阴影。
+- 改动（[`MacDiscoverCards.swift`](../../App/macOS/Screens/MacDiscoverCards.swift)、[`MacDiscoverView.swift`](../../App/macOS/Screens/MacDiscoverView.swift)）：`MacTopTenCard` 改为海报在下（`zIndex(0)`）、数字在前（`zIndex(1)` + `.allowsHitTesting(false)`），先画 `3.4pt` 矢量描边再将 `numberFill().mask(shape)` 盖在顶层呈现均匀 `1.7pt` 外描边，1–10 统一纯白微透描边（深色 `.white.opacity(0.68)` / 浅色 `.black.opacity(0.36)`）与前景浮雕阴影（`radius: 8, x: 2.5, y: 2.5`），下探压角 `offset(x: -2, y: 5)`、双位数 `10` 按 `0.86` 水平收束并调整热播行间距至 `14pt`。
+- 验证：`scripts/mac-lane.sh --task MAC-TOPTEN-IOS-PARITY-001 verify --skip-opt-in -- -only-testing:DokiMacTests/BrowseModelTests -only-testing:DokiMacTests/BrowseRenderingSnapshotTests` **32/32** 全绿（`runs/xctest-782f8272e55a.json`）；`cua-driver` 后台启动真实联网 Debug `Doki.app`（非 fixture）实看 `live-topten-1-to-5.png` 与 `live-topten-6-to-10.png`，1–10（含双位数 `10`）全部锐利立体且无遮挡碰撞。
+
 ## 2026-12-31 · MAC-DISCOVER-TYPO-SIDEBAR-001 · macOS 发现页 Hero 排印精修、全站中性灰侧栏选中态与精致图标悬停动效
 
 - 需求与诊断：用户反馈三处观感瑕疵：① Hero 元信息与简介文字样式扁平拥挤、缺乏高级感（11pt 拼接斜杠行 + 500pt 宽密排 12pt 段落）；② 窗口聚焦时侧栏选中态仍弹出亮粉色（`List(selection:)` 回落窗口 `.tint`）；③ 侧栏单色线条图标略显平淡且缺少鼠标悬停微动效。
