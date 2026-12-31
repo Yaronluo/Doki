@@ -1100,6 +1100,30 @@ private struct MacDetailPane: View {
         }
     }
 
+    private var activeTopRoute: AppRoute? {
+        if aiHost.isShowingMainChat {
+            return aiHost.mainChatPath.last
+        }
+        switch activeTab {
+        case .discover: return model.discoverPath.last
+        case .catalog: return model.catalogPath.last
+        case .calendar: return model.calendarPath.last
+        case .search: return model.searchPath.last
+        case .library, .profile: return model.profilePath.last
+        case .settings: return nil
+        }
+    }
+
+    private var isShowingCinemaBackdrop: Bool {
+        if !aiHost.isShowingMainChat && activeTab == .discover && model.discoverPath.isEmpty {
+            return true
+        }
+        if case .subject = activeTopRoute {
+            return true
+        }
+        return false
+    }
+
     var body: some View {
         Group {
             if aiHost.isShowingMainChat {
@@ -1158,10 +1182,10 @@ private struct MacDetailPane: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // Keep the window backdrop stable while non-immersive tabs swap pages,
-        // while leaving the cinema Discover root clear so macOS 26
-        // `.backgroundExtensionEffect()` bleeds seamlessly under the glass sidebar.
+        // while leaving cinema pages (Discover root & Subject Detail) clear so
+        // macOS 26 `.backgroundExtensionEffect()` bleeds seamlessly under the glass sidebar.
         .background(
-            (!aiHost.isShowingMainChat && activeTab == .discover && model.discoverPath.isEmpty)
+            isShowingCinemaBackdrop
                 ? Color.clear
                 : Color(nsColor: .windowBackgroundColor)
         )

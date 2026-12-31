@@ -671,28 +671,28 @@ final class BrowseModelTests: XCTestCase {
 
     @MainActor
     func testMacSubjectDetailLogicLayoutSegmentsAndProgress() throws {
-        XCTAssertTrue(MacSubjectDetailLogic.usesGallerySidebar(for: 1000))
-        XCTAssertTrue(MacSubjectDetailLogic.usesGallerySidebar(for: 820))
-        XCTAssertFalse(MacSubjectDetailLogic.usesGallerySidebar(for: 800))
-        XCTAssertFalse(MacSubjectDetailLogic.usesGallerySidebar(for: 620))
-        XCTAssertTrue(MacSubjectDetailLogic.usesSideBySideCompactArchive(for: 660))
-        XCTAssertFalse(MacSubjectDetailLogic.usesSideBySideCompactArchive(for: 600))
+        XCTAssertTrue(MacSubjectDetailLogic.usesInlineHeroActions(for: 1000))
+        XCTAssertTrue(MacSubjectDetailLogic.usesInlineHeroActions(for: 880))
+        XCTAssertFalse(MacSubjectDetailLogic.usesInlineHeroActions(for: 840))
+        XCTAssertTrue(MacSubjectDetailLogic.usesSideBySideBento(for: 960))
+        XCTAssertTrue(MacSubjectDetailLogic.usesSideBySideBento(for: 760))
+        XCTAssertFalse(MacSubjectDetailLogic.usesSideBySideBento(for: 680))
 
-        XCTAssertEqual(MacSubjectDetailLogic.topBannerHeight(for: 1200), 360)
-        XCTAssertEqual(MacSubjectDetailLogic.topBannerHeight(for: 820), 360)
-        XCTAssertEqual(MacSubjectDetailLogic.topBannerHeight(for: 760), 260)
+        XCTAssertEqual(MacSubjectDetailLogic.heroHeight(for: CGSize(width: 1200, height: 900)), 504)
+        XCTAssertEqual(MacSubjectDetailLogic.heroHeight(for: CGSize(width: 1200, height: 780)), 437)
+        XCTAssertEqual(MacSubjectDetailLogic.heroHeight(for: CGSize(width: 1200, height: 1200)), 560)
+        XCTAssertEqual(MacSubjectDetailLogic.heroHeight(for: CGSize(width: 760, height: 680)), 340)
         XCTAssertEqual(MacSubjectDetailLogic.detailPreviewCommentLimit, 10)
 
-        XCTAssertEqual(MacSubjectDetailLogic.episodeGridColumns(forRightStageWidth: 720), 3)
-        XCTAssertEqual(MacSubjectDetailLogic.episodeGridColumns(forRightStageWidth: 520), 2)
-        XCTAssertEqual(MacSubjectDetailLogic.episodeGridColumns(forRightStageWidth: 380), 1)
+        XCTAssertEqual(MacSubjectDetailLogic.episodeRailCardWidth(for: 1280), 280)
+        XCTAssertEqual(MacSubjectDetailLogic.episodeRailCardWidth(for: 1040), 260)
+        XCTAssertEqual(MacSubjectDetailLogic.episodeRailCardWidth(for: 800), 236)
 
-        XCTAssertEqual(MacSubjectDetailLogic.episodeGridColumns(for: 1200), 3)
-        XCTAssertEqual(MacSubjectDetailLogic.episodeGridColumns(for: 760), 2)
-        XCTAssertEqual(MacSubjectDetailLogic.episodeGridColumns(for: 620), 1)
+        XCTAssertEqual(MacSubjectDetailLogic.episodeGridColumns(for: 1040), 4)
+        XCTAssertEqual(MacSubjectDetailLogic.episodeGridColumns(for: 760), 3)
+        XCTAssertEqual(MacSubjectDetailLogic.episodeGridColumns(for: 520), 2)
+        XCTAssertEqual(MacSubjectDetailLogic.episodeGridColumns(for: 380), 1)
 
-        XCTAssertTrue(MacSubjectDetailLogic.usesTwoColumnOverview(for: 1000))
-        XCTAssertFalse(MacSubjectDetailLogic.usesTwoColumnOverview(for: 760))
         XCTAssertEqual(MacSubjectDetailLogic.commentColumns(for: 1000), 2)
         XCTAssertEqual(MacSubjectDetailLogic.commentColumns(for: 760), 1)
 
@@ -708,8 +708,14 @@ final class BrowseModelTests: XCTestCase {
         )
         XCTAssertEqual(
             MacSubjectDetailLogic.episodeProgressFraction(positionSeconds: 10, durationSeconds: 0, watched: false) ?? -1,
-            0.04,
+            0.05,
             accuracy: 0.001
+        )
+        XCTAssertEqual(MacSubjectDetailLogic.scoreSharePercentage(count: 250, total: 1000), 25.0, accuracy: 0.001)
+        XCTAssertEqual(MacSubjectDetailLogic.scoreSharePercentage(count: 10, total: 0), 0.0, accuracy: 0.001)
+        XCTAssertEqual(
+            MacSubjectDetailLogic.compactSynopsisPreview("第一段。\n\n   \n第二段。\n\n第三段。"),
+            "第一段。\n第二段。\n第三段。"
         )
 
         let suiteName = "com.doki.mac.detail.logic.\(UUID().uuidString)"

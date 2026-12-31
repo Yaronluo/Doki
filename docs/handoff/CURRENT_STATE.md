@@ -1,6 +1,6 @@
 # 当前状态（唯一实时事实摘要）
 
-> 最后更新：2027-01-01（`MAC-TOPTEN-IOS-PARITY-001` 已落地并通过 Mac 32/32 与真实联网 `cua-driver` 终图实看验收：macOS 发现页 TOP 10 排名数字对齐 iPhone 端前景浮雕压角风格，1–10 统一纯白微透 1.7pt 外描边 + 主题溶色饱满字身 + 立体阴影）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
+> 最后更新：2027-01-01（`MAC-DETAIL-CINEMA-001` 已落地并通过 Mac 20/20 单测/快照与真实联网 `cua-driver` 终图实看验收：macOS 番剧详情页全面升级为常驻宝石深彩宽屏影院剧幕，含 CoreImage 景深柔焦 Hero + macOS 26 侧栏透色、108pt 巨幅 Logo 与水平液态玻璃操作簇、横向洁净分集滑轨 +「全部选集」Sheet、双栏深玻 Bento 典藏档案/交互柱图与典藏竖版封面赏析）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
 
 ## 1. 三端与共享模块状态
 
@@ -8,7 +8,7 @@
 |---|---|---|---|
 | **Apple TV (`DokiTV`，tvOS 26.0+)** | 独立 tvOS App（1080p/4K）；原生焦点墙 `TVContentWall`、4K 客厅放映大厅放送页（无黑罩焦点剧照舞台、悬浮光学日期刻带、16:9 ON-AIR 横滑带与 Play 键直播）、AVKit 播放器（带值原生传输栏菜单 + Info 面板「章节 / 本集 / 选集 / AI 导览」Tab + 微吐槽气泡 + 纯文字左上角播放信息角标）、客厅 AI 套件（扫码推密钥/资料翻译/AI 联想搜索）、TopShelf、CoreText 精灵弹幕、圆角微晶格加载、影院厂牌殿堂与人物编年史 | `verified`（模拟器单元/UI 回归 + 真实联网/夹具深浅色终图与实播录屏实看） | 实体 Apple TV 4K 尚未用最新构建重装；完整集长播与全站 VoiceOver 待验 |
 | **iPhone (`DokiiOS`，iOS 26.0+)** | 独立 iPhone App（全系自适应，暂不含 iPad 多栏）；`TabView` + 触摸 B 方案深色液态玻璃播放器、ON-AIR 放映台放送页（动态溶色焦点舞台、左上角点击/长按展开的扇形上下滑动日期转盘、时段幕章光纤时间轴与一周排片星盘）、离线缓存+弹幕快照、无头 `WKWebView` 嗅探、Widget/灵动岛、深彩影院详情与厂牌柔焦品牌画幕/16:9 展卷、人物编年史 | `verified`（模拟器单元/UI 回归 + 真实联网与夹具浅/深色终图实看） | 实体 iPhone 未重装；M8 实体机实网/5G/灵动岛验收暂未开启 |
-| **Apple Silicon Mac (`DokiMac`，macOS 26.0+)** | 原生桌面客户端（`arm64`）；`NavigationSplitView`（含当前角色名侧栏入口 + 常驻宝石深彩影院发现页与 macOS 26 侧栏透色 + 随页右侧悬浮液态玻璃 AI 抽屉 + 角色契约/茶话会 + AI 聚合搜索 + 全站日文资料翻译）、广播导播台放送页（动态溶色 62/38 ON-AIR 监视器 + UP NEXT 队列、24h 悬停光轨、时段台/一周矩双视图）、`Settings`（8 Tab 含「看板娘」）、`AVPlayerView` + 右侧 4-Tab 抽屉（含 AI 陪看/超分截帧/微吐槽）、悬浮小窗、菜单栏助手、本地视频挂弹幕、Spotlight、动态主题溶色厂牌页 | `verified`（本机 `DokiMacTests` 单元/离线快照 + `cua-driver` 后台真实联网实图 + `Personal` 增量 `-O` 安装包 `~/Applications/Doki.app`） | ad-hoc Debug 跑 `DokiMacUITests` 仍偶发 `SecurityAgent`（日常以 `cua-driver` 闭环） |
+| **Apple Silicon Mac (`DokiMac`，macOS 26.0+)** | 原生桌面客户端（`arm64`）；`NavigationSplitView`（含当前角色名侧栏入口 + 常驻宝石深彩影院发现页与番剧详情页 + macOS 26 侧栏透色 + 随页右侧悬浮液态玻璃 AI 抽屉 + 角色契约/茶话会 + AI 聚合搜索 + 全站日文资料翻译）、广播导播台放送页（动态溶色 62/38 ON-AIR 监视器 + UP NEXT 队列、24h 悬停光轨、时段台/一周矩双视图）、`Settings`（8 Tab 含「看板娘」）、`AVPlayerView` + 右侧 4-Tab 抽屉（含 AI 陪看/超分截帧/微吐槽）、悬浮小窗、菜单栏助手、本地视频挂弹幕、Spotlight、动态主题溶色厂牌页 | `verified`（本机 `DokiMacTests` 单元/离线快照 + `cua-driver` 后台真实联网实图 + `Personal` 增量 `-O` 安装包 `~/Applications/Doki.app`） | ad-hoc Debug 跑 `DokiMacUITests` 仍偶发 `SecurityAgent`（日常以 `cua-driver` 闭环） |
 | **共享包 (`Packages/`)** | `DokiCore`、`DokiAI`、`DokiPlayback`、`DokiDanmaku`、`DokiAppCore`、`DokiUI`、`DokiVideoEnhance`（7 个纯 Swift 包，含 `DokiAITests` 与 `DokiUITests`） | `verified`（主机 `swift test` 全量通过） | `AppModel.swift` 仍较庞大，后续可继续按域解耦子模型 |
 | **外部片源订阅与服务** | 主仓库与开源安装包零内置真实片源（见 [Sources/OnlineRules/README.md](../../Sources/OnlineRules/README.md)）；三端多聚合 HTTPS 订阅（兼容 Doki / Animeko `mediaSources` / MacCMS，自动跳过 BT/RSS）、`doki://subscribe` 预览确认、全构建档位可选默认订阅注入；Bangumi 两档纯 Swift 路线（云端加速/官方直连）+ TMDB-First + 弹弹play + `SyncServer` v4（含 `source_subscription` 与 AI 分层同步/可选自建 API Key 同步） | `DokiCore`/`DokiAppCore`/`SyncServer`/三端构建与视觉快照均通过；安装包零内置规则已核验 | 尚未配置线上外部聚合链接进行端到端实网订阅拉取与实播验收；全端已移除 Doki Connect、Go ECH 与发送弹幕 |
 
@@ -23,6 +23,7 @@
 
 | 日期 | 任务 ID | 状态 | 一句话摘要 | 详情 |
 |---|---|---|---|---|
+| 2027-01-01 | `MAC-DETAIL-CINEMA-001` | `verified` | 升级 macOS 番剧详情页为常驻宝石深彩宽屏影院剧幕（对齐 iPhone 详情与 Mac 发现页并融合映匣横向骨架）：复用 `MacHeroBackdropRenderer` 渐进景深柔焦 + 纯 alpha 羽化、`MacRootView` 详情栈顶透明底板配合 `.backgroundExtensionEffect()` 实现全窗与侧栏透色、去顶部竖海报、108pt 巨幅 Logo + 精致元信息/无框 BGM 口碑带 + 水平液态玻璃操作簇（纯白主播放胶囊/圆形玻璃追番与评分钮/双段选源弹幕微胶囊）、740pt 舒适宽 3 行紧致简介、通栏横向洁净分集滑轨 + 独立暗彩「全部选集」Sheet、双栏深玻 Bento 典藏档案与悬停交互 1–10 分柱图（含点击赏析高清竖版封面 `MacSubjectPosterViewer`）及下滑主题色柔光顶栏；Mac 20/20 与 `cua-driver` 真实联网双番剧实图全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2027-01-01 | `MAC-TOPTEN-IOS-PARITY-001` | `verified` | 对齐 macOS 发现页 TOP 10 排名数字至 iPhone 端风格（`MacTopTenCard`）：数字升至前景压住海报左下角（`.allowsHitTesting(false)` 不挡点击）、1–10 统一纯白微透 1.7pt 矢量外描边（先描边再叠 `numberFill()` 遮罩去除粉白割裂与粗线框感）并加统一前景浮雕阴影，同步收紧 TOP 10 卡片间距至 14pt 与双位数 `10` 紧凑比例；Mac 32/32 与 `cua-driver` 真实联网 1–10 全列实图全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-31 | `MAC-DISCOVER-TYPO-SIDEBAR-001` | `verified` | 精修 macOS 发现页 Hero 文案排印与侧栏视觉动效：新增 `MacHeroMetadataRow`（细框年份徽标 + 中点题材 + 竖线话数）与 13.5pt / 4.5 行距 / 440pt 宽呼吸感简介；侧栏改用 `MacSidebarNavRow` / `MacSidebarAINavRow` 实现全站中性灰玻璃选中态（彻底去粉色）、双层 `.hierarchical` 精致 SF Symbols（`safari` / `square.stack.3d.up` / `calendar.badge.clock` / `magnifyingglass` / `person.crop.circle`）与原生 `.symbolEffect` / 头像俏皮悬停微动效；Mac 42/42 与 `cua-driver` 真实联网实图全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-31 | `MAC-DISCOVER-HERO-STAGE-001` | `verified` | 升级 macOS 发现页 Hero 占屏比与画幅呼吸感：`MacDetailPane` 计入顶部安全区并首测即生效（后续 16pt 防抖），`MacDiscoverMetrics.heroHeight` 提升至 72% 全视口（`480–760pt`），底缘 alpha 渐隐下移至 66%、CoreImage 柔焦下移至下 36% 且 Hero 与首行间距收紧至 14pt 消除底部分色空带；Mac 32/32 与 `cua-driver` 1365×904 / 1020×680 真实联网实图全绿 | [WORK_LOG](WORK_LOG.md) |

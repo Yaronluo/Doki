@@ -4,34 +4,43 @@ import DokiCore
 import DokiAppCore
 
 enum MacSubjectDetailLogic {
-    static func usesGallerySidebar(for width: CGFloat) -> Bool {
-        width >= 820
+    /// Cinema Hero stage height scaled to viewport so the artwork, giant logo,
+    /// breath-line controls, synopsis, and the top of the horizontal episode
+    /// rail balance like a theatrical poster view across 13"–27" Mac displays.
+    static func heroHeight(for viewportSize: CGSize) -> CGFloat {
+        if viewportSize.width >= 820 {
+            return min(max((viewportSize.height * 0.56).rounded(), 430), 560)
+        }
+        return min(max((viewportSize.height * 0.48).rounded(), 340), 440)
     }
 
-    static func usesSideBySideCompactArchive(for width: CGFloat) -> Bool {
-        width >= 620
+    /// Whether the right-aligned Liquid Glass action cluster sits inline beside
+    /// the metadata/rating block or wraps cleanly below it on narrower panes.
+    static func usesInlineHeroActions(for width: CGFloat) -> Bool {
+        width >= 880
     }
 
-    static func topBannerHeight(for width: CGFloat) -> CGFloat {
-        width >= 820 ? 360 : 260
+    /// Whether the Archive + Bangumi Reputation Bento board renders side-by-side.
+    static func usesSideBySideBento(for width: CGFloat) -> Bool {
+        width >= 760
+    }
+
+    /// Width of each 16:9 episode still card in the horizontal episode rail.
+    static func episodeRailCardWidth(for width: CGFloat) -> CGFloat {
+        if width >= 1220 { return 280 }
+        if width >= 960 { return 260 }
+        return 236
     }
 
     static let detailPreviewCommentLimit = 10
 
+    /// Grid columns used inside the "全部选集" (All Episodes) cinema sheet or
+    /// expanded grid view.
     static func episodeGridColumns(for width: CGFloat) -> Int {
-        if width >= 1020 { return 3 }
-        if width >= 660 { return 2 }
-        return 1
-    }
-
-    static func episodeGridColumns(forRightStageWidth width: CGFloat) -> Int {
+        if width >= 920 { return 4 }
         if width >= 660 { return 3 }
         if width >= 420 { return 2 }
         return 1
-    }
-
-    static func usesTwoColumnOverview(for width: CGFloat) -> Bool {
-        width >= 940
     }
 
     static func commentColumns(for width: CGFloat) -> Int {
@@ -57,7 +66,22 @@ enum MacSubjectDetailLogic {
     ) -> Double? {
         guard !watched, positionSeconds > 1 else { return nil }
         let effectiveDuration = (durationSeconds ?? 0) > 10 ? durationSeconds! : 1440.0
-        return min(max(positionSeconds / effectiveDuration, 0.04), 0.98)
+        return min(max(positionSeconds / effectiveDuration, 0.05), 0.98)
+    }
+
+    static func scoreSharePercentage(count: Int, total: Int) -> Double {
+        guard total > 0, count > 0 else { return 0 }
+        return (Double(count) / Double(total)) * 100.0
+    }
+
+    /// Removes empty paragraph gaps when showing the collapsed 3-line synopsis
+    /// preview so `lineLimit(3)` never displays a blank third line before "展开全部".
+    static func compactSynopsisPreview(_ raw: String) -> String {
+        raw
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
     }
 
     static func metadataFacts(

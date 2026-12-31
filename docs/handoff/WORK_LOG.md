@@ -2,6 +2,18 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-23）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2027-01-01 · MAC-DETAIL-CINEMA-001 · macOS 番剧详情页常驻宝石深彩宽屏影院升级
+
+- 需求与确认：用户对比映匣 macOS 番剧详情页反馈 Doki 现有详情页偏普通（浅灰文档底、老式左竖海报+右百科双栏割裂、5 个方正表单按钮堆叠、分集剧照贴纸过载）；双方确认三项取舍：① 浅色系统下统一常驻宝石深彩影院画布（与 Mac 发现页/iPhone 详情一致）；② 顶部移除重复竖海报，收进下方 Bento 档案卡作可点击典藏封套；③ 分集默认采用全宽横向单行滑轨 + 独立「全部选集」Sheet。
+- 改动（[`MacSubjectDetailLogic.swift`](../../App/macOS/Screens/MacSubjectDetailLogic.swift)、[`MacSubjectDetailComponents.swift`](../../App/macOS/Screens/MacSubjectDetailComponents.swift)、[`MacSubjectDetailView.swift`](../../App/macOS/Screens/MacSubjectDetailView.swift)、[`MacRootView.swift`](../../App/macOS/MacRootView.swift)、[`BrowseModelTests.swift`](../../App/macOSTests/BrowseModelTests.swift)、[`DetailAndStudioSnapshotTests.swift`](../../App/macOSTests/DetailAndStudioSnapshotTests.swift)）：
+  - **常驻宝石深彩画布 + 光学景深 Hero + macOS 26 侧栏透色**：复用 `MacHeroBackdropRenderer` 渐进 CoreImage 景深柔焦与纯 Alpha 底缘羽化，放开 `MacDetailPane` 在任意 Tab 栈顶为 `.subject` 时的透明底板并挂载 `.backgroundExtensionEffect()`，使详情页宝石色自然漫溢左侧玻璃侧栏；新增 `MacDetailScrolledTopFade` 柔光下滑遮罩并保持透明工具栏（`.environment(\.colorScheme, .dark)` 收敛至内容层，保证浅色系统下右上角工具栏图标与左侧 `<` 返回钮同样锐利）。
+  - **去顶部竖海报 + 108pt 巨幅 Logo + 水平液态玻璃操作簇**：Hero 高度自适应视口 `56%`（`430–560pt`），左下承接 `108pt` 巨幅 Logo、细框年份/题材/话数/厂牌元信息行与无框 `BGM` 口碑带；右下同呼吸线排列双段暗玻「选源 · 弹幕」微胶囊、圆形液态玻璃追番/评价钮与纯白主播放胶囊（`>= 880pt` 内联防截断，窄窗自然折行）；简介限宽 `740pt` 并在折叠态自动压缩空行。
+  - **横向洁净分集滑轨 +「全部选集」Sheet**：释放通栏宽展示 4 张 16:9 洁净大剧照（去掉粉红「正在观看」/黑底 `EP` 贴纸与常驻 `...`，改为柔光进度条 + 标题脉冲点 + 悬停玻璃播放圆钮与悬停操作菜单），点击「全部选集」弹出深彩 `MacDetailAllEpisodesSheet` 支持 4 列网格/宽行列表、正倒序与分段跳转。
+  - **双栏深玻 Bento 典藏档案与交互口碑板 + 典藏封面赏析**：左卡呈现可点击 `108×162pt` 蓝光竖版封面（弹出 `MacSubjectPosterViewer` 高清赏析）、双列档案与收拢后的 `#标签` 云；右卡呈现 `Bangumi` 均分与 1–10 分柱图（悬停实时显示对应分数段人数与占比）；下方货架与吐槽箱全面统一暗彩镜面高光风格。
+- 验证：
+  - `scripts/mac-lane.sh --task MAC-DETAIL-CINEMA-001 verify --skip-opt-in -- -only-testing:DokiMacTests/BrowseModelTests -only-testing:DokiMacTests/DetailAndStudioSnapshotTests/testMacSubjectDetailViewRendersLightDarkCompactAndList -only-testing:DokiMacTests/DetailAndStudioSnapshotTests/testMacSubjectDetailTaglineLightDarkRendering -only-testing:DokiMacTests/DetailAndStudioSnapshotTests/testMacHeroPlayButtonAndDetailResilienceStatesRenderCleanly -only-testing:DokiMacTests/DetailAndStudioSnapshotTests/testMacTagBrowseViewAndDetailTagRowRender`：**20/20** 全绿（`runs/xctest-73921084acf4.json`）。
+  - `cua-driver` 后台真实联网启动 Debug `Doki.app`（非 fixture，`runs/cua-06b7d501ae35.json`）：实看《学生会也有洞！》与《正相反的你与我》1365×904 顶屏、剧照/Bento 下滑态、典藏封面赏析与「全部选集」Sheet，并实看 960×620 / 780×680 紧凑离线快照，全部符合预期。
+
 ## 2027-01-01 · MAC-TOPTEN-IOS-PARITY-001 · macOS 发现页 TOP 10 排名数字对齐 iPhone 端前景浮雕风格
 
 - 需求与诊断：用户反馈 Mac 端 TOP 10 数字观感不如 iPhone 端；对比 [`IOSComponents.swift`](../../App/iOS/DesignSystem/IOSComponents.swift) 与 [`MacDiscoverCards.swift`](../../App/macOS/Screens/MacDiscoverCards.swift) 定位四项差异：Mac 数字藏在海报后方被裁切、前 3 名粉色描边与 4–10 灰白描边割裂、`3.0pt` 居中描边偏粗空心且缺少前景压角阴影。

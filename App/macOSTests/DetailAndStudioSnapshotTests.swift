@@ -87,6 +87,85 @@ final class DetailAndStudioSnapshotTests: XCTestCase {
             attachment.lifetime = .keepAlways
             add(attachment)
         }
+
+        // Also snapshot the Bento Archive & Reputation Board, All Episodes Sheet, and Poster Viewer.
+        let extraSpecs: [(String, NSSize, AnyView)] = [
+            (
+                "mac-detail-bento-wide",
+                NSSize(width: 1160, height: 340),
+                AnyView(
+                    VStack(alignment: .leading, spacing: 0) {
+                        MacDetailBentoArchiveSection(
+                            model: model,
+                            subject: subject,
+                            primaryEpisode: model.episodes(for: subject).first,
+                            sideBySide: true,
+                            onInspectPoster: {},
+                            onEditReview: {},
+                            onDanmakuMatch: { _ in }
+                        )
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 20)
+                    .background(
+                        SharedFullPageThemeBackground(subject: subject, preferBackdrop: true)
+                            .environment(\.colorScheme, .dark)
+                    )
+                    .environment(\.colorScheme, .dark)
+                )
+            ),
+            (
+                "mac-detail-all-episodes-sheet",
+                NSSize(width: 1020, height: 700),
+                AnyView(
+                    MacDetailAllEpisodesSheet(
+                        model: model,
+                        subject: subject,
+                        episodes: model.episodes(for: subject),
+                        focusEpisodeID: model.episodes(for: subject).dropFirst().first?.id,
+                        onSelectDanmaku: { _ in }
+                    )
+                )
+            ),
+            (
+                "mac-detail-poster-viewer",
+                NSSize(width: 780, height: 720),
+                AnyView(MacSubjectPosterViewer(subject: subject))
+            )
+        ]
+
+        for (name, size, content) in extraSpecs {
+            let window = NSWindow(
+                contentRect: NSRect(origin: .zero, size: size),
+                styleMask: [.titled, .closable],
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: .darkAqua)
+            let view = NSHostingView(
+                rootView: content
+                    .frame(width: size.width, height: size.height)
+                    .tint(DokiTheme.accent)
+            )
+            window.contentView = view
+            window.orderBack(nil)
+            defer { window.close() }
+
+            try await Task.sleep(for: .milliseconds(250))
+            view.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            XCTAssertFalse(data.isEmpty)
+
+            let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
     }
 
     @MainActor
