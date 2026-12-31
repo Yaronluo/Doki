@@ -159,6 +159,32 @@ final class TVPagesModelTests: XCTestCase {
         XCTAssertEqual(watching.statusLine, "下一话 第 \(episodes[0].number) 话")
     }
 
+    func testPausedAndDroppedCardsKeepDistinctLabels() {
+        let app = fixtureModel()
+        defer { app.contentStore.clear() }
+        let subject = app.library.subjects.first!
+        let episodes = app.library.episodes(for: subject)
+        let episode = episodes[2]
+        let latest = PlaybackPosition(
+            subjectID: subject.id, episodeID: episode.id, positionSeconds: 320,
+            durationSeconds: 1_440, updatedAt: .now, sourceID: "fixture"
+        )
+        let paused = entry(subject, follow: .paused, latest: latest, resumeEpisode: episode,
+                           totalEpisodes: 12, watchedCount: 4)
+        let dropped = entry(subject, follow: .dropped, latest: latest, resumeEpisode: episode,
+                            totalEpisodes: 12, watchedCount: 4)
+        XCTAssertEqual(paused.statusLine, "搁置 · 看到第 \(episode.number) 话")
+        XCTAssertEqual(dropped.statusLine, "已抛弃 · 看到第 \(episode.number) 话")
+        XCTAssertEqual(entry(subject, follow: .paused, totalEpisodes: 12, watchedCount: 4).statusLine,
+                       "搁置 · 已看 4 / 12 话")
+        XCTAssertEqual(entry(subject, follow: .dropped, totalEpisodes: 12, watchedCount: 4).statusLine,
+                       "已抛弃 · 已看 4 / 12 话")
+        XCTAssertEqual(entry(subject, follow: .paused).statusLine, "已搁置")
+        XCTAssertEqual(entry(subject, follow: .dropped).statusLine, "已抛弃")
+        XCTAssertNotEqual(LibraryFocus.filterID(.paused), LibraryFocus.filterID(.dropped))
+        XCTAssertEqual(LibraryFilter.allCases.map(\.title), ["全部", "在看", "今日放送", "想看", "已看", "搁置", "抛弃"])
+    }
+
     func testCategoryWidthsGrowForThreeDigitCountsAndFitOneRow() {
         let filters = LibraryFilter.allCases
         let base = filters.map { LibraryCategoryMetrics.width(for: $0, count: 2) }
@@ -177,7 +203,7 @@ final class TVPagesModelTests: XCTestCase {
         XCTAssertEqual(LibraryCategoryMetrics.countText(1_000), "999+")
         let sortWidth = max(LibraryCategoryMetrics.width(title: LibrarySort.activity.title, count: 0) + 28, 168)
         let total = large.reduce(CGFloat.zero, +) + CGFloat(filters.count - 1) * 10 + 10 + sortWidth
-        XCTAssertLessThanOrEqual(total, 1_632, "Six chips plus sort still fit the 1920pt content width")
+        XCTAssertLessThanOrEqual(total, 1_632, "Seven chips plus sort still fit the 1920pt content width")
     }
 
     func testPerCategoryFocusIgnoresRemovedWorks() throws {

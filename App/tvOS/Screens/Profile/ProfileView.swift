@@ -4,7 +4,7 @@ import DokiUI
 import DokiAppCore
 
 /// The personal destination on Apple TV, unifying account/history pills, 16:9
-/// continue watching cards, and the full 6-category「我的追番」poster wall
+/// continue watching cards, and the full 7-category「我的追番」poster wall
 /// (or a 6-column seasonal showcase when the user has not followed any works).
 struct ProfileView: View {
     @Bindable var model: AppModel

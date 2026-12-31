@@ -181,4 +181,73 @@ struct LibrarySortTests {
         #expect(reloaded.followChangedAt[beta.id] != nil)
         #expect(reloaded.followChangedAt[alpha.id] != nil)
     }
+
+    @Test func pausedAndDroppedRemainSeparateFiltersCountsAndStatusLines() throws {
+        let (suiteName, defaults) = Self.makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let model = Self.makeModel(defaults: defaults)
+
+        let watching = try makeSubject(id: 5001, title: "Watching")
+        let planned = try makeSubject(id: 5002, title: "Planned")
+        let completed = try makeSubject(id: 5003, title: "Completed")
+        let paused = try makeSubject(id: 5004, title: "Paused")
+        let dropped = try makeSubject(id: 5005, title: "Dropped")
+        let states: [(Subject, Subject.FollowState)] = [
+            (watching, .watching), (planned, .planned), (completed, .completed),
+            (paused, .paused), (dropped, .dropped),
+        ]
+        for (subject, state) in states {
+            model.catalogSubjects[subject.id] = subject
+            model.followOverrides[subject.id] = state
+        }
+        model.applyFollowOverrides()
+
+        #expect(model.libraryCounts[.all] == 5)
+        #expect(model.libraryCounts[.paused] == 1)
+        #expect(model.libraryCounts[.dropped] == 1)
+        #expect(model.filteredSubjects(for: .paused).map(\.id) == [paused.id])
+        #expect(model.filteredSubjects(for: .dropped).map(\.id) == [dropped.id])
+        #expect(model.libraryEntries(filter: .paused).map(\.id) == [paused.id])
+        #expect(model.libraryEntries(filter: .dropped).map(\.id) == [dropped.id])
+
+        // Status lines must never relabel a dropped work as paused or vice versa.
+        let pausedEntry = try #require(model.libraryEntries(filter: .paused).first)
+        let droppedEntry = try #require(model.libraryEntries(filter: .dropped).first)
+        #expect(pausedEntry.statusLine == "已搁置")
+        #expect(droppedEntry.statusLine == "已抛弃")
+        #expect(pausedEntry.follow.title == "已搁置")
+        #expect(droppedEntry.follow.title == "已抛弃")
+
+        // Watched counts and resume checkpoints keep each state's own label.
+        let pausedWatched = LibraryEntry(
+            subject: paused, follow: .paused, latest: nil, activityAt: .distantPast,
+            resumeEpisode: nil, nextEpisode: nil, totalEpisodes: 12, watchedCount: 4, isToday: false
+        )
+        let droppedWatched = LibraryEntry(
+            subject: dropped, follow: .dropped, latest: nil, activityAt: .distantPast,
+            resumeEpisode: nil, nextEpisode: nil, totalEpisodes: 12, watchedCount: 4, isToday: false
+        )
+        #expect(pausedWatched.statusLine == "搁置 · 已看 4 / 12 话")
+        #expect(droppedWatched.statusLine == "已抛弃 · 已看 4 / 12 话")
+
+        let episode = makeEpisode(id: "bgm-ep-5004-1", subjectID: paused.id, number: 3)
+        let latest = PlaybackPosition(
+            subjectID: paused.id, episodeID: episode.id, positionSeconds: 320,
+            durationSeconds: 1_440, updatedAt: .now, sourceID: "test"
+        )
+        let pausedResume = LibraryEntry(
+            subject: paused, follow: .paused, latest: latest, activityAt: .now,
+            resumeEpisode: episode, nextEpisode: nil, totalEpisodes: 12, watchedCount: 2, isToday: false
+        )
+        let droppedResume = LibraryEntry(
+            subject: dropped, follow: .dropped, latest: latest, activityAt: .now,
+            resumeEpisode: episode, nextEpisode: nil, totalEpisodes: 12, watchedCount: 2, isToday: false
+        )
+        #expect(pausedResume.statusLine == "搁置 · 看到第 3 话")
+        #expect(droppedResume.statusLine == "已抛弃 · 看到第 3 话")
+
+        // The library filter order and titles keep 搁置 / 抛弃 as distinct categories.
+        #expect(LibraryFilter.allCases.map(\.title) == ["全部", "在看", "今日放送", "想看", "已看", "搁置", "抛弃"])
+        #expect(LibraryFocus.filterID(.paused) != LibraryFocus.filterID(.dropped))
+    }
 }

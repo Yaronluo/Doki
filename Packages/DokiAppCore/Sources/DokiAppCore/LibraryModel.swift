@@ -58,12 +58,12 @@ public struct LibraryEntry: Identifiable, Hashable, Sendable {
             }
             return "在看"
         case .paused, .dropped:
+            let prefix = follow == .dropped ? "已抛弃" : "搁置"
             if let episode = resumeEpisodeDisplay {
-                let prefix = follow == .dropped ? "已抛弃" : "搁置"
                 return "\(prefix) · 看到第 \(episode.number) 话"
             }
             if let watchedCount, watchedCount > 0, let totalEpisodes, totalEpisodes > 0 {
-                return "搁置 · 已看 \(watchedCount) / \(totalEpisodes) 话"
+                return "\(prefix) · 已看 \(watchedCount) / \(totalEpisodes) 话"
             }
             return follow == .dropped ? "已抛弃" : "已搁置"
         case .planned:

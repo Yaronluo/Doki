@@ -90,15 +90,24 @@ struct LibraryEmptyStateTests {
         model.usesFixtures = true
         let allDemo = DemoLibrary().subjects
 
-        // Fixture library has watching/completed/planned and zero paused.
+        // Fixture library has watching/completed/planned and zero paused or dropped.
         model.libraryFilter = .paused
         let paused = model.libraryEmptyStateSpec()
-        #expect(paused.title == "没有搁置或抛弃的番")
+        #expect(paused.title == "没有搁置的番")
         #expect(paused.systemImage == "pause.circle")
         #expect(paused.primaryAction.title == "回到全部追番")
         #expect(paused.primaryAction.action == .selectFilter(.all))
         #expect(paused.secondaryAction?.title == "看看在看")
         #expect(paused.secondaryAction?.action == .selectFilter(.watching))
+
+        model.libraryFilter = .dropped
+        let dropped = model.libraryEmptyStateSpec()
+        #expect(dropped.title == "没有抛弃的番")
+        #expect(dropped.systemImage == "xmark.circle")
+        #expect(dropped.primaryAction.title == "回到全部追番")
+        #expect(dropped.primaryAction.action == .selectFilter(.all))
+        #expect(dropped.secondaryAction?.title == "看看在看")
+        #expect(dropped.secondaryAction?.action == .selectFilter(.watching))
 
         // Watching empty with planned items points at the wish list.
         model.library.subjects = allDemo.filter { $0.followState == .planned }

@@ -3881,6 +3881,52 @@ struct AICompanionModelTests {
         #expect(sceneOut.content.contains("02:05"))
         #expect(!sceneOut.content.contains("这一段不在附近"))
     }
+
+    @Test("get_user_library exposes paused and dropped as independent filters and counts")
+    func userLibrarySeparatesPausedAndDroppedFilters() async throws {
+        let suite = "doki.ai.library-split.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+
+        let app = AppModel(defaults: defaults, environment: .testing(credentials: InMemoryCredentialStore()))
+        app.usesFixtures = true
+        let subjects = app.library.subjects
+        #expect(subjects.count >= 3)
+        for index in app.library.subjects.indices {
+            app.library.subjects[index].followState = index == 0 ? .paused : (index == 1 ? .dropped : .watching)
+        }
+        let pausedTitle = app.library.subjects[0].title
+        let droppedTitle = app.library.subjects[1].title
+
+        let executor = AppModelAIToolExecutor(model: app)
+        let schema = try #require(executor.availableTools().first(where: { $0.name == "get_user_library" }))
+        #expect(schema.parametersSchemaJSON.contains("\"dropped\""))
+
+        let pausedOut = await executor.execute(
+            AIToolCall(id: "lf-paused", name: "get_user_library", argumentsJSON: #"{"filter":"paused","limit":20}"#),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        let pausedJSON = try #require(JSONSerialization.jsonObject(with: Data(pausedOut.content.utf8)) as? [String: Any])
+        let pausedItems = try #require(pausedJSON["items"] as? [[String: Any]])
+        #expect(pausedJSON["filter"] as? String == "paused")
+        #expect(pausedJSON["filter_title"] as? String == "搁置")
+        #expect(pausedItems.compactMap { $0["title"] as? String } == [pausedTitle])
+        let counts = try #require(pausedJSON["counts"] as? [String: Any])
+        #expect(counts["paused"] as? Int == 1)
+        #expect(counts["dropped"] as? Int == 1)
+
+        let droppedOut = await executor.execute(
+            AIToolCall(id: "lf-dropped", name: "get_user_library", argumentsJSON: #"{"filter":"dropped","limit":20}"#),
+            allowLibrary: true,
+            allowProgress: true
+        )
+        let droppedJSON = try #require(JSONSerialization.jsonObject(with: Data(droppedOut.content.utf8)) as? [String: Any])
+        let droppedItems = try #require(droppedJSON["items"] as? [[String: Any]])
+        #expect(droppedJSON["filter"] as? String == "dropped")
+        #expect(droppedJSON["filter_title"] as? String == "抛弃")
+        #expect(droppedItems.compactMap { $0["title"] as? String } == [droppedTitle])
+    }
 }
 
 private struct EmptyEditResendTransport: AIHTTPTransport {

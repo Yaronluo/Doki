@@ -192,7 +192,7 @@ struct LibraryPosterCard: View {
     }
 }
 
-/// Sort chip that sits after the six category pills. Selecting opens a native
+/// Sort chip that sits after the seven category pills. Selecting opens a native
 /// sort sheet; the chip itself stays a light capsule like the categories.
 struct LibrarySortChip: View {
     let title: String

@@ -1,8 +1,9 @@
 import XCTest
 
 /// TV-PAGES-IMPL-001: the library is a content-first page — compact header,
-/// six measured categories and a six-column poster wall. These tests drive the
-/// real remote focus, not the SwiftUI state alone.
+/// seven measured categories (搁置 and 抛弃 stay separate) and a six-column
+/// poster wall. These tests drive the real remote focus, not the SwiftUI state
+/// alone.
 @MainActor
 final class LibraryRedesignUITests: XCTestCase {
     private func launch(_ extra: [String] = [], light: Bool = false) -> XCUIApplication {
@@ -168,7 +169,8 @@ final class LibraryRedesignUITests: XCTestCase {
             ("library-filter-today", "0"),
             ("library-filter-planned", "13"),
             ("library-filter-completed", "97"),
-            ("library-filter-paused", "10"),
+            ("library-filter-paused", "7"),
+            ("library-filter-dropped", "3"),
         ]
         var previousMaxX: CGFloat = 0
         for (identifier, count) in expected {
@@ -281,12 +283,26 @@ final class LibraryRedesignUITests: XCTestCase {
         press(.right, times: 5, pause: 0.4)
         let paused = app.buttons["library-filter-paused"]
         expectFocus(paused)
-        let empty = app.buttons["library-empty"]
-        XCTAssertTrue(empty.waitForExistence(timeout: 6), "An empty category keeps a short state")
-        XCTAssertLessThan(empty.frame.height, 90, "The empty action is a pill, not a stage")
+        let pausedEmpty = app.buttons["library-empty"]
+        XCTAssertTrue(pausedEmpty.waitForExistence(timeout: 6), "An empty paused category keeps a short state")
+        XCTAssertTrue(pausedEmpty.label.contains("没有搁置的番"), "Paused empty copy stays specific: \(pausedEmpty.label)")
+        let pausedLabel = pausedEmpty.label
+        XCTAssertLessThan(pausedEmpty.frame.height, 90, "The empty action is a pill, not a stage")
         capture("library-empty-category")
+
+        // 抛弃 is its own category: focusing it must not reuse the paused state.
+        press(.right, times: 1, pause: 0.5)
+        let dropped = app.buttons["library-filter-dropped"]
+        expectFocus(dropped)
+        let droppedEmpty = app.buttons["library-empty"]
+        XCTAssertTrue(droppedEmpty.waitForExistence(timeout: 6), "An empty dropped category keeps a short state")
+        XCTAssertTrue(droppedEmpty.label.contains("没有抛弃的番"), "Dropped has its own empty copy: \(droppedEmpty.label)")
+        XCTAssertNotEqual(pausedLabel, droppedEmpty.label,
+                          "Paused and dropped must not share one merged empty state")
+        capture("library-empty-dropped-category")
+
         press(.down, times: 1, pause: 0.5)
-        expectFocus(empty)
+        expectFocus(droppedEmpty)
         XCUIRemote.shared.press(.select)
         let all = app.buttons["library-filter-all"]
         expectFocus(all, timeout: 8)

@@ -540,7 +540,7 @@ final class BrowseModelTests: XCTestCase {
 
         XCTAssertEqual(
             MacProfileLogic.orderedFilters,
-            [.watching, .all, .today, .planned, .completed, .paused]
+            [.watching, .all, .today, .planned, .completed, .paused, .dropped]
         )
         XCTAssertEqual(
             MacProfileLogic.initialFilter(current: .all, counts: [.watching: 3, .all: 10]),

@@ -569,8 +569,12 @@ final class PosterInteractionUITests: XCTestCase {
 
     func testHeroDetailsAndCategoryFocusSelection() {
         let app = launch("discover")
-        XCTAssertTrue(app.buttons["hero-primary"].waitForExistence(timeout: 15))
-        XCTAssertEqual(app.buttons["hero-primary"].label, "查看详细")
+        // A featured work with seeded progress exposes [继续第 N 话 (hero-primary)]
+        // [查看详细 (hero-detail)]; the detail pill is the explicit detail entry.
+        XCTAssertTrue(app.buttons["hero-detail"].waitForExistence(timeout: 15))
+        XCTAssertEqual(app.buttons["hero-detail"].label, "查看详细")
+        XCUIRemote.shared.press(.right)
+        Thread.sleep(forTimeInterval: 0.4)
         XCUIRemote.shared.press(.select)
         XCTAssertTrue(app.buttons["detail-follow"].waitForExistence(timeout: 10))
         capture("hero-view-details")

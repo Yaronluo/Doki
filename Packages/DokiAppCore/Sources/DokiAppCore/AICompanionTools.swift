@@ -191,15 +191,15 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             ),
             AIToolDefinition(
                 name: "get_user_library",
-                description: "读取用户在 Doki 的追番台账（在看/想看/已看/搁置/今日放送/全部），支持按番名关键词、题材标签、最低个人打分、最近观看活跃时段（week/month/year）与排序方式筛选，并返回每部的 last_activity_date（真实最近观看/标记日期）。询问“今年/本月/本周看了哪些高分番”时请传入 activity_period（或直接配合 get_watch_report）；查某声优/厂牌我看过哪些作品请直接调 get_character_or_person 或 get_studio_works 并设 only_user_watched: true。",
+                description: "读取用户在 Doki 的追番台账（在看/想看/已看/搁置/抛弃/今日放送/全部），支持按番名关键词、题材标签、最低个人打分、最近观看活跃时段（week/month/year）与排序方式筛选，并返回每部的 last_activity_date（真实最近观看/标记日期）。询问“今年/本月/本周看了哪些高分番”时请传入 activity_period（或直接配合 get_watch_report）；查某声优/厂牌我看过哪些作品请直接调 get_character_or_person 或 get_studio_works 并设 only_user_watched: true。",
                 parametersSchemaJSON: """
                 {
                   "type": "object",
                   "properties": {
                     "filter": {
                       "type": "string",
-                      "enum": ["all", "watching", "today", "planned", "completed", "paused"],
-                      "description": "台账分类，默认 watching；查用户是否看过某番或查高分打分时建议用 all 或 completed"
+                      "enum": ["all", "watching", "today", "planned", "completed", "paused", "dropped"],
+                      "description": "台账分类，默认 watching；搁置与抛弃为两个独立分类；查用户是否看过某番或查高分打分时建议用 all 或 completed"
                     },
                     "query": { "type": "string", "description": "可选，按番剧标题关键词过滤（用于查“我看过 XX 吗”）" },
                     "tags": {
@@ -1813,6 +1813,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         case "planned": .planned
         case "completed": .completed
         case "paused": .paused
+        case "dropped": .dropped
         default: .watching
         }
         let query = (args["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1881,7 +1882,8 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             "watching": model.libraryEntries(filter: .watching, sort: .activity).count,
             "completed": model.libraryEntries(filter: .completed, sort: .activity).count,
             "planned": model.libraryEntries(filter: .planned, sort: .activity).count,
-            "paused": model.libraryEntries(filter: .paused, sort: .activity).count
+            "paused": model.libraryEntries(filter: .paused, sort: .activity).count,
+            "dropped": model.libraryEntries(filter: .dropped, sort: .activity).count
         ]
 
         var items: [[String: Any]] = []

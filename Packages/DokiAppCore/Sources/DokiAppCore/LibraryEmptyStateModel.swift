@@ -186,8 +186,23 @@ public extension AppModel {
             let hasWatching = (counts[.watching] ?? 0) > 0
             return LibraryEmptyStateSpec(
                 systemImage: "pause.circle",
-                title: "没有搁置或抛弃的番",
-                message: "暂时放一放或弃掉的作品可设为「搁置 / 抛弃」，随时能在这里捡回来。",
+                title: "没有搁置的番",
+                message: "暂时放一放的作品可设为「搁置」，随时能在这里捡回来。",
+                primaryAction: backToAll,
+                secondaryAction: hasWatching
+                    ? LibraryEmptyActionSpec(
+                        title: "看看在看",
+                        systemImage: "play.circle",
+                        action: .selectFilter(.watching)
+                    )
+                    : nil
+            )
+        case .dropped:
+            let hasWatching = (counts[.watching] ?? 0) > 0
+            return LibraryEmptyStateSpec(
+                systemImage: "xmark.circle",
+                title: "没有抛弃的番",
+                message: "决定弃掉的作品可设为「抛弃」，以后也能在这里找回或重新追番。",
                 primaryAction: backToAll,
                 secondaryAction: hasWatching
                     ? LibraryEmptyActionSpec(

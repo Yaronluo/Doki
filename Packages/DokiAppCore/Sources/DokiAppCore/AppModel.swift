@@ -1957,10 +1957,11 @@ public final class AppModel {
         }
     }
 
-    /// Layout fixture: 122 works with 0/2/13/97/10 category counts, so the
+    /// Layout fixture: 122 works with 0/2/13/97/7/3 category counts, so the
     /// measured category widths are checked with three-digit numbers and a
-    /// multi-row wall. Every poster still comes from the demo artwork set, so
-    /// this proves layout only, never catalogue or account data.
+    /// multi-row wall. Paused and dropped are separate categories. Every poster
+    /// still comes from the demo artwork set, so this proves layout only, never
+    /// catalogue or account data.
     public func applyLargeLibraryFixture() {
         let base = library.subjects
         guard !base.isEmpty else { return }
@@ -1971,7 +1972,8 @@ public final class AppModel {
             if index < 2 { follow = .watching }
             else if index < 15 { follow = .planned }
             else if index < 112 { follow = .completed }
-            else { follow = .paused }
+            else if index < 119 { follow = .paused }
+            else { follow = .dropped }
             let title: String
             if index == 2 {
                 title = "雨停之前，请把这封没有寄出的信读给远方的你 第二季"

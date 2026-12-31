@@ -21,7 +21,9 @@ public extension AppModel {
         case .completed:
             return all.filter { $0.followState == .completed }
         case .paused:
-            return all.filter { $0.followState == .paused || $0.followState == .dropped }
+            return all.filter { $0.followState == .paused }
+        case .dropped:
+            return all.filter { $0.followState == .dropped }
         }
     }
 
@@ -55,13 +57,15 @@ public extension AppModel {
         var planned = 0
         var completed = 0
         var paused = 0
+        var dropped = 0
         for subject in all {
             if today.contains(subject.id) { todayCount += 1 }
             switch subject.followState {
             case .watching: watching += 1
             case .planned: planned += 1
             case .completed: completed += 1
-            case .paused, .dropped: paused += 1
+            case .paused: paused += 1
+            case .dropped: dropped += 1
             }
         }
         let counts: [LibraryFilter: Int] = [
@@ -71,6 +75,7 @@ public extension AppModel {
             .planned: planned,
             .completed: completed,
             .paused: paused,
+            .dropped: dropped,
         ]
         cachedLibraryCounts = (version, weekday, counts)
         return counts

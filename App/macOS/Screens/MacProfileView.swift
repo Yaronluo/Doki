@@ -11,7 +11,8 @@ enum MacProfileLogic {
             .today,
             .planned,
             .completed,
-            .paused
+            .paused,
+            .dropped
         ]
     }
 

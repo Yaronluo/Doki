@@ -50,6 +50,7 @@ public enum LibraryFilter: String, CaseIterable, Identifiable, Sendable {
     case planned
     case completed
     case paused
+    case dropped
 
     public var id: String { rawValue }
 
@@ -61,6 +62,7 @@ public enum LibraryFilter: String, CaseIterable, Identifiable, Sendable {
         case .planned: "想看"
         case .completed: "已看"
         case .paused: "搁置"
+        case .dropped: "抛弃"
         }
     }
 }

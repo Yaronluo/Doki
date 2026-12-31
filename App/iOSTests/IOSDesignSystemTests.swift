@@ -582,6 +582,10 @@ final class IOSDesignSystemTests: XCTestCase {
 
         XCTAssertEqual(IOSMyDokiLogic.filterChipLabel(for: .all, count: 0), "全部")
         XCTAssertEqual(IOSMyDokiLogic.filterChipLabel(for: .watching, count: 5), "在看 5")
+        XCTAssertEqual(IOSMyDokiLogic.filterChipLabel(for: .paused, count: 3), "搁置 3")
+        XCTAssertEqual(IOSMyDokiLogic.filterChipLabel(for: .dropped, count: 2), "抛弃 2")
+        XCTAssertEqual(IOSMyDokiLogic.filterChipLabel(for: .dropped, count: 0), "抛弃")
+        XCTAssertEqual(LibraryFilter.allCases.map(\.title), ["全部", "在看", "今日放送", "想看", "已看", "搁置", "抛弃"])
     }
 
     @MainActor

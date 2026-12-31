@@ -319,20 +319,23 @@ struct MacAccountView: View {
         let completed = model.libraryCounts[.completed] ?? 0
         let planned = model.libraryCounts[.planned] ?? 0
         let paused = model.libraryCounts[.paused] ?? 0
+        let dropped = model.libraryCounts[.dropped] ?? 0
         let history = model.profileLocalHistoryCount
-        let totalTracked = watching + completed + planned + paused
+        let totalTracked = watching + completed + planned + paused + dropped
 
         let watchingColor = MacDesignTokens.accent(for: scheme)
         let completedColor = MacDesignTokens.live(for: scheme)
         let plannedColor = Color.blue
         let pausedColor = Color.orange
+        let droppedColor = Color.red
         let historyColor = Color.secondary
 
         let segments: [(id: String, count: Int, color: Color)] = [
             ("watching", watching, watchingColor),
             ("completed", completed, completedColor),
             ("planned", planned, plannedColor),
-            ("paused", paused, pausedColor)
+            ("paused", paused, pausedColor),
+            ("dropped", dropped, droppedColor)
         ].filter { $0.count > 0 }
 
         let entries: [AccountStatEntry] = [
@@ -340,6 +343,7 @@ struct MacAccountView: View {
             AccountStatEntry(id: "completed", title: "已看", count: completed, dotColor: completedColor, filter: .completed),
             AccountStatEntry(id: "planned", title: "想看", count: planned, dotColor: plannedColor, filter: .planned),
             AccountStatEntry(id: "paused", title: "搁置", count: paused, dotColor: pausedColor, filter: .paused),
+            AccountStatEntry(id: "dropped", title: "抛弃", count: dropped, dotColor: droppedColor, filter: .dropped),
             AccountStatEntry(id: "history", title: "本机历史", count: history, dotColor: historyColor, filter: nil)
         ]
 
