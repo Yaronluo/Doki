@@ -445,6 +445,15 @@ struct MacSidebarView: View {
         case aiCompanion
     }
 
+    static func personaDisplayName(for persona: AIPersona) -> String {
+        let trimmed = persona.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "助手" : trimmed
+    }
+
+    private var personaDisplayName: String {
+        Self.personaDisplayName(for: aiPersona)
+    }
+
     private var selectionBinding: Binding<SidebarEntry?> {
         Binding(
             get: { isAIChatSelected ? .aiCompanion : .tab(selectedTab) },
@@ -476,8 +485,10 @@ struct MacSidebarView: View {
                     HStack(spacing: 6) {
                         if aiPersona.customAvatarData == nil && aiPersona.avatarURL == nil {
                             Label {
-                                Text("看板娘")
+                                Text(personaDisplayName)
                                     .foregroundStyle(Color.primary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
                             } icon: {
                                 Image(systemName: "sparkles")
                                     .symbolRenderingMode(.monochrome)
@@ -489,14 +500,17 @@ struct MacSidebarView: View {
                                 .overlay {
                                     Circle().strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.75)
                                 }
-                            Text("看板娘")
+                            Text(personaDisplayName)
                                 .foregroundStyle(Color.primary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                         }
                         Spacer(minLength: 0)
                         if isAIStreaming {
                             SharedAIProcessPulseDot(tint: SharedAITheme.accent, size: 5)
                         }
                     }
+                    .help(personaDisplayName)
                     .tag(SidebarEntry.aiCompanion)
                     .accessibilityIdentifier("mac-sidebar-ai")
                 }

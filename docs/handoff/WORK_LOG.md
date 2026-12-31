@@ -2,6 +2,14 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-23）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2026-12-31 · MAC-SIDEBAR-PERSONA-NAME-001 · Mac 侧栏助手入口显示当前角色名
+
+- 需求与诊断：用户反馈 Mac 侧栏入口不应继续叫「看板娘」，应显示用户为角色设置的名字；检查确认 [`MacRootView.swift`](../../App/macOS/MacRootView.swift) 的 `MacSidebarView` 两处文案均硬编码为「看板娘」，而当前 `AIPersona.name` 已可在角色设置中编辑。
+- 改动：侧栏助手入口统一读取当前 `aiPersona.name`，默认显示「Doki 酱」，编辑或切换角色后随 `AppModel.ai.activePersona` 即时刷新；显示前去除首尾空白，异常空名回退「助手」；单行尾部省略并为整行增加完整名称悬停提示。保留侧栏「助手」分组及设置、菜单中作为功能类别的「看板娘」文案。
+- 验证：`scripts/mac-lane.sh --task MAC-SIDEBAR-PERSONA-NAME-001 verify --skip-opt-in -- -only-testing:DokiMacTests/AICompanionMacTests` 通过（10/10，`runs/xctest-8f67f42a1a69.json`），含新增名称逻辑与浅/深色侧栏快照用例；实看 `.local/artifacts/MAC-SIDEBAR-PERSONA-NAME-001/screens/mac-final/mac-sidebar-persona-default-light.png`（默认「Doki 酱」）与 `mac-sidebar-persona-long-dark.png`（长名称省略且不撑开侧栏）。
+- 本机安装：按用户要求执行 `scripts/mac-lane.sh --task MAC-SIDEBAR-PERSONA-NAME-001 install-personal`，构建 `DokiMacApp` Personal（增量 `-O`）并原子覆盖安装至 `~/Applications/Doki.app`（111M）；`codesign --verify --deep --strict` 通过，安装包与构建产物主二进制 SHA-256 一致；启动安装版后经 `cua-driver` 实看侧栏助手入口显示本机当前角色名「平泽唯」（`screens/installed/mac-installed-sidebar.png`，`runs/cua-260816e23928.json`）。
+- 规范同步：更新 `PROJECT_SPEC` 与 `CURRENT_STATE` 中 Mac 侧栏助手入口描述。
+
 ## 2026-12-31 · LIBRARY-PAUSED-DROPPED-SPLIT-001 · 我的追番将「搁置」与「抛弃」拆分为独立分类（ADR-310）
 
 - 需求与诊断：用户截图显示「我的追番」筛选条只有「搁置 10」，已抛弃作品被混进同一栏目；核对共享模型确认 `LibraryFilter.paused` 同时过滤 `.paused || .dropped`、`libraryCounts[.paused]` 将两者相加，且卡片 `statusLine` 在「已看 N 话」分支把抛弃误标为「搁置 · 已看 …」。

@@ -23,6 +23,66 @@ final class AICompanionMacTests: XCTestCase {
         XCTAssertEqual(MacSettingsTab.ai.title, "看板娘")
     }
 
+    func testSidebarPersonaDisplayNameUsesCurrentPersonaName() {
+        XCTAssertEqual(MacSidebarView.personaDisplayName(for: .dokiDefault), "Doki 酱")
+
+        var custom = AIPersona.dokiDefault
+        custom.name = "  芙莉莲  "
+        XCTAssertEqual(MacSidebarView.personaDisplayName(for: custom), "芙莉莲")
+
+        custom.name = " \n\t "
+        XCTAssertEqual(MacSidebarView.personaDisplayName(for: custom), "助手")
+    }
+
+    func testSidebarPersonaNameRendersLightAndDark() async throws {
+        var longNamePersona = AIPersona.dokiDefault
+        longNamePersona.name = "这是一个非常非常长的角色名称用于验证侧栏省略显示"
+
+        let configurations: [(ColorScheme, AIPersona, String)] = [
+            (.light, .dokiDefault, "mac-sidebar-persona-default-light"),
+            (.dark, longNamePersona, "mac-sidebar-persona-long-dark")
+        ]
+
+        for (scheme, persona, name) in configurations {
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 206, height: 560),
+                styleMask: [.titled, .fullSizeContentView],
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+
+            let root = MacSidebarView(
+                selectedTab: .discover,
+                aiPersona: persona,
+                onSelect: { _ in },
+                onSelectAIChat: {}
+            )
+            .frame(width: 206, height: 560)
+            .environment(\.colorScheme, scheme)
+
+            let view = NSHostingView(rootView: root)
+            window.contentView = view
+            window.orderBack(nil)
+            defer { window.close() }
+
+            try await Task.sleep(for: .milliseconds(200))
+            view.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            XCTAssertFalse(data.isEmpty)
+
+            let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+
     func testAICompanionHostStateTransitionsCleanly() {
         let host = MacAICompanionHostState()
         XCTAssertFalse(host.isShowingMainChat)
