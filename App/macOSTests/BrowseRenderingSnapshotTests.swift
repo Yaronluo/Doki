@@ -527,10 +527,13 @@ final class BrowseRenderingSnapshotTests: XCTestCase {
         XCTAssertEqual(MacRootView.normalizedSidebarTab(.settings), .discover)
 
         XCTAssertEqual(MacRootView.macSidebarTitle(for: .calendar), "放送")
-        XCTAssertEqual(MacRootView.macSidebarSystemImage(for: .discover, selected: false), "sparkles")
-        XCTAssertEqual(MacRootView.macSidebarSystemImage(for: .discover, selected: true), "sparkles")
-        XCTAssertEqual(MacRootView.macSidebarSystemImage(for: .catalog, selected: false), "square.grid.2x2")
-        XCTAssertEqual(MacRootView.macSidebarSystemImage(for: .catalog, selected: true), "square.grid.2x2.fill")
+        XCTAssertEqual(MacRootView.macSidebarSystemImage(for: .discover, selected: false), "safari")
+        XCTAssertEqual(MacRootView.macSidebarSystemImage(for: .discover, selected: true), "safari.fill")
+        XCTAssertEqual(MacRootView.macSidebarSystemImage(for: .catalog, selected: false), "square.stack.3d.up")
+        XCTAssertEqual(MacRootView.macSidebarSystemImage(for: .catalog, selected: true), "square.stack.3d.up.fill")
+        XCTAssertEqual(MacRootView.macSidebarSystemImage(for: .calendar, selected: false), "calendar")
+        XCTAssertEqual(MacRootView.macSidebarSystemImage(for: .calendar, selected: true), "calendar.badge.clock")
+        XCTAssertEqual(MacRootView.macSidebarSystemImage(for: .search, selected: false), "magnifyingglass")
         XCTAssertEqual(MacRootView.macSidebarSystemImage(for: .profile, selected: false), "person.crop.circle")
         XCTAssertEqual(MacRootView.macSidebarSystemImage(for: .profile, selected: true), "person.crop.circle.fill")
 

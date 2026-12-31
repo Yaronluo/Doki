@@ -2,6 +2,20 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-23）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2026-12-31 · MAC-DISCOVER-TYPO-SIDEBAR-001 · macOS 发现页 Hero 排印精修、全站中性灰侧栏选中态与精致图标悬停动效
+
+- 需求与诊断：用户反馈三处观感瑕疵：① Hero 元信息与简介文字样式扁平拥挤、缺乏高级感（11pt 拼接斜杠行 + 500pt 宽密排 12pt 段落）；② 窗口聚焦时侧栏选中态仍弹出亮粉色（`List(selection:)` 回落窗口 `.tint`）；③ 侧栏单色线条图标略显平淡且缺少鼠标悬停微动效。
+- 改动（[`MacDiscoverView.swift`](../../App/macOS/Screens/MacDiscoverView.swift)、[`MacRootView.swift`](../../App/macOS/MacRootView.swift)、[`BrowseRenderingSnapshotTests.swift`](../../App/macOSTests/BrowseRenderingSnapshotTests.swift)）：
+  - **Hero 电影级排印**：新增 `MacHeroMetadataRow`（圆角细描边年份徽标 + 低透中点分隔题材 + 细竖线 + 等宽话数），简介升至 `13.5pt`、字距 `0.25`、行距 `4.5pt`、`maxWidth: 440` 最佳字幕阅读行宽与柔和 `radius: 8` 阴影。
+  - **全站中性灰玻璃侧栏 + 精致图标与悬停动效**：保留原生 `List.listStyle(.sidebar)` 玻璃骨架，将导航行升级为 `MacSidebarNavRow` / `MacSidebarAINavRow`，全站选中态统一中性半透灰胶囊 + 极细高光描边（无论聚焦/失焦、发现页/其他页、浅/深色均无粉色）；图标升级为 `.hierarchical` 双层景深 SF Symbols（`safari`/`safari.fill`、`square.stack.3d.up`/`fill`、`calendar`/`calendar.badge.clock`、`magnifyingglass`、`person.crop.circle`/`fill`），鼠标悬停触发各图标专属原生 `.symbolEffect`（`.wiggle`/`.bounce.up.byLayer`）+ 轻量位移动效及助手头像俏皮轻旋缩放（严格遵守 `dokiReduceMotion`）。
+- 验证：`scripts/mac-lane.sh --task MAC-DISCOVER-TYPO-SIDEBAR-001 verify --skip-opt-in -- -only-testing:DokiMacTests/BrowseModelTests -only-testing:DokiMacTests/BrowseRenderingSnapshotTests -only-testing:DokiMacTests/AICompanionMacTests` **42/42** 全绿（`runs/xctest-ed56aa2f5081.json`）；`cua-driver` 后台驱动真实联网 Debug `Doki.app`（非 fixture）实看 `live-typo-sidebar-discover.png`、`live-typo-sidebar-catalog.png` 及离屏快照 `sidebar-discover-dark.png`、`sidebar-catalog-light.png` 全部通过。
+
+## 2026-12-31 · MAC-DISCOVER-HERO-STAGE-001 · macOS 发现页顶部 Hero 占屏比与画幅呼吸感精修
+
+- 需求与诊断：用户对比实机截图反馈发现页顶部横幅占屏空间偏小、不够大气；实测定位四项叠加原因：① `MacDetailPane` 仅测量安全区高度（漏算 ~52pt 顶栏）且带 40pt 死区，导致 800–900pt 常见窗口滞留在默认 780pt；② `MacDiscoverMetrics.heroHeight` 采用 68% 且 620pt 硬上限偏矮；③ Hero 与首行货架间距（32pt）+ 分页点下距（12pt）形成约 52pt 纯色空带；④ Hero 底缘 `.mask` 从 54% 即开始衰减且 CoreImage 柔焦偏高，削弱上方剧照存在感。
+- 改动（[`MacRootView.swift`](../../App/macOS/MacRootView.swift)、[`MacDiscoverView.swift`](../../App/macOS/Screens/MacDiscoverView.swift)、[`BrowseModelTests.swift`](../../App/macOSTests/BrowseModelTests.swift)）：`MacDetailPane` 改为测量含 `safeAreaInsets.top` 的全视口高度、首帧立即生效并降为 16pt/140ms 防抖；`MacDiscoverMetrics.heroHeight` 提升为 72% 全视口（`480–760pt`）；Hero 与货架改由 `VStack(spacing: 14)` 衔接并收紧分页点/文案底距，消除底部纯色空带；`.mask` 下移至 66% 起渐隐、`MacHeroBackdropRenderer` 柔焦下移至底部 36% 并微调大窗标题 Logo 尺寸（`92pt`）。
+- 验证：`scripts/mac-lane.sh --task MAC-DISCOVER-HERO-STAGE-001 verify --skip-opt-in -- -only-testing:DokiMacTests/BrowseModelTests -only-testing:DokiMacTests/BrowseRenderingSnapshotTests` **32/32** 全绿（`runs/xctest-403be3f6698d.json`）；`cua-driver` 后台启动真实联网 Debug `Doki.app`（非 fixture）实看 `live-discover-hero-1365x904.png` 与 `live-discover-hero-compact-1020x680.png`，Hero 稳占视口约 72%，上方人物画幅舒展、底缘无缝融色且首行「继续观看」自然探头。
+
 ## 2026-12-31 · MAC-DISCOVER-CINEMA-001 · macOS 发现页常驻宝石深彩影院画布、侧栏透色与货架全面精修（ADR-311）
 
 - 需求与诊断：对比参考影音应用及自家 iPhone 发现页，定位旧版 macOS 发现页显普通的五项根因：① 浅色模式下 `#F5F5F7` 白底 + 260pt 乳白渐变雾严重破坏高亮二次元剧照与 Logo 层次；② 侧栏与主画布色温割裂且缺全窗包裹感；③ 58% Hero 视口偏扁，首屏拥挤；④ 文案/操作区三套材质拼凑且缺鼠标翻页箭头；⑤ 海报右上黑底评分贴片、小圆角、`MacTopTenCard` 忽略 `numberFill()` 与横滑轨缺桌面翻页钮。

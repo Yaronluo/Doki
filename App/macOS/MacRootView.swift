@@ -133,9 +133,9 @@ struct MacRootView: View {
 
     static func macSidebarSystemImage(for tab: AppTab, selected: Bool) -> String {
         switch tab {
-        case .discover: "sparkles"
-        case .catalog: selected ? "square.grid.2x2.fill" : "square.grid.2x2"
-        case .calendar: "calendar"
+        case .discover: selected ? "safari.fill" : "safari"
+        case .catalog: selected ? "square.stack.3d.up.fill" : "square.stack.3d.up"
+        case .calendar: selected ? "calendar.badge.clock" : "calendar"
         case .search: "magnifyingglass"
         case .profile: selected ? "person.crop.circle.fill" : "person.crop.circle"
         default: tab.systemImage
@@ -448,11 +448,6 @@ struct MacSidebarView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
 
-    private enum SidebarEntry: Hashable {
-        case tab(AppTab)
-        case aiCompanion
-    }
-
     static func personaDisplayName(for persona: AIPersona) -> String {
         let trimmed = persona.name.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "助手" : trimmed
@@ -462,71 +457,51 @@ struct MacSidebarView: View {
         Self.personaDisplayName(for: aiPersona)
     }
 
-    private var selectionBinding: Binding<SidebarEntry?> {
-        Binding(
-            get: { isAIChatSelected ? .aiCompanion : .tab(selectedTab) },
-            set: { newValue in
-                guard let newValue else { return }
-                switch newValue {
-                case .tab(let tab):
-                    if isAIChatSelected || tab != selectedTab {
-                        onSelect(tab)
-                    }
-                case .aiCompanion:
-                    onSelectAIChat?()
-                }
-            }
-        )
-    }
-
     var body: some View {
-        List(selection: selectionBinding) {
+        List {
             Section("浏览") {
                 ForEach(MacRootView.macBrowseTabs, id: \.self) { tab in
-                    sidebarLabel(for: tab)
-                        .tag(SidebarEntry.tab(tab))
-                        .accessibilityIdentifier("mac-sidebar-\(tab.rawValue)")
+                    MacSidebarNavRow(
+                        tab: tab,
+                        isSelected: !isAIChatSelected && selectedTab == tab,
+                        action: {
+                            if isAIChatSelected || tab != selectedTab {
+                                onSelect(tab)
+                            }
+                        }
+                    )
+                    .listRowInsets(EdgeInsets(top: 1.5, leading: 6, bottom: 1.5, trailing: 6))
+                    .listRowBackground(Color.clear)
+                    .accessibilityIdentifier("mac-sidebar-\(tab.rawValue)")
                 }
             }
-            if onSelectAIChat != nil {
+            if let onSelectAIChat {
                 Section("助手") {
-                    HStack(spacing: 6) {
-                        if aiPersona.customAvatarData == nil && aiPersona.avatarURL == nil {
-                            Label {
-                                Text(personaDisplayName)
-                                    .foregroundStyle(Color.primary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                            } icon: {
-                                Image(systemName: "sparkles")
-                                    .symbolRenderingMode(.monochrome)
-                                    .foregroundStyle(MacSidebarPalette.iconAccent)
-                            }
-                            .labelStyle(.titleAndIcon)
-                        } else {
-                            SharedAIAvatar(persona: aiPersona, size: 18)
-                                .overlay {
-                                    Circle().strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.75)
-                                }
-                            Text(personaDisplayName)
-                                .foregroundStyle(Color.primary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                        Spacer(minLength: 0)
-                        if isAIStreaming {
-                            SharedAIProcessPulseDot(tint: SharedAITheme.accent, size: 5)
-                        }
-                    }
-                    .help(personaDisplayName)
-                    .tag(SidebarEntry.aiCompanion)
+                    MacSidebarAINavRow(
+                        persona: aiPersona,
+                        displayName: personaDisplayName,
+                        isSelected: isAIChatSelected,
+                        isStreaming: isAIStreaming,
+                        action: onSelectAIChat
+                    )
+                    .listRowInsets(EdgeInsets(top: 1.5, leading: 6, bottom: 1.5, trailing: 6))
+                    .listRowBackground(Color.clear)
                     .accessibilityIdentifier("mac-sidebar-ai")
                 }
             }
             Section("个人") {
-                sidebarLabel(for: .profile)
-                    .tag(SidebarEntry.tab(.profile))
-                    .accessibilityIdentifier("mac-sidebar-profile")
+                MacSidebarNavRow(
+                    tab: .profile,
+                    isSelected: !isAIChatSelected && selectedTab == .profile,
+                    action: {
+                        if isAIChatSelected || selectedTab != .profile {
+                            onSelect(.profile)
+                        }
+                    }
+                )
+                .listRowInsets(EdgeInsets(top: 1.5, leading: 6, bottom: 1.5, trailing: 6))
+                .listRowBackground(Color.clear)
+                .accessibilityIdentifier("mac-sidebar-profile")
             }
             if let schedule, !schedule.items.isEmpty, let onOpenSubject {
                 Section(schedule.sectionTitle) {
@@ -539,14 +514,6 @@ struct MacSidebarView: View {
             }
         }
         .listStyle(.sidebar)
-        .tint(
-            isCinemaDiscoverActive
-                ? Color.primary.opacity(scheme == .dark ? 0.22 : 0.14)
-                : MacSidebarPalette.iconAccent
-        )
-        .transaction { transaction in
-            transaction.animation = nil
-        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let footer, let onTapAccount {
                 MacSidebarAccountCapsule(
@@ -560,21 +527,243 @@ struct MacSidebarView: View {
         .navigationSplitViewColumnWidth(min: 186, ideal: 206, max: 248)
         .navigationTitle("Doki")
     }
+}
 
-    private func sidebarLabel(for tab: AppTab) -> some View {
-        Label {
-            Text(MacRootView.macSidebarTitle(for: tab))
-                .foregroundStyle(Color.primary)
-        } icon: {
-            Image(systemName: MacRootView.macSidebarSystemImage(for: tab, selected: selectedTab == tab))
-                .symbolRenderingMode(.monochrome)
-                .foregroundStyle(
-                    isCinemaDiscoverActive
-                        ? Color.primary.opacity(selectedTab == tab ? 0.94 : 0.72)
-                        : MacSidebarPalette.iconAccent
-                )
+private struct MacSidebarNavButtonStyle: ButtonStyle {
+    @Environment(\.dokiReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1.0)
+            .opacity(configuration.isPressed ? 0.86 : 1.0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+/// Refined sidebar navigation row: neutral gray glass selection pill (never pink
+/// even when the window is focused), hierarchical SF Symbol depth, and tailored
+/// SF Symbol hover micro-animations that respect Reduce Motion.
+private struct MacSidebarNavRow: View {
+    let tab: AppTab
+    let isSelected: Bool
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dokiReduceMotion) private var reduceMotion
+    @State private var hovering = false
+    @State private var hoverTick = 0
+
+    private var title: String {
+        MacRootView.macSidebarTitle(for: tab)
+    }
+
+    private var symbolName: String {
+        MacRootView.macSidebarSystemImage(for: tab, selected: isSelected)
+    }
+
+    private var pillFill: Color {
+        if isSelected {
+            return Color.primary.opacity(scheme == .dark ? 0.165 : 0.115)
         }
-        .labelStyle(.titleAndIcon)
+        if hovering {
+            return Color.primary.opacity(scheme == .dark ? 0.085 : 0.055)
+        }
+        return .clear
+    }
+
+    private var pillStroke: Color {
+        guard isSelected else { return .clear }
+        return scheme == .dark ? Color.white.opacity(0.13) : Color.primary.opacity(0.08)
+    }
+
+    private var iconForeground: Color {
+        if isSelected {
+            return Color.primary.opacity(0.96)
+        }
+        return Color.primary.opacity(hovering ? 0.92 : 0.68)
+    }
+
+    private var labelForeground: Color {
+        if isSelected {
+            return Color.primary
+        }
+        return Color.primary.opacity(hovering ? 0.96 : 0.82)
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+        Button(action: action) {
+            HStack(spacing: 9) {
+                animatedIcon
+                    .frame(width: 20, height: 20)
+
+                Text(title)
+                    .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(labelForeground)
+                    .lineLimit(1)
+                    .offset(x: hovering && !isSelected && !reduceMotion ? 1.5 : 0)
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6.5)
+            .background(pillFill, in: shape)
+            .overlay {
+                shape.strokeBorder(pillStroke, lineWidth: 0.6)
+            }
+            .contentShape(shape)
+        }
+        .buttonStyle(MacSidebarNavButtonStyle())
+        .onHover { inside in
+            if inside && !hovering && !reduceMotion {
+                hoverTick &+= 1
+            }
+            if reduceMotion {
+                hovering = inside
+            } else {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+                    hovering = inside
+                }
+            }
+        }
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    @ViewBuilder
+    private var animatedIcon: some View {
+        let base = Image(systemName: symbolName)
+            .font(.system(size: 14.5, weight: isSelected ? .semibold : .medium))
+            .symbolRenderingMode(.hierarchical)
+            .foregroundStyle(iconForeground)
+            .contentTransition(.symbolEffect(.replace.offUp))
+
+        if reduceMotion {
+            base
+        } else {
+            switch tab {
+            case .discover:
+                base
+                    .symbolEffect(.wiggle.clockwise.byLayer, value: hoverTick)
+                    .scaleEffect(hovering ? 1.07 : 1.0)
+            case .catalog:
+                base
+                    .symbolEffect(.bounce.up.byLayer, value: hoverTick)
+                    .scaleEffect(hovering ? 1.05 : 1.0)
+            case .calendar:
+                base
+                    .symbolEffect(.wiggle.byLayer, value: hoverTick)
+                    .scaleEffect(hovering ? 1.06 : 1.0)
+            case .search:
+                base
+                    .symbolEffect(.bounce.byLayer, value: hoverTick)
+                    .scaleEffect(hovering ? 1.08 : 1.0)
+            default:
+                base
+                    .symbolEffect(.bounce.byLayer, value: hoverTick)
+                    .scaleEffect(hovering ? 1.06 : 1.0)
+            }
+        }
+    }
+}
+
+private struct MacSidebarAINavRow: View {
+    let persona: AIPersona
+    let displayName: String
+    let isSelected: Bool
+    let isStreaming: Bool
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dokiReduceMotion) private var reduceMotion
+    @State private var hovering = false
+    @State private var hoverTick = 0
+
+    private var pillFill: Color {
+        if isSelected {
+            return Color.primary.opacity(scheme == .dark ? 0.165 : 0.115)
+        }
+        if hovering {
+            return Color.primary.opacity(scheme == .dark ? 0.085 : 0.055)
+        }
+        return .clear
+    }
+
+    private var pillStroke: Color {
+        guard isSelected else { return .clear }
+        return scheme == .dark ? Color.white.opacity(0.13) : Color.primary.opacity(0.08)
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Group {
+                    if persona.customAvatarData == nil && persona.avatarURL == nil {
+                        let sparkle = Image(systemName: "sparkles")
+                            .font(.system(size: 14.5, weight: isSelected ? .semibold : .medium))
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(Color.primary.opacity(isSelected ? 0.96 : (hovering ? 0.92 : 0.68)))
+                        if reduceMotion {
+                            sparkle
+                        } else {
+                            sparkle
+                                .symbolEffect(.bounce.byLayer, value: hoverTick)
+                                .scaleEffect(hovering ? 1.08 : 1.0)
+                        }
+                    } else {
+                        SharedAIAvatar(persona: persona, size: 20)
+                            .overlay {
+                                Circle()
+                                    .strokeBorder(
+                                        Color.primary.opacity(hovering || isSelected ? 0.28 : 0.16),
+                                        lineWidth: 0.75
+                                    )
+                            }
+                            .shadow(color: .black.opacity(hovering ? 0.20 : 0.08), radius: hovering ? 4 : 2, y: 1)
+                            .scaleEffect(hovering && !reduceMotion ? 1.10 : 1.0)
+                            .rotationEffect(.degrees(hovering && !reduceMotion ? -6 : 0))
+                    }
+                }
+                .frame(width: 20, height: 20)
+
+                Text(displayName)
+                    .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(hovering ? 0.96 : 0.82))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .offset(x: hovering && !isSelected && !reduceMotion ? 1.5 : 0)
+
+                Spacer(minLength: 0)
+
+                if isStreaming {
+                    SharedAIProcessPulseDot(tint: SharedAITheme.accent, size: 5)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6.5)
+            .background(pillFill, in: shape)
+            .overlay {
+                shape.strokeBorder(pillStroke, lineWidth: 0.6)
+            }
+            .contentShape(shape)
+        }
+        .buttonStyle(MacSidebarNavButtonStyle())
+        .onHover { inside in
+            if inside && !hovering && !reduceMotion {
+                hoverTick &+= 1
+            }
+            if reduceMotion {
+                hovering = inside
+            } else {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.74)) {
+                    hovering = inside
+                }
+            }
+        }
+        .help(displayName)
+        .accessibilityLabel(displayName)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -874,6 +1063,7 @@ private struct MacDetailPane: View {
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @Environment(\.dokiReduceMotion) private var reduceMotion
     @State private var detailSize: CGSize = CGSize(width: 1200, height: 780)
+    @State private var hasMeasuredDetailSize = false
     @State private var detailSizeDebounceTask: Task<Void, Never>?
 
     private var activeTab: AppTab {
@@ -976,15 +1166,23 @@ private struct MacDetailPane: View {
                 : Color(nsColor: .windowBackgroundColor)
         )
         .onGeometryChange(for: CGSize.self) { proxy in
-            proxy.size
+            CGSize(
+                width: proxy.size.width,
+                height: proxy.size.height + proxy.safeAreaInsets.top
+            )
         } action: { newSize in
             guard newSize.width > 100, newSize.height > 100 else { return }
+            if !hasMeasuredDetailSize {
+                hasMeasuredDetailSize = true
+                detailSize = newSize
+                return
+            }
             let deltaW = abs(detailSize.width - newSize.width)
             let deltaH = abs(detailSize.height - newSize.height)
-            guard deltaW >= 40 || deltaH >= 40 else { return }
+            guard deltaW >= 16 || deltaH >= 16 else { return }
             detailSizeDebounceTask?.cancel()
             detailSizeDebounceTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(220))
+                try? await Task.sleep(for: .milliseconds(140))
                 guard !Task.isCancelled else { return }
                 detailSize = newSize
             }

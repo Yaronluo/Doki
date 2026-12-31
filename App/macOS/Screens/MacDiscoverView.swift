@@ -11,7 +11,7 @@ import DokiAppCore
 /// proportions and Hero copy lines stay deterministic and unit-testable.
 enum MacDiscoverMetrics {
     static func heroHeight(for viewportHeight: CGFloat) -> CGFloat {
-        min(max((viewportHeight * 0.68).rounded(), 460), 620)
+        min(max((viewportHeight * 0.72).rounded(), 480), 760)
     }
 
     static func posterCardWidth(for viewportWidth: CGFloat) -> CGFloat {
@@ -90,18 +90,18 @@ actor MacHeroBackdropRenderer {
             .cropped(to: bounds)
 
         // CoreImage origin is bottom-left. Keep top & right crisp (white mask =
-        // sharp foreground), feather softly into bokeh across the bottom 38%
+        // sharp foreground), feather softly into bokeh across the bottom 36%
         // and bottom-left editorial copy zone (black mask = blurred backdrop).
         let verticalMask = linearMask(
             in: bounds,
-            point0: CGPoint(x: bounds.midX, y: bounds.minY + bounds.height * 0.44),
-            point1: CGPoint(x: bounds.midX, y: bounds.minY + bounds.height * 0.14)
+            point0: CGPoint(x: bounds.midX, y: bounds.minY + bounds.height * 0.36),
+            point1: CGPoint(x: bounds.midX, y: bounds.minY + bounds.height * 0.10)
         )
         let cornerMask = radialMask(
             in: bounds,
-            center: CGPoint(x: bounds.minX + bounds.width * 0.16, y: bounds.minY + bounds.height * 0.24),
-            innerRadius: bounds.width * 0.12,
-            outerRadius: bounds.width * 0.48
+            center: CGPoint(x: bounds.minX + bounds.width * 0.16, y: bounds.minY + bounds.height * 0.20),
+            innerRadius: bounds.width * 0.11,
+            outerRadius: bounds.width * 0.44
         )
         let combinedMask = multiply(verticalMask, cornerMask, in: bounds)
         let composite = blend(base, over: blurred, mask: combinedMask)
@@ -174,8 +174,8 @@ actor MacHeroBackdropRenderer {
 
 /// Flagship macOS Discover view: always-immersive jewel-tone cinema canvas
 /// aligned with iPhone Discover, macOS 26 `.backgroundExtensionEffect()` sidebar
-/// light bleed, 68% viewport optical-bokeh Hero stage with hover peek pager and
-/// Liquid Glass controls, clean large-radius shelves, and hover-paginated rails.
+/// light bleed, 72% full-viewport optical-bokeh Hero stage with hover peek pager
+/// and Liquid Glass controls, and clean large-radius shelves.
 struct MacDiscoverView: View {
     @Bindable var model: AppModel
     var viewportSize: CGSize = CGSize(width: 1200, height: 780)
@@ -299,10 +299,11 @@ struct MacDiscoverView: View {
 
     private var discoverContent: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 32) {
+            VStack(alignment: .leading, spacing: 14) {
                 heroSection
 
-                continueWatchingSection
+                LazyVStack(alignment: .leading, spacing: 32) {
+                    continueWatchingSection
 
                 if sectionVisible(.popularTopTen) {
                     popularSection
@@ -353,7 +354,8 @@ struct MacDiscoverView: View {
                     .accessibilityIdentifier("discover-curation-loading")
                 }
 
-                discoverFooterSection
+                    discoverFooterSection
+                }
             }
             .padding(.bottom, 52)
         }
@@ -1162,7 +1164,7 @@ private struct MacHeroPageIndicator: View {
         .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.84), value: activeIndex)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hoveredIndex)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: peekIndex)
-        .padding(.bottom, 12)
+        .padding(.bottom, 6)
         .onDisappear {
             peekTask?.cancel()
             peekTask = nil
@@ -1513,7 +1515,7 @@ private struct MacHeroCopyContent: View {
         let followTitle = hasCollection ? followState.title : "追番"
         let metadataLine = MacDiscoverMetrics.heroMetadataLine(for: featured)
 
-        VStack(alignment: .leading, spacing: 11) {
+        VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 8) {
                 if let badge = model.discoverHeroBadge(for: featured.id) {
                     HStack(spacing: 6) {
@@ -1526,16 +1528,16 @@ private struct MacHeroCopyContent: View {
                             .tracking(0.6)
                             .foregroundStyle(.white.opacity(0.92))
                     }
-                    .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
+                    .shadow(color: .black.opacity(0.42), radius: 6, y: 1)
                 }
 
                 DokiTitleArtwork(
                     subject: featured,
-                    width: 420,
-                    height: heroHeight < 500 ? 72 : 86,
+                    width: 440,
+                    height: heroHeight < 520 ? 74 : 92,
                     resolutionGraceMilliseconds: 0,
                     alignment: .bottomLeading,
-                    fallbackFontSize: heroHeight < 500 ? 36 : 40,
+                    fallbackFontSize: heroHeight < 520 ? 36 : 44,
                     fallbackFontWeight: .heavy,
                     fallbackColor: .white
                 )
@@ -1548,35 +1550,34 @@ private struct MacHeroCopyContent: View {
             )
             .animation(beat1Animation, value: revealed)
 
-            VStack(alignment: .leading, spacing: 10) {
-                if !metadataLine.isEmpty {
-                    Text(metadataLine)
-                        .font(.subheadline.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.90))
-                        .lineLimit(1)
-                        .shadow(color: .black.opacity(0.42), radius: 4, y: 1)
-                }
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !metadataLine.isEmpty {
+                        MacHeroMetadataRow(subject: featured, accessibilityText: metadataLine)
+                    }
 
-                Group {
-                    if model.isSynopsisResolving(for: featured) {
-                        DokiSynopsisSkeleton()
-                            .frame(maxWidth: 500, alignment: .leading)
-                            .transition(.opacity)
-                    } else {
-                        let synopsis = model.displaySynopsis(for: featured)
-                        if !synopsis.isEmpty {
-                            Text(synopsis)
-                                .font(.callout)
-                                .foregroundStyle(.white.opacity(0.80))
-                                .lineSpacing(2)
-                                .lineLimit(2)
-                                .frame(maxWidth: 500, alignment: .leading)
-                                .shadow(color: .black.opacity(0.42), radius: 4, y: 1)
+                    Group {
+                        if model.isSynopsisResolving(for: featured) {
+                            DokiSynopsisSkeleton()
+                                .frame(maxWidth: 440, alignment: .leading)
                                 .transition(.opacity)
+                        } else {
+                            let synopsis = model.displaySynopsis(for: featured)
+                            if !synopsis.isEmpty {
+                                Text(synopsis)
+                                    .font(.system(size: 13.5, weight: .regular))
+                                    .tracking(0.25)
+                                    .foregroundStyle(.white.opacity(0.84))
+                                    .lineSpacing(4.5)
+                                    .lineLimit(2)
+                                    .frame(maxWidth: 440, alignment: .leading)
+                                    .shadow(color: .black.opacity(0.36), radius: 8, y: 2)
+                                    .transition(.opacity)
+                            }
                         }
                     }
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: model.isSynopsisResolving(for: featured))
                 }
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: model.isSynopsisResolving(for: featured))
 
                 // Compact cinema rating & status capsule (inspired by Yingxia)
                 let subjectRank = featured.statistics?.rank
@@ -1682,7 +1683,7 @@ private struct MacHeroCopyContent: View {
                         .accessibilityLabel("查看番剧详情")
                     }
                 }
-                .padding(.top, 4)
+                .padding(.top, 2)
             }
             .opacity(revealed ? 1 : 0)
             .offset(
@@ -1691,10 +1692,10 @@ private struct MacHeroCopyContent: View {
             )
             .animation(beat2Animation, value: revealed)
         }
-        .frame(maxWidth: 540, alignment: .leading)
+        .frame(maxWidth: 520, alignment: .leading)
         .padding(.leading, MacDesignTokens.horizontalInset)
         .padding(.trailing, MacDesignTokens.horizontalInset)
-        .padding(.bottom, 42)
+        .padding(.bottom, 36)
         .padding(.top, 56)
         .task(id: sequence) {
             guard sequence > 0, !revealed else { return }
@@ -1706,6 +1707,71 @@ private struct MacHeroCopyContent: View {
             guard model.needsChineseSynopsis(for: featured) else { return }
             await model.enrichSubjectMetadataIfNeeded(featured.id)
         }
+    }
+}
+
+/// Editorial cinema metadata row: refined hairline year badge + dot-spaced genres
+/// + subtle vertical divider + monospaced episode count, replacing raw slash text.
+private struct MacHeroMetadataRow: View {
+    let subject: Subject
+    let accessibilityText: String
+
+    private var genres: [String] {
+        Array(subject.genres.prefix(3))
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if subject.year > 0 {
+                Text(String(subject.year))
+                    .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                    .tracking(0.3)
+                    .foregroundStyle(.white.opacity(0.92))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                            .fill(Color.white.opacity(0.11))
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.30), lineWidth: 0.65)
+                    }
+            }
+
+            if !genres.isEmpty {
+                HStack(spacing: 5) {
+                    ForEach(Array(genres.enumerated()), id: \.offset) { idx, genre in
+                        if idx > 0 {
+                            Text("·")
+                                .font(.system(size: 12.5, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.38))
+                        }
+                        Text(genre)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .tracking(0.35)
+                            .foregroundStyle(.white.opacity(0.90))
+                    }
+                }
+                .lineLimit(1)
+            }
+
+            if subject.totalEpisodes > 0 {
+                if subject.year > 0 || !genres.isEmpty {
+                    Rectangle()
+                        .fill(Color.white.opacity(0.28))
+                        .frame(width: 1, height: 10)
+                }
+                Text("全 \(subject.totalEpisodes) 话")
+                    .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                    .tracking(0.25)
+                    .foregroundStyle(.white.opacity(0.76))
+                    .lineLimit(1)
+            }
+        }
+        .shadow(color: .black.opacity(0.34), radius: 6, y: 1.5)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText)
     }
 }
 
@@ -2060,9 +2126,9 @@ private struct MacHeroArtworkStage: View {
             LinearGradient(
                 stops: [
                     .init(color: .black, location: 0.00),
-                    .init(color: .black, location: 0.54),
-                    .init(color: .black.opacity(0.78), location: 0.72),
-                    .init(color: .black.opacity(0.28), location: 0.88),
+                    .init(color: .black, location: 0.66),
+                    .init(color: .black.opacity(0.82), location: 0.80),
+                    .init(color: .black.opacity(0.32), location: 0.92),
                     .init(color: .clear, location: 1.00)
                 ],
                 startPoint: .top,

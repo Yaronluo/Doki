@@ -125,9 +125,10 @@ final class BrowseModelTests: XCTestCase {
 
     @MainActor
     func testMacDiscoverMetricsHeroHeightAndMetadataLine() {
-        XCTAssertEqual(MacDiscoverMetrics.heroHeight(for: 620), 460)
-        XCTAssertEqual(MacDiscoverMetrics.heroHeight(for: 780), 530)
-        XCTAssertEqual(MacDiscoverMetrics.heroHeight(for: 1080), 620)
+        XCTAssertEqual(MacDiscoverMetrics.heroHeight(for: 620), 480)
+        XCTAssertEqual(MacDiscoverMetrics.heroHeight(for: 780), 562)
+        XCTAssertEqual(MacDiscoverMetrics.heroHeight(for: 900), 648)
+        XCTAssertEqual(MacDiscoverMetrics.heroHeight(for: 1080), 760)
 
         XCTAssertEqual(MacDiscoverMetrics.posterCardWidth(for: 960), 142)
         XCTAssertEqual(MacDiscoverMetrics.posterCardWidth(for: 1200), 154)

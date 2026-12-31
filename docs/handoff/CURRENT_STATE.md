@@ -1,6 +1,6 @@
 # 当前状态（唯一实时事实摘要）
 
-> 最后更新：2026-12-31（`MAC-DISCOVER-CINEMA-001` 已落地并通过 Mac 32/32、iOS 26/26 与真实联网 `cua-driver` 终图实看验收：macOS 发现页升级为常驻宝石深彩影院画布、macOS 26 `.backgroundExtensionEffect()` 侧栏透色、68% 视口景深柔焦 Hero 与悬停微缩预览分页器、透明顶栏柔和羽化与 74pt 顶部渐隐遮罩、洁净大圆角货架及纯净原生横滑轨，ADR-311）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
+> 最后更新：2026-12-31（`MAC-DISCOVER-TYPO-SIDEBAR-001` 已落地并通过 Mac 42/42 与真实联网 `cua-driver` 终图实看验收：macOS 发现页 Hero 升级电影级结构化元数据行与 13.5pt 呼吸感简介，侧栏全站选中态改为中性灰玻璃胶囊并升级双层 `.hierarchical` SF Symbols 图标与悬停微动效）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
 
 ## 1. 三端与共享模块状态
 
@@ -23,6 +23,8 @@
 
 | 日期 | 任务 ID | 状态 | 一句话摘要 | 详情 |
 |---|---|---|---|---|
+| 2026-12-31 | `MAC-DISCOVER-TYPO-SIDEBAR-001` | `verified` | 精修 macOS 发现页 Hero 文案排印与侧栏视觉动效：新增 `MacHeroMetadataRow`（细框年份徽标 + 中点题材 + 竖线话数）与 13.5pt / 4.5 行距 / 440pt 宽呼吸感简介；侧栏改用 `MacSidebarNavRow` / `MacSidebarAINavRow` 实现全站中性灰玻璃选中态（彻底去粉色）、双层 `.hierarchical` 精致 SF Symbols（`safari` / `square.stack.3d.up` / `calendar.badge.clock` / `magnifyingglass` / `person.crop.circle`）与原生 `.symbolEffect` / 头像俏皮悬停微动效；Mac 42/42 与 `cua-driver` 真实联网实图全绿 | [WORK_LOG](WORK_LOG.md) |
+| 2026-12-31 | `MAC-DISCOVER-HERO-STAGE-001` | `verified` | 升级 macOS 发现页 Hero 占屏比与画幅呼吸感：`MacDetailPane` 计入顶部安全区并首测即生效（后续 16pt 防抖），`MacDiscoverMetrics.heroHeight` 提升至 72% 全视口（`480–760pt`），底缘 alpha 渐隐下移至 66%、CoreImage 柔焦下移至下 36% 且 Hero 与首行间距收紧至 14pt 消除底部分色空带；Mac 32/32 与 `cua-driver` 1365×904 / 1020×680 真实联网实图全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-31 | `MAC-DISCOVER-CINEMA-001` | `verified` | 升级 macOS 发现页为常驻宝石深彩影院画布（ADR-311）：外层 macOS 26 `.backgroundExtensionEffect()` 侧栏透色与发现根页单色柔光侧栏、68% 视口 CoreImage 景深柔焦 Hero（纯 alpha 羽化零接缝、悬停无缩边抖动、一体暗透口碑胶囊、双钮液态玻璃、居中悬停微缩预览分页器、透明顶栏柔和羽化 + 74pt 下滑渐隐遮罩与 AI 玻璃球）、洁净 `14pt`/`13pt` 镜面高光大圆角卡片、TOP 10 溶色大数字、暗玻徽标、径向题材展卡、柔暗角影人头像与页底双胶囊（移除冗余浮动切镜/翻页箭头）；Mac 32/32、iOS 26/26 与 `cua-driver` 真实联网实图全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-31 | `MAC-SIDEBAR-PERSONA-NAME-001` | `verified` | Mac 侧栏助手入口改为显示当前激活 `AIPersona.name`（默认「Doki 酱」），编辑或切换角色即时更新；空白名回退「助手」、超长名单行尾省略并支持悬停完整名称，Mac AI 定向套件 10/10 全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-31 | `LIBRARY-PAUSED-DROPPED-SPLIT-001` | `verified` | 拆分「我的追番」的「搁置 / 抛弃」为七个独立分类（ADR-310）：`LibraryFilter.dropped`、分项计数、独立空态、卡片状态行、Mac 账号概览「抛弃」瓦片与 AI `get_user_library` 同步对齐，大库夹具改为搁置 7 / 抛弃 3；主机 `DokiAppCore` 320/320、macOS 14/14 + 快照 3/3、iOS 48/48、tvOS 12/12 + UI 3/3 与三端浅/深色实图全绿 | [WORK_LOG](WORK_LOG.md) |
