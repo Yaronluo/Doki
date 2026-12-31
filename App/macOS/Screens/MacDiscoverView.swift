@@ -1,21 +1,191 @@
 import AppKit
+import CoreImage
+import CoreImage.CIFilterBuiltins
 import SwiftUI
 import DokiCore
 import DokiUI
+import DokiAI
 import DokiAppCore
 
-/// Flagship macOS Discover view: full-bleed cinema hero stage, unified transparent
-/// toolbar transition, edge-to-edge horizontal shelves, Netflix-style TOP 10,
-/// and desktop hover affordances tuned for both Light (primary) and Dark modes.
+/// Pure layout & formatting metrics for macOS Cinema Discover so viewport
+/// proportions and Hero copy lines stay deterministic and unit-testable.
+enum MacDiscoverMetrics {
+    static func heroHeight(for viewportHeight: CGFloat) -> CGFloat {
+        min(max((viewportHeight * 0.68).rounded(), 460), 620)
+    }
+
+    static func posterCardWidth(for viewportWidth: CGFloat) -> CGFloat {
+        if viewportWidth >= 1420 { return 164 }
+        if viewportWidth >= 1140 { return 154 }
+        return 142
+    }
+
+    static func continueCardWidth(for viewportWidth: CGFloat) -> CGFloat {
+        viewportWidth >= 1360 ? 292 : 272
+    }
+
+    static func heroMetadataLine(for subject: Subject) -> String {
+        var segments: [String] = []
+        let genres = subject.genres.prefix(3).joined(separator: " / ")
+        if !genres.isEmpty {
+            segments.append(genres)
+        }
+        if subject.year > 0 {
+            segments.append(String(subject.year))
+        }
+        if subject.totalEpisodes > 0 {
+            segments.append("全 \(subject.totalEpisodes) 话")
+        }
+        return segments.joined(separator: " · ")
+    }
+}
+
+/// Off-main-thread progressive optical soft-focus renderer for macOS Hero
+/// backdrops (adapted from `IOSHeroPosterRenderer` for 16:9 widescreen stages).
+/// Keeps the upper & trailing artwork sharp while feathering a silky bokeh halo
+/// behind the bottom-left editorial copy zone and bottom melt edge.
+actor MacHeroBackdropRenderer {
+    static let shared = MacHeroBackdropRenderer()
+    private let context = CIContext(options: [.cacheIntermediates: false])
+    private var cache: [String: MacPreparedHeroBackdrop] = [:]
+    private var order: [String] = []
+    private let maxCached = 14
+
+    struct MacPreparedHeroBackdrop: Sendable {
+        let image: CGImage
+        let color: SubjectHSVColor?
+        let soften: Bool
+    }
+
+    func render(_ source: CGImage, soften: Bool) -> MacPreparedHeroBackdrop? {
+        let key = "\(ObjectIdentifier(source).hashValue)|\(soften)"
+        if let hit = cache[key] {
+            return hit
+        }
+        let extractedColor = SubjectPosterColorExtractor.extractHSB(from: source)
+        guard soften else {
+            let prepared = MacPreparedHeroBackdrop(image: source, color: extractedColor, soften: false)
+            store(prepared, for: key)
+            return prepared
+        }
+
+        let base = CIImage(cgImage: source)
+        let bounds = base.extent.integral
+        guard bounds.width > 16, bounds.height > 16 else {
+            let prepared = MacPreparedHeroBackdrop(image: source, color: extractedColor, soften: false)
+            store(prepared, for: key)
+            return prepared
+        }
+
+        let downscale: CGFloat = 0.25
+        let small = base.transformed(by: CGAffineTransform(scaleX: downscale, y: downscale))
+        let smallBounds = small.extent
+        let sigma = max(6, min(20, bounds.width * downscale * 0.032))
+        let blurredSmall = small
+            .clampedToExtent()
+            .applyingGaussianBlur(sigma: sigma)
+            .cropped(to: smallBounds)
+        let blurred = blurredSmall
+            .transformed(by: CGAffineTransform(scaleX: 1 / downscale, y: 1 / downscale))
+            .cropped(to: bounds)
+
+        // CoreImage origin is bottom-left. Keep top & right crisp (white mask =
+        // sharp foreground), feather softly into bokeh across the bottom 38%
+        // and bottom-left editorial copy zone (black mask = blurred backdrop).
+        let verticalMask = linearMask(
+            in: bounds,
+            point0: CGPoint(x: bounds.midX, y: bounds.minY + bounds.height * 0.44),
+            point1: CGPoint(x: bounds.midX, y: bounds.minY + bounds.height * 0.14)
+        )
+        let cornerMask = radialMask(
+            in: bounds,
+            center: CGPoint(x: bounds.minX + bounds.width * 0.16, y: bounds.minY + bounds.height * 0.24),
+            innerRadius: bounds.width * 0.12,
+            outerRadius: bounds.width * 0.48
+        )
+        let combinedMask = multiply(verticalMask, cornerMask, in: bounds)
+        let composite = blend(base, over: blurred, mask: combinedMask)
+
+        guard let outCG = context.createCGImage(
+            composite,
+            from: bounds,
+            format: .RGBA8,
+            colorSpace: CGColorSpace(name: CGColorSpace.sRGB)
+        ) else {
+            let fallback = MacPreparedHeroBackdrop(image: source, color: extractedColor, soften: false)
+            store(fallback, for: key)
+            return fallback
+        }
+
+        let prepared = MacPreparedHeroBackdrop(image: outCG, color: extractedColor, soften: true)
+        store(prepared, for: key)
+        return prepared
+    }
+
+    private func store(_ prepared: MacPreparedHeroBackdrop, for key: String) {
+        cache[key] = prepared
+        order.removeAll { $0 == key }
+        order.append(key)
+        if order.count > maxCached {
+            let evicted = order.removeFirst()
+            cache.removeValue(forKey: evicted)
+        }
+    }
+
+    private func linearMask(in bounds: CGRect, point0: CGPoint, point1: CGPoint) -> CIImage {
+        let filter = CIFilter.linearGradient()
+        filter.point0 = point0
+        filter.point1 = point1
+        filter.color0 = .white
+        filter.color1 = .black
+        return filter.outputImage?.cropped(to: bounds) ?? CIImage(color: .white).cropped(to: bounds)
+    }
+
+    private func radialMask(
+        in bounds: CGRect,
+        center: CGPoint,
+        innerRadius: CGFloat,
+        outerRadius: CGFloat
+    ) -> CIImage {
+        let filter = CIFilter.radialGradient()
+        filter.center = center
+        filter.radius0 = Float(innerRadius)
+        filter.radius1 = Float(outerRadius)
+        filter.color0 = CIColor(red: 0.24, green: 0.24, blue: 0.24, alpha: 1.0)
+        filter.color1 = .white
+        return filter.outputImage?.cropped(to: bounds) ?? CIImage(color: .white).cropped(to: bounds)
+    }
+
+    private func multiply(_ a: CIImage, _ b: CIImage, in bounds: CGRect) -> CIImage {
+        let filter = CIFilter.multiplyCompositing()
+        filter.inputImage = a
+        filter.backgroundImage = b
+        return filter.outputImage?.cropped(to: bounds) ?? a
+    }
+
+    private func blend(_ image: CIImage, over background: CIImage, mask: CIImage) -> CIImage {
+        let filter = CIFilter.blendWithMask()
+        filter.inputImage = image
+        filter.backgroundImage = background
+        filter.maskImage = mask
+        return filter.outputImage ?? image
+    }
+}
+
+/// Flagship macOS Discover view: always-immersive jewel-tone cinema canvas
+/// aligned with iPhone Discover, macOS 26 `.backgroundExtensionEffect()` sidebar
+/// light bleed, 68% viewport optical-bokeh Hero stage with hover peek pager and
+/// Liquid Glass controls, clean large-radius shelves, and hover-paginated rails.
 struct MacDiscoverView: View {
     @Bindable var model: AppModel
     var viewportSize: CGSize = CGSize(width: 1200, height: 780)
     var initialScrollTarget: DiscoverySectionID? = nil
     private var externalHeroStage: MacHeroStageState?
 
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiPureBlackDark) private var pureBlack
     @Environment(\.dokiReduceMotion) private var reduceMotion
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
+    @Environment(\.dokiOpenAIContext) private var openAIContext
 
     @State private var ownedHeroStage = MacHeroStageState()
     @State private var hasAppeared = false
@@ -43,14 +213,16 @@ struct MacDiscoverView: View {
         model.discoverHeroSubjects
     }
 
+    private var activeHeroSubject: Subject? {
+        heroStage.activeSubject(in: heroSubjects)
+    }
+
     private var heroHeight: CGFloat {
-        min(max(viewportSize.height * 0.58, 400), 510)
+        MacDiscoverMetrics.heroHeight(for: viewportSize.height)
     }
 
     private var cardWidth: CGFloat {
-        if viewportSize.width >= 1420 { return 160 }
-        if viewportSize.width >= 1140 { return 152 }
-        return 140
+        MacDiscoverMetrics.posterCardWidth(for: viewportSize.width)
     }
 
     private var cardHeight: CGFloat {
@@ -58,33 +230,61 @@ struct MacDiscoverView: View {
     }
 
     private var continueWidth: CGFloat {
-        viewportSize.width >= 1360 ? 284 : 268
+        MacDiscoverMetrics.continueCardWidth(for: viewportSize.width)
     }
 
     private func sectionVisible(_ id: DiscoverySectionID) -> Bool {
         model.discoverySectionLayout.isVisible(id)
     }
 
+    private func syncVisibleAIContext() {
+        let context = activeHeroSubject.map { model.aiPageContext(for: $0) }
+        NotificationCenter.default.post(name: .dokiMacSetVisibleAIContext, object: context)
+    }
+
+    private func openAIForDiscover() {
+        if let activeHero = activeHeroSubject {
+            let ctx = model.aiPageContext(for: activeHero)
+            if let openAIContext {
+                openAIContext(ctx)
+            } else {
+                NotificationCenter.default.post(name: .dokiMacOpenAIContext, object: ctx)
+            }
+        } else {
+            NotificationCenter.default.post(name: .dokiMacOpenAIChat, object: nil)
+        }
+    }
+
     var body: some View {
-        #if DEBUG
-        if let target = resolvedDebugScrollTarget {
-            ScrollViewReader { proxy in
+        Group {
+            #if DEBUG
+            if let target = resolvedDebugScrollTarget {
+                ScrollViewReader { proxy in
+                    discoverContent
+                        .onAppear { proxy.scrollTo(target, anchor: .top) }
+                }
+            } else {
                 discoverContent
-                    .onAppear { proxy.scrollTo(target, anchor: .top) }
             }
-        } else {
-            discoverContent
-        }
-        #else
-        if let initialScrollTarget {
-            ScrollViewReader { proxy in
+            #else
+            if let initialScrollTarget {
+                ScrollViewReader { proxy in
+                    discoverContent
+                        .onAppear { proxy.scrollTo(initialScrollTarget, anchor: .top) }
+                }
+            } else {
                 discoverContent
-                    .onAppear { proxy.scrollTo(initialScrollTarget, anchor: .top) }
             }
-        } else {
-            discoverContent
+            #endif
         }
-        #endif
+        .sheet(isPresented: $showRandomBox) {
+            SharedRandomBoxSheet(model: model, initialPick: randomBoxPick) { subject in
+                model.discoverPath.append(.subject(subject.id))
+            }
+        }
+        .sheet(isPresented: $showLayoutEditor) {
+            SharedDiscoverLayoutSheet(model: model)
+        }
     }
 
     #if DEBUG
@@ -99,7 +299,7 @@ struct MacDiscoverView: View {
 
     private var discoverContent: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 30) {
+            LazyVStack(alignment: .leading, spacing: 32) {
                 heroSection
 
                 continueWatchingSection
@@ -152,21 +352,38 @@ struct MacDiscoverView: View {
                     .padding(.vertical, 16)
                     .accessibilityIdentifier("discover-curation-loading")
                 }
+
+                discoverFooterSection
             }
-            .padding(.bottom, 44)
+            .padding(.bottom, 52)
         }
         .macPreserveScrollOffset()
         .dokiScrollActivity()
         .background {
             MacDiscoverThemeBackdrop(stage: heroStage, subjects: heroSubjects, model: model)
+                .modifier(MacDiscoverBackgroundExtensionModifier())
         }
-        .macImmersiveScrollChrome(title: "发现", threshold: heroHeight - 92) { scrolled in
+        .overlay(alignment: .top) {
+            MacDiscoverScrolledTopFade(stage: heroStage, subjects: heroSubjects)
+        }
+        .modifier(MacCinemaDiscoverScrollChromeModifier(threshold: heroHeight - 96) { scrolled in
             if heroStage.isScrolledPastHero != scrolled {
                 heroStage.isScrolledPastHero = scrolled
             }
-        }
+        })
+        .environment(\.colorScheme, .dark)
         .toolbar {
             ToolbarSpacer(.flexible)
+            ToolbarItem(placement: .primaryAction) {
+                MacAIToolbarButton(
+                    persona: model.ai.activePersona,
+                    isStreaming: model.ai.isStreaming,
+                    helpText: "和 \(model.ai.activePersona.name) 聊聊首页新番 (⌘J)",
+                    accessibilityIdentifier: "discover-ask-ai",
+                    action: openAIForDiscover
+                )
+            }
+            .sharedBackgroundVisibility(.hidden)
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
                     randomBoxPick = model.pickDiscoveryRandomBox()
@@ -190,6 +407,15 @@ struct MacDiscoverView: View {
             }
         }
         .accessibilityIdentifier("discover-root")
+        .onAppear {
+            syncVisibleAIContext()
+        }
+        .onChange(of: activeHeroSubject?.id) { _, _ in
+            syncVisibleAIContext()
+        }
+        .onDisappear {
+            NotificationCenter.default.post(name: .dokiMacSetVisibleAIContext, object: nil)
+        }
         .task {
             if !hasAppeared {
                 hasAppeared = true
@@ -200,21 +426,51 @@ struct MacDiscoverView: View {
             guard !model.usesFixtures, !model.popularSubjects.isEmpty else { return }
             await model.refreshDiscoveryCuration()
         }
-        .sheet(isPresented: $showRandomBox) {
-            SharedRandomBoxSheet(model: model, initialPick: randomBoxPick) { subject in
-                model.discoverPath.append(.subject(subject.id))
+    }
+
+    private var discoverFooterSection: some View {
+        HStack(spacing: 12) {
+            Button {
+                randomBoxPick = model.pickDiscoveryRandomBox()
+                showRandomBox = true
+            } label: {
+                Label("手气不错 · 随机盲盒", systemImage: "dice.fill")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .padding(.horizontal, 18)
+                    .frame(height: 38)
+                    .modifier(MacCinemaCapsuleGlassModifier(reduceTransparency: reduceTransparency))
             }
+            .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.96))
+            .accessibilityIdentifier("discover-footer-random-button")
+
+            Button {
+                showLayoutEditor = true
+            } label: {
+                Label("自定义首页栏目", systemImage: "slider.horizontal.3")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .padding(.horizontal, 18)
+                    .frame(height: 38)
+                    .modifier(MacCinemaCapsuleGlassModifier(reduceTransparency: reduceTransparency))
+            }
+            .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.96))
+            .accessibilityIdentifier("discover-footer-layout-button")
         }
-        .sheet(isPresented: $showLayoutEditor) {
-            SharedDiscoverLayoutSheet(model: model)
-        }
+        .frame(maxWidth: .infinity, alignment: .center)
+        .padding(.top, 14)
+        .padding(.horizontal, MacDiscoverPalette.horizontalInset)
     }
 
     @ViewBuilder
     private var heroSection: some View {
         if heroSubjects.isEmpty {
             if model.popularError == nil || model.isDiscoverFreshnessGating {
-                let meltColor = DokiTheme.pageBackground(for: scheme, pureBlack: pureBlack)
+                let meltColor = SubjectPosterColorExtractor.shared.themePalette(
+                    for: nil,
+                    scheme: .dark,
+                    pureBlack: pureBlack
+                ).heroMelt
                 DokiCelHeroStage(isReady: false, failed: false, graceDuration: 0) {
                     Color.clear
                 }
@@ -224,14 +480,14 @@ struct MacDiscoverView: View {
                     LinearGradient(
                         stops: [
                             .init(color: .clear, location: 0.0),
-                            .init(color: meltColor.opacity(0.44), location: 0.38),
-                            .init(color: meltColor.opacity(0.88), location: 0.72),
+                            .init(color: meltColor.opacity(0.42), location: 0.40),
+                            .init(color: meltColor.opacity(0.88), location: 0.74),
                             .init(color: meltColor, location: 1.0)
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                    .frame(height: 260)
+                    .frame(height: 220)
                     .allowsHitTesting(false)
                 }
                 .accessibilityHidden(true)
@@ -256,9 +512,14 @@ struct MacDiscoverView: View {
             VStack(alignment: .leading, spacing: 12) {
                 MacShelfHeader(title: "继续观看")
                 MacHorizontalRail {
-                    LazyHStack(alignment: .top, spacing: 14) {
+                    LazyHStack(alignment: .top, spacing: 16) {
                         ForEach(items) { item in
-                            MacContinueStillCard(model: model, item: item, width: continueWidth) {
+                            MacContinueStillCard(
+                                model: model,
+                                item: item,
+                                width: continueWidth,
+                                cinemaStyle: true
+                            ) {
                                 model.resume(item)
                             }
                         }
@@ -277,6 +538,7 @@ struct MacDiscoverView: View {
             MacShelfHeader(
                 title: "正在热播",
                 badge: "TOP 10",
+                accentBadge: true,
                 titleAccessibilityID: "discover-popular-title"
             )
 
@@ -299,11 +561,11 @@ struct MacDiscoverView: View {
                         HStack(spacing: 18) {
                             ForEach(0..<6, id: \.self) { _ in
                                 DokiCelShimmerSurface()
-                                    .frame(width: 140, height: 210)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .frame(width: 148, height: 222)
+                                    .clipShape(RoundedRectangle(cornerRadius: MacDesignTokens.discoverPosterRadius, style: .continuous))
                                     .overlay {
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .strokeBorder(MacDesignTokens.hairline(for: scheme), lineWidth: 0.75)
+                                        RoundedRectangle(cornerRadius: MacDesignTokens.discoverPosterRadius, style: .continuous)
+                                            .strokeBorder(MacDiscoverPalette.specularRimGradient(hovering: false), lineWidth: 0.75)
                                     }
                             }
                         }
@@ -313,12 +575,14 @@ struct MacDiscoverView: View {
                 }
             } else {
                 MacHorizontalRail {
-                    LazyHStack(alignment: .top, spacing: 18) {
+                    LazyHStack(alignment: .top, spacing: 20) {
                         ForEach(Array(subjects.prefix(10).enumerated()), id: \.element.id) { index, subject in
                             MacTopTenCard(
                                 rank: index + 1,
                                 subject: subject,
-                                model: model
+                                model: model,
+                                showsRatingBadge: false,
+                                cinemaStyle: true
                             ) {
                                 MacHeroRankFill(stage: heroStage, subjects: heroSubjects)
                             }
@@ -340,14 +604,14 @@ struct MacDiscoverView: View {
                     Button {
                         model.selectedTab = .calendar
                     } label: {
-                        MacShelfTrailingLabel(title: "完整周历")
+                        MacShelfTrailingLabel(title: "完整周历", compactArrowOnly: true)
                     }
                     .buttonStyle(.plain)
                 }
                 MacHorizontalRail {
-                    LazyHStack(alignment: .top, spacing: 14) {
+                    LazyHStack(alignment: .top, spacing: 16) {
                         ForEach(schedule.items) { item in
-                            SharedScheduleStripCard(item: item, width: 142, height: 213)
+                            SharedScheduleStripCard(item: item, width: 148, height: 222)
                         }
                     }
                     .padding(.vertical, 6)
@@ -364,12 +628,13 @@ struct MacDiscoverView: View {
             VStack(alignment: .leading, spacing: 12) {
                 MacShelfHeader(
                     title: "想看清单有动静",
-                    badge: "\(alerts.count) 部可关注"
+                    badge: "\(alerts.count) 部可关注",
+                    accentBadge: true
                 )
                 MacHorizontalRail {
-                    LazyHStack(alignment: .top, spacing: 14) {
+                    LazyHStack(alignment: .top, spacing: 16) {
                         ForEach(alerts) { alert in
-                            SharedWishAlertCard(alert: alert, width: 142, height: 213)
+                            SharedWishAlertCard(alert: alert, width: 148, height: 222)
                         }
                     }
                     .padding(.vertical, 6)
@@ -386,7 +651,7 @@ struct MacDiscoverView: View {
             VStack(alignment: .leading, spacing: 12) {
                 MacShelfHeader(title: "本周口碑黑马") {
                     NavigationLink(value: AppRoute.discoveryDarkHorses) {
-                        MacShelfTrailingLabel(title: "查看全部")
+                        MacShelfTrailingLabel(title: "查看全部", compactArrowOnly: true)
                     }
                     .buttonStyle(.plain)
                 }
@@ -424,20 +689,22 @@ struct MacDiscoverView: View {
                         MacShelfHeader(title: shelf.title) {
                             if canSeeAll {
                                 NavigationLink(value: AppRoute.discoveryShelf(shelf.id)) {
-                                    MacShelfTrailingLabel(title: "查看全部")
+                                    MacShelfTrailingLabel(title: "查看全部", compactArrowOnly: true)
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityIdentifier("shelf-more-\(shelf.id)")
                             }
                         }
                         MacHorizontalRail {
-                            LazyHStack(alignment: .top, spacing: 14) {
+                            LazyHStack(alignment: .top, spacing: 16) {
                                 ForEach(subjects) { subject in
                                     MacPosterCard(
                                         subject: subject,
                                         width: cardWidth,
                                         height: cardHeight,
-                                        model: model
+                                        model: model,
+                                        showsRatingBadge: false,
+                                        cinemaStyle: true
                                     )
                                 }
                             }
@@ -457,7 +724,7 @@ struct MacDiscoverView: View {
             VStack(alignment: .leading, spacing: 12) {
                 MacShelfHeader(title: "Doki 策展特辑") {
                     NavigationLink(value: AppRoute.discoveryAllCollections) {
-                        MacShelfTrailingLabel(title: "全部特辑")
+                        MacShelfTrailingLabel(title: "全部特辑", compactArrowOnly: true)
                     }
                     .buttonStyle(.plain)
                 }
@@ -487,7 +754,7 @@ struct MacDiscoverView: View {
             VStack(alignment: .leading, spacing: 12) {
                 MacShelfHeader(title: "名门动画厂牌")
                 MacHorizontalRail {
-                    LazyHStack(alignment: .top, spacing: 14) {
+                    LazyHStack(alignment: .top, spacing: 16) {
                         ForEach(studios, id: \.studio.id) { entry in
                             SharedStudioBrandCard(studio: entry.studio, subjects: entry.subjects)
                         }
@@ -569,20 +836,22 @@ struct MacDiscoverView: View {
                     MacShelfHeader(title: shelf.title) {
                         if model.personalShelfHasMore(shelf.kind) {
                             NavigationLink(value: AppRoute.discoveryShelf(shelf.id)) {
-                                MacShelfTrailingLabel(title: "查看全部")
+                                MacShelfTrailingLabel(title: "查看全部", compactArrowOnly: true)
                             }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("shelf-more-\(shelf.id)")
                         }
                     }
                     MacHorizontalRail {
-                        LazyHStack(alignment: .top, spacing: 14) {
+                        LazyHStack(alignment: .top, spacing: 16) {
                             ForEach(subjects) { subject in
                                 MacPosterCard(
                                     subject: subject,
                                     width: cardWidth,
                                     height: cardHeight,
-                                    model: model
+                                    model: model,
+                                    showsRatingBadge: false,
+                                    cinemaStyle: true
                                 )
                             }
                         }
@@ -592,6 +861,44 @@ struct MacDiscoverView: View {
                 }
             }
         }
+    }
+}
+
+private struct MacDiscoverBackgroundExtensionModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.backgroundExtensionEffect()
+        } else {
+            content
+        }
+    }
+}
+
+/// Always-transparent cinema toolbar chrome for Discover: avoids an opaque white
+/// toolbar slab when scrolling in system Light Mode while preserving macOS 26
+/// soft top scroll-edge feathering and native adaptive Liquid Glass controls.
+private struct MacCinemaDiscoverScrollChromeModifier: ViewModifier {
+    let threshold: CGFloat
+    let onChange: (Bool) -> Void
+    @State private var isScrolledPastHero = false
+
+    func body(content: Content) -> some View {
+        content
+            .ignoresSafeArea(.container, edges: .top)
+            .onScrollGeometryChange(for: Bool.self) { geo in
+                (geo.contentOffset.y + geo.contentInsets.top) > threshold
+            } action: { _, scrolled in
+                guard isScrolledPastHero != scrolled else { return }
+                DispatchQueue.main.async {
+                    guard isScrolledPastHero != scrolled else { return }
+                    isScrolledPastHero = scrolled
+                    onChange(scrolled)
+                }
+            }
+            .navigationTitle("")
+            .toolbarBackground(.hidden, for: .windowToolbar)
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .scrollEdgeEffectHidden(!isScrolledPastHero, for: .top)
     }
 }
 
@@ -681,13 +988,16 @@ final class MacHeroStageState {
 private struct MacHeroRankFill: View {
     let stage: MacHeroStageState
     let subjects: [Subject]
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiPureBlackDark) private var pureBlack
+    @Environment(\.dokiReduceMotion) private var reduceMotion
+    @State private var extractor = SubjectPosterColorExtractor.shared
 
     var body: some View {
-        let fillColor = MacDesignTokens.canvas(for: scheme, pureBlack: pureBlack)
+        let active = stage.activeSubject(in: subjects)
+        let color = extractor.themePalette(for: active, scheme: .dark, pureBlack: pureBlack).pageMid
         Rectangle()
-            .fill(fillColor)
+            .fill(color)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: color)
     }
 }
 
@@ -695,97 +1005,230 @@ private struct MacDiscoverThemeBackdrop: View {
     let stage: MacHeroStageState
     let subjects: [Subject]
     let model: AppModel
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.dokiPureBlackDark) private var pureBlack
     @Environment(\.dokiReduceMotion) private var reduceMotion
 
     var body: some View {
         let active = stage.activeSubject(in: subjects)
         let wideURL = active.flatMap { model.wideArtworkState(for: $0).previewURL }
-        MacAmbientHeaderBackdrop(
+        SharedFullPageThemeBackground(
             subject: active,
+            incomingSubject: nil,
+            transitionProgress: 0,
+            pullDown: 0,
             preferBackdrop: true,
             wideURL: wideURL,
-            allowLegacyBackdrop: false,
-            bloomHeight: 540,
-            lightStrength: 0.16,
-            darkStrength: 0.42
+            allowLegacyBackdrop: false
         )
+        .environment(\.colorScheme, .dark)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.55), value: active?.id)
     }
 }
 
+/// Soft jewel-tone top edge veil that fades in only once scrolled past the Hero
+/// so scrolling shelves dissolve cleanly beneath the floating Liquid Glass
+/// toolbar without an opaque white bar or visual clutter behind toolbar orbs.
+private struct MacDiscoverScrolledTopFade: View {
+    let stage: MacHeroStageState
+    let subjects: [Subject]
+
+    @Environment(\.dokiPureBlackDark) private var pureBlack
+    @Environment(\.dokiReduceMotion) private var reduceMotion
+    @State private var extractor = SubjectPosterColorExtractor.shared
+
+    var body: some View {
+        let active = stage.activeSubject(in: subjects)
+        let melt = extractor.themePalette(for: active, scheme: .dark, pureBlack: pureBlack).heroMelt
+        let visible = stage.isScrolledPastHero
+
+        LinearGradient(
+            stops: [
+                .init(color: melt.opacity(0.94), location: 0.00),
+                .init(color: melt.opacity(0.76), location: 0.42),
+                .init(color: melt.opacity(0.28), location: 0.78),
+                .init(color: .clear, location: 1.00)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        .frame(height: 74)
+        .ignoresSafeArea(edges: .top)
+        .opacity(visible ? 1.0 : 0.0)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: visible)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: melt)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Centered minimalist dot/progress pager with debounced desktop Hover Peek card.
 private struct MacHeroPageIndicator: View {
+    let model: AppModel
     let activeIndex: Int
     let subjects: [Subject]
-    let ink: Color
     let progress: CGFloat
     let staticFull: Bool
     let onSelect: (Int) -> Void
 
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiReduceMotion) private var reduceMotion
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @State private var hoveredIndex: Int?
+    @State private var peekIndex: Int?
+    @State private var peekTask: Task<Void, Never>?
+
+    private func schedulePeek(for idx: Int) {
+        peekTask?.cancel()
+        guard idx != activeIndex else {
+            peekIndex = nil
+            return
+        }
+        if reduceMotion {
+            peekIndex = idx
+            return
+        }
+        peekTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(90))
+            guard !Task.isCancelled, hoveredIndex == idx, idx != activeIndex else { return }
+            peekIndex = idx
+        }
+    }
+
+    private func clearPeek(for idx: Int) {
+        peekTask?.cancel()
+        peekTask = nil
+        if peekIndex == idx {
+            peekIndex = nil
+        }
+    }
 
     var body: some View {
         let clampedProgress = staticFull ? 1.0 : min(max(progress, 0), 1)
-        HStack(spacing: 6) {
+        HStack(spacing: 7) {
             ForEach(Array(subjects.enumerated()), id: \.element.id) { idx, subject in
                 let isActive = idx == activeIndex
                 let isHovered = hoveredIndex == idx
+                let showsPeek = peekIndex == idx && !isActive
                 Button {
+                    clearPeek(for: idx)
                     onSelect(idx)
                 } label: {
                     Group {
                         if isActive {
                             ZStack(alignment: .leading) {
                                 Capsule()
-                                    .fill(ink.opacity(0.26))
-                                    .frame(width: 34, height: 5.5)
+                                    .fill(Color.white.opacity(0.28))
+                                    .frame(width: 30, height: 6)
                                 Rectangle()
-                                    .fill(ink)
-                                    .frame(width: 34, height: 5.5)
+                                    .fill(Color.white)
+                                    .frame(width: 30, height: 6)
                                     .scaleEffect(x: max(0.01, clampedProgress), y: 1, anchor: .leading)
                             }
-                            .frame(width: 34, height: 5.5, alignment: .leading)
+                            .frame(width: 30, height: 6, alignment: .leading)
                             .clipShape(Capsule())
                         } else {
                             Capsule()
-                                .fill(ink.opacity(isHovered ? 0.62 : 0.30))
-                                .frame(width: isHovered ? 10 : 7, height: 5.5)
+                                .fill(Color.white.opacity(isHovered ? 0.82 : 0.36))
+                                .frame(width: isHovered ? 10 : 6.5, height: 6)
                         }
                     }
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 8)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .overlay(alignment: .top) {
+                    if showsPeek {
+                        MacHeroDotPeekCard(
+                            model: model,
+                            subject: subject,
+                            reduceTransparency: reduceTransparency
+                        )
+                        .offset(y: -116)
+                        .allowsHitTesting(false)
+                        .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
+                    }
+                }
                 .onHover { hovering in
                     if hovering {
                         hoveredIndex = idx
+                        schedulePeek(for: idx)
                     } else if hoveredIndex == idx {
                         hoveredIndex = nil
+                        clearPeek(for: idx)
                     }
                 }
-                .help(subject.title)
                 .accessibilityLabel("切换到 \(subject.title)")
                 .accessibilityAddTraits(isActive ? .isSelected : [])
             }
         }
         .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.84), value: activeIndex)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: hoveredIndex)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 2)
-        .background(ink.opacity(scheme == .dark ? 0.16 : 0.08), in: Capsule())
-        .overlay {
-            Capsule().strokeBorder(ink.opacity(0.14), lineWidth: 0.5)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hoveredIndex)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: peekIndex)
+        .padding(.bottom, 12)
+        .onDisappear {
+            peekTask?.cancel()
+            peekTask = nil
         }
-        .padding(.trailing, 28)
-        .padding(.bottom, 22)
     }
 }
 
-/// Desktop cinema Hero stage: dip-less backdrop dissolve with micro-parallax
-/// settle, direct A-to-B theme/TOP 10 color sync, in-place staggered editorial
-/// copy, pauseable 7.5s progress capsule, and trackpad/keyboard step control.
+private struct MacHeroDotPeekCard: View {
+    let model: AppModel
+    let subject: Subject
+    let reduceTransparency: Bool
+
+    private var previewURL: URL? {
+        model.wideArtworkState(for: subject).previewURL ?? subject.preferredCardPosterURL
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        VStack(alignment: .leading, spacing: 5) {
+            DokiArtworkView(
+                assetName: subject.backdropAsset ?? subject.posterAsset,
+                title: subject.title,
+                accentHex: subject.accentHex,
+                remoteURL: previewURL,
+                retainWhileLoading: true,
+                pixelLimit: 320,
+                animateTransition: false
+            )
+            .frame(width: 148, height: 74)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            HStack(spacing: 5) {
+                Text(subject.title)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                if let rating = subject.rating, rating > 0 {
+                    Text(String(format: "%.1f", rating))
+                        .font(.caption2.weight(.bold).monospacedDigit())
+                        .foregroundStyle(MacDesignTokens.rating(for: .dark))
+                }
+            }
+            .padding(.horizontal, 2)
+        }
+        .padding(6)
+        .frame(width: 160)
+        .background {
+            if reduceTransparency {
+                shape.fill(Color(white: 0.10).opacity(0.95))
+            } else {
+                shape
+                    .fill(.ultraThinMaterial)
+                    .overlay(shape.fill(Color.black.opacity(0.45)))
+            }
+        }
+        .overlay {
+            shape.strokeBorder(Color.white.opacity(0.24), lineWidth: 0.7)
+        }
+        .shadow(color: .black.opacity(0.42), radius: 14, y: 6)
+    }
+}
+
+/// Desktop cinema Hero stage: dip-less optical-bokeh backdrop dissolve,
+/// jewel-tone directional vignette, centered Hover Peek pager, and
+/// trackpad/keyboard step control.
 private struct MacHeroStage: View {
     @Bindable var model: AppModel
     @Bindable var stage: MacHeroStageState
@@ -801,7 +1244,6 @@ private struct MacHeroStage: View {
         let count: Int
     }
 
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiReduceMotion) private var reduceMotion
     @Environment(\.dokiIsScrolling) private var isScrolling
     @Environment(\.controlActiveState) private var controlActiveState
@@ -854,11 +1296,10 @@ private struct MacHeroStage: View {
     }
 
     var body: some View {
-        let ink: Color = scheme == .dark ? .white : Color(dokiHex: "111113")
         let active = stage.activeSubject(in: subjects)
         let activeIndex = stage.activeIndex(in: subjects)
 
-        ZStack(alignment: .bottomTrailing) {
+        ZStack(alignment: .bottom) {
             MacHeroArtworkStage(
                 model: model,
                 stage: stage,
@@ -883,8 +1324,7 @@ private struct MacHeroStage: View {
                     MacHeroCopyStage(
                         model: model,
                         featured: active,
-                        ink: ink,
-                        scheme: scheme,
+                        heroHeight: heroHeight,
                         sequence: stage.transitionSequence,
                         direction: stage.transitionDirection,
                         onOpenDetail: { model.discoverPath.append(.subject(active.id)) }
@@ -894,9 +1334,9 @@ private struct MacHeroStage: View {
 
             if subjects.count > 1 {
                 MacHeroPageIndicator(
+                    model: model,
                     activeIndex: activeIndex,
                     subjects: subjects,
-                    ink: ink,
                     progress: progressFraction,
                     staticFull: reduceMotion || model.usesFixtures,
                     onSelect: selectHero(targetIndex:)
@@ -989,8 +1429,7 @@ private struct MacHeroCopyExitModifier: ViewModifier {
 private struct MacHeroCopyStage: View {
     let model: AppModel
     let featured: Subject
-    let ink: Color
-    let scheme: ColorScheme
+    let heroHeight: CGFloat
     let sequence: Int
     let direction: Int
     let onOpenDetail: () -> Void
@@ -1014,8 +1453,7 @@ private struct MacHeroCopyStage: View {
             MacHeroCopyContent(
                 model: model,
                 featured: featured,
-                ink: ink,
-                scheme: scheme,
+                heroHeight: heroHeight,
                 sequence: sequence,
                 direction: direction,
                 onOpenDetail: onOpenDetail
@@ -1032,28 +1470,28 @@ private struct MacHeroCopyStage: View {
 private struct MacHeroCopyContent: View {
     let model: AppModel
     let featured: Subject
-    let ink: Color
-    let scheme: ColorScheme
+    let heroHeight: CGFloat
     let sequence: Int
     let direction: Int
     let onOpenDetail: () -> Void
 
     @Environment(\.dokiReduceMotion) private var reduceMotion
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
+    @Environment(\.dokiPureBlackDark) private var pureBlack
+    @State private var extractor = SubjectPosterColorExtractor.shared
     @State private var revealed: Bool
 
     init(
         model: AppModel,
         featured: Subject,
-        ink: Color,
-        scheme: ColorScheme,
+        heroHeight: CGFloat,
         sequence: Int,
         direction: Int,
         onOpenDetail: @escaping () -> Void
     ) {
         self.model = model
         self.featured = featured
-        self.ink = ink
-        self.scheme = scheme
+        self.heroHeight = heroHeight
         self.sequence = sequence
         self.direction = direction
         self.onOpenDetail = onOpenDetail
@@ -1068,40 +1506,40 @@ private struct MacHeroCopyContent: View {
         let beat2Animation: Animation = reduceMotion
             ? .easeInOut(duration: 0.20)
             : .timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.40).delay(0.14)
+        let palette = extractor.themePalette(for: featured, scheme: .dark, pureBlack: pureBlack)
         let playIntent = model.externalPlayIntent(for: featured)
         let hasCollection = model.hasCollection(for: featured)
-        let followTitle = hasCollection ? model.resolvedFollowState(for: featured.id).title : "追番"
+        let followState = model.resolvedFollowState(for: featured.id)
+        let followTitle = hasCollection ? followState.title : "追番"
+        let metadataLine = MacDiscoverMetrics.heroMetadataLine(for: featured)
 
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 11) {
+            VStack(alignment: .leading, spacing: 8) {
                 if let badge = model.discoverHeroBadge(for: featured.id) {
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(MacDesignTokens.accent(for: scheme))
+                            .fill(MacDesignTokens.accent(for: .dark))
                             .frame(width: 6, height: 6)
+                            .shadow(color: MacDesignTokens.accent(for: .dark).opacity(0.8), radius: 4)
                         Text(badge)
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.primary)
+                            .font(.system(size: 11.5, weight: .bold))
+                            .tracking(0.6)
+                            .foregroundStyle(.white.opacity(0.92))
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(
-                        scheme == .dark ? Color(white: 0.12).opacity(0.84) : Color.white.opacity(0.88),
-                        in: Capsule()
-                    )
-                    .overlay(Capsule().strokeBorder(MacDesignTokens.hairline(for: scheme), lineWidth: 0.6))
+                    .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
                 }
 
                 DokiTitleArtwork(
                     subject: featured,
-                    width: 360,
-                    height: 76,
+                    width: 420,
+                    height: heroHeight < 500 ? 72 : 86,
                     resolutionGraceMilliseconds: 0,
                     alignment: .bottomLeading,
-                    fallbackFontSize: 36,
+                    fallbackFontSize: heroHeight < 500 ? 36 : 40,
                     fallbackFontWeight: .heavy,
-                    fallbackColor: ink
+                    fallbackColor: .white
                 )
+                .shadow(color: .black.opacity(0.32), radius: 10, y: 3)
             }
             .opacity(revealed ? 1 : 0)
             .offset(
@@ -1110,47 +1548,90 @@ private struct MacHeroCopyContent: View {
             )
             .animation(beat1Animation, value: revealed)
 
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 10) {
-                    if let rating = featured.rating, rating > 0 {
-                        Label(String(format: "%.1f", rating), systemImage: "star.fill")
-                            .foregroundStyle(MacDesignTokens.rating(for: scheme))
-                    }
-                    if featured.year > 0 {
-                        Text(String(featured.year))
-                    }
-                    if featured.totalEpisodes > 0 {
-                        Text("全 \(featured.totalEpisodes) 话")
-                    }
-                    if !featured.genres.isEmpty {
-                        Text(featured.genres.prefix(3).joined(separator: " · "))
-                    }
+            VStack(alignment: .leading, spacing: 10) {
+                if !metadataLine.isEmpty {
+                    Text(metadataLine)
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.90))
+                        .lineLimit(1)
+                        .shadow(color: .black.opacity(0.42), radius: 4, y: 1)
                 }
-                .font(.subheadline.weight(.medium).monospacedDigit())
-                .foregroundStyle(ink.opacity(0.86))
-                .shadow(color: scheme == .dark ? .black.opacity(0.35) : .clear, radius: 3, y: 1)
 
                 Group {
                     if model.isSynopsisResolving(for: featured) {
                         DokiSynopsisSkeleton()
-                            .frame(maxWidth: 480, alignment: .leading)
+                            .frame(maxWidth: 500, alignment: .leading)
                             .transition(.opacity)
                     } else {
                         let synopsis = model.displaySynopsis(for: featured)
                         if !synopsis.isEmpty {
                             Text(synopsis)
                                 .font(.callout)
-                                .foregroundStyle(ink.opacity(0.76))
+                                .foregroundStyle(.white.opacity(0.80))
+                                .lineSpacing(2)
                                 .lineLimit(2)
-                                .frame(maxWidth: 480, alignment: .leading)
-                                .shadow(color: scheme == .dark ? .black.opacity(0.35) : .clear, radius: 3, y: 1)
+                                .frame(maxWidth: 500, alignment: .leading)
+                                .shadow(color: .black.opacity(0.42), radius: 4, y: 1)
                                 .transition(.opacity)
                         }
                     }
                 }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: model.isSynopsisResolving(for: featured))
 
-                // Netflix-style Hero Cinema Action Row
+                // Compact cinema rating & status capsule (inspired by Yingxia)
+                let subjectRank = featured.statistics?.rank
+                if (featured.rating ?? 0) > 0 || (subjectRank ?? 0) > 0 || hasCollection {
+                    HStack(spacing: 10) {
+                        if let rating = featured.rating, rating > 0 {
+                            HStack(spacing: 4) {
+                                Image(systemName: "star.fill")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(MacDesignTokens.rating(for: .dark))
+                                Text("Bangumi")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(palette.badgeTint)
+                                Text(String(format: "%.1f", rating))
+                                    .font(.caption.weight(.heavy).monospacedDigit())
+                                    .foregroundStyle(.white)
+                            }
+                        }
+
+                        if let rank = subjectRank, rank > 0 {
+                            if (featured.rating ?? 0) > 0 {
+                                Circle()
+                                    .fill(.white.opacity(0.28))
+                                    .frame(width: 3, height: 3)
+                            }
+                            Text("排名 #\(rank)")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.86))
+                        }
+
+                        if hasCollection {
+                            if (featured.rating ?? 0) > 0 || (subjectRank ?? 0) > 0 {
+                                Circle()
+                                    .fill(.white.opacity(0.28))
+                                    .frame(width: 3, height: 3)
+                            }
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(followState == .watching ? MacDesignTokens.accent(for: .dark) : MacDesignTokens.live(for: .dark))
+                                    .frame(width: 6, height: 6)
+                                Text(followState.title)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white.opacity(0.92))
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.black.opacity(0.46), in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6)
+                    }
+                }
+
+                // Streamlined 1-primary + Liquid Glass action bar
                 HStack(spacing: 10) {
                     if playIntent.isPlayable {
                         Button {
@@ -1158,36 +1639,30 @@ private struct MacHeroCopyContent: View {
                         } label: {
                             Label(playIntent.buttonTitle, systemImage: "play.fill")
                         }
-                        .buttonStyle(MacPrimaryCTAButtonStyle(height: 36, horizontalPadding: 18))
+                        .buttonStyle(MacPrimaryCTAButtonStyle(height: 38, horizontalPadding: 20))
                         .accessibilityIdentifier("hero-play-button")
                     } else {
                         Button(action: onOpenDetail) {
                             Label("查看详情", systemImage: "info.circle.fill")
                         }
-                        .buttonStyle(MacPrimaryCTAButtonStyle(height: 36, horizontalPadding: 18))
+                        .buttonStyle(MacPrimaryCTAButtonStyle(height: 38, horizontalPadding: 20))
                     }
 
                     Menu {
                         FollowStatusChoices(model: model, subject: featured)
                     } label: {
-                        HStack(spacing: 5) {
+                        HStack(spacing: 6) {
                             Image(systemName: hasCollection ? "checkmark" : "plus")
                                 .font(.caption.weight(.bold))
                                 .contentTransition(.symbolEffect(.replace))
                             Text(followTitle)
-                                .font(.subheadline.weight(.medium))
+                                .font(.subheadline.weight(.semibold))
                                 .contentTransition(.opacity)
                         }
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 14)
-                        .frame(height: 36)
-                        .background(
-                            scheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.82),
-                            in: Capsule()
-                        )
-                        .overlay {
-                            Capsule().strokeBorder(MacDesignTokens.hairline(for: scheme, hovering: true), lineWidth: 0.75)
-                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .frame(height: 38)
+                        .modifier(MacCinemaCapsuleGlassModifier(reduceTransparency: reduceTransparency))
                     }
                     .menuStyle(.button)
                     .buttonStyle(.plain)
@@ -1196,9 +1671,15 @@ private struct MacHeroCopyContent: View {
 
                     if playIntent.isPlayable {
                         Button(action: onOpenDetail) {
-                            Label("详情", systemImage: "info.circle")
+                            Image(systemName: "info")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 38, height: 38)
+                                .modifier(MacCinemaCircleGlassModifier(reduceTransparency: reduceTransparency))
                         }
-                        .buttonStyle(MacGlassPillButtonStyle(height: 36, horizontalPadding: 14))
+                        .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.92))
+                        .help("查看番剧详情")
+                        .accessibilityLabel("查看番剧详情")
                     }
                 }
                 .padding(.top, 4)
@@ -1210,10 +1691,10 @@ private struct MacHeroCopyContent: View {
             )
             .animation(beat2Animation, value: revealed)
         }
-        .frame(maxWidth: 500, alignment: .leading)
+        .frame(maxWidth: 540, alignment: .leading)
         .padding(.leading, MacDesignTokens.horizontalInset)
         .padding(.trailing, MacDesignTokens.horizontalInset)
-        .padding(.bottom, 22)
+        .padding(.bottom, 42)
         .padding(.top, 56)
         .task(id: sequence) {
             guard sequence > 0, !revealed else { return }
@@ -1487,9 +1968,9 @@ private struct MacHeroArtworkStage: View {
     let subjects: [Subject]
     let heroHeight: CGFloat
 
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiPureBlackDark) private var pureBlack
     @Environment(\.dokiReduceMotion) private var reduceMotion
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @State private var extractor = SubjectPosterColorExtractor.shared
     @State private var bitmaps: [String: PlatformImage] = [:]
     @State private var bitmapSources: [String: String] = [:]
@@ -1499,6 +1980,7 @@ private struct MacHeroArtworkStage: View {
         let ids: [String]
         let selected: Int
         let wides: [String]
+        let soften: Bool
     }
 
     var body: some View {
@@ -1506,7 +1988,8 @@ private struct MacHeroArtworkStage: View {
         let selected = stage.activeIndex(in: subjects)
         let sequence = stage.transitionSequence
         let dir = CGFloat(stage.transitionDirection >= 0 ? 1 : -1)
-        let activeMelt = MacDesignTokens.canvas(for: scheme, pureBlack: pureBlack)
+        let palette = extractor.themePalette(for: active, scheme: .dark, pureBlack: pureBlack)
+        let activeMelt = palette.heroMelt
 
         let incomingTransition: AnyTransition = .modifier(
             active: MacHeroBackdropTransitionModifier(
@@ -1547,23 +2030,44 @@ private struct MacHeroArtworkStage: View {
             .macScrollParallaxHeader(baseHeight: heroHeight, maxPullScale: 0.16, parallaxFactor: 0.28)
             .clipped()
 
-            // 1) Very light top edge scrim for transparent window toolbar legibility
+            // 1) Top edge scrim for Liquid Glass toolbar legibility
             LinearGradient(
-                colors: [
-                    scheme == .dark ? .black.opacity(0.20) : .white.opacity(0.22),
-                    .clear
+                colors: [Color.black.opacity(0.32), .clear],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 82)
+            .frame(maxHeight: .infinity, alignment: .top)
+
+            // 2) Directional bottom-left cinema reading vignette (preserves crisp right artwork)
+            LinearGradient(
+                stops: [
+                    .init(color: activeMelt.opacity(0.76), location: 0.0),
+                    .init(color: Color.black.opacity(0.46), location: 0.28),
+                    .init(color: Color.black.opacity(0.16), location: 0.56),
+                    .init(color: .clear, location: 0.80)
+                ],
+                startPoint: .bottomLeading,
+                endPoint: .topTrailing
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.50), value: activeMelt)
+        }
+        // Alpha-feather the entire Hero artwork + vignette cleanly into whatever
+        // jewel-tone gradient `MacDiscoverThemeBackdrop` paints beneath, eliminating
+        // any brightness step or horizontal seam at any viewport height.
+        .mask {
+            LinearGradient(
+                stops: [
+                    .init(color: .black, location: 0.00),
+                    .init(color: .black, location: 0.54),
+                    .init(color: .black.opacity(0.78), location: 0.72),
+                    .init(color: .black.opacity(0.28), location: 0.88),
+                    .init(color: .clear, location: 1.00)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(height: 56)
-            .frame(maxHeight: .infinity, alignment: .top)
-
-            // 2) Seamless bottom melt into the page's cinema/gallery canvas
-            bottomMeltGradient(meltColor: activeMelt)
-                .frame(height: 260)
-                .frame(maxHeight: .infinity, alignment: .bottom)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: activeMelt)
         }
         .frame(maxWidth: .infinity)
         .frame(height: heroHeight)
@@ -1572,9 +2076,10 @@ private struct MacHeroArtworkStage: View {
         .task(id: ArtworkWarmKey(
             ids: subjects.map(\.id),
             selected: selected,
-            wides: subjects.map { model.wideArtworkState(for: $0).previewURL?.absoluteString ?? "" }
+            wides: subjects.map { model.wideArtworkState(for: $0).previewURL?.absoluteString ?? "" },
+            soften: !reduceTransparency
         )) {
-            await warmBitmaps(selected: selected)
+            await warmBitmaps(selected: selected, soften: !reduceTransparency)
         }
     }
 
@@ -1622,14 +2127,14 @@ private struct MacHeroArtworkStage: View {
         return nil
     }
 
-    private func warmBitmaps(selected: Int) async {
+    private func warmBitmaps(selected: Int, soften: Bool) async {
         guard subjects.indices.contains(selected) else { return }
         let wanted = Set(subjects.map(\.id))
         bitmaps = bitmaps.filter { wanted.contains($0.key) }
         bitmapSources = bitmapSources.filter { wanted.contains($0.key) }
         failedIDs = failedIDs.filter { wanted.contains($0) }
 
-        await loadBitmapAndColor(for: subjects[selected])
+        await loadBitmapAndColor(for: subjects[selected], soften: soften)
 
         guard subjects.count > 1 else { return }
         let neighborIndices = [
@@ -1647,11 +2152,30 @@ private struct MacHeroArtworkStage: View {
 
         for idx in orderedOthers {
             guard !Task.isCancelled else { return }
-            await loadBitmapAndColor(for: subjects[idx])
+            await loadBitmapAndColor(for: subjects[idx], soften: soften)
         }
     }
 
-    private func loadBitmapAndColor(for subject: Subject) async {
+    private func applyRenderedImage(_ source: PlatformImage, sourceKey: String, for subjectID: String, soften: Bool) async {
+        guard let cg = source.dokiCGImage else {
+            bitmaps[subjectID] = source
+            bitmapSources[subjectID] = sourceKey
+            return
+        }
+        if let rendered = await MacHeroBackdropRenderer.shared.render(cg, soften: soften) {
+            guard !Task.isCancelled else { return }
+            bitmaps[subjectID] = PlatformImage.dokiFromCGImage(rendered.image)
+            bitmapSources[subjectID] = sourceKey
+            if let color = rendered.color {
+                extractor.rememberHeroColor(color, for: subjectID)
+            }
+        } else {
+            bitmaps[subjectID] = source
+            bitmapSources[subjectID] = sourceKey
+        }
+    }
+
+    private func loadBitmapAndColor(for subject: Subject, soften: Bool) async {
         failedIDs.remove(subject.id)
         await model.prepareWideArtwork(subject.id)
         let current = model.subject(id: subject.id) ?? subject
@@ -1663,45 +2187,26 @@ private struct MacHeroArtworkStage: View {
             return
         }
         let resolvedURL: URL? = state.previewURL ?? (state == .unavailable ? current.preferredCardPosterURL : nil)
-        let sourceKey = resolvedURL?.absoluteString ?? ""
-        if let existing = bitmaps[subject.id], bitmapSources[subject.id] == sourceKey {
-            if let cg = existing.dokiCGImage,
-               let color = await Task.detached(priority: .utility, operation: { SubjectPosterColorExtractor.extractHSB(from: cg) }).value {
-                extractor.rememberHeroColor(color, for: subject.id)
-            }
+        let sourceKey = "\(resolvedURL?.absoluteString ?? "")|\(soften)"
+        if bitmaps[subject.id] != nil, bitmapSources[subject.id] == sourceKey {
             return
         }
 
         if let url = resolvedURL {
             if let cached = DokiArtworkView.cachedImage(at: url, pixelLimit: 1600) {
-                bitmaps[subject.id] = cached
-                bitmapSources[subject.id] = sourceKey
-                if let cg = cached.dokiCGImage,
-                   let color = await Task.detached(priority: .utility, operation: { SubjectPosterColorExtractor.extractHSB(from: cg) }).value {
-                    extractor.rememberHeroColor(color, for: subject.id)
-                }
+                await applyRenderedImage(cached, sourceKey: sourceKey, for: subject.id, soften: soften)
                 return
             }
             if let loaded = try? await DokiArtworkView.loadImage(at: url, pixelLimit: 1600),
                !Task.isCancelled {
-                bitmaps[subject.id] = loaded
-                bitmapSources[subject.id] = sourceKey
-                if let cg = loaded.dokiCGImage,
-                   let color = await Task.detached(priority: .utility, operation: { SubjectPosterColorExtractor.extractHSB(from: cg) }).value {
-                    extractor.rememberHeroColor(color, for: subject.id)
-                }
+                await applyRenderedImage(loaded, sourceKey: sourceKey, for: subject.id, soften: soften)
                 return
             }
         }
 
         if let asset = current.backdropAsset ?? current.posterAsset,
            let bundled = PlatformImage.dokiNamed(asset) {
-            bitmaps[subject.id] = bundled
-            bitmapSources[subject.id] = "asset:\(asset)"
-            if let cg = bundled.dokiCGImage,
-               let color = await Task.detached(priority: .utility, operation: { SubjectPosterColorExtractor.extractHSB(from: cg) }).value {
-                extractor.rememberHeroColor(color, for: subject.id)
-            }
+            await applyRenderedImage(bundled, sourceKey: "asset:\(asset)|\(soften)", for: subject.id, soften: soften)
             return
         }
 
@@ -1713,19 +2218,6 @@ private struct MacHeroArtworkStage: View {
             preferBackdrop: true,
             wideURL: model.wideArtworkState(for: current).previewURL,
             allowLegacyBackdrop: false
-        )
-    }
-
-    private func bottomMeltGradient(meltColor: Color) -> some View {
-        LinearGradient(
-            stops: [
-                .init(color: .clear, location: 0.0),
-                .init(color: meltColor.opacity(0.44), location: 0.38),
-                .init(color: meltColor.opacity(0.88), location: 0.72),
-                .init(color: meltColor, location: 1.0)
-            ],
-            startPoint: .top,
-            endPoint: .bottom
         )
     }
 }

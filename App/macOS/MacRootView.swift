@@ -381,10 +381,17 @@ private struct MacSidebarColumn: View {
         MacRootView.makeSidebarSchedule(from: model.discoverSchedule)
     }
 
+    private var isCinemaDiscoverActive: Bool {
+        !aiHost.isShowingMainChat
+            && MacRootView.normalizedSidebarTab(model.selectedTab) == .discover
+            && model.discoverPath.isEmpty
+    }
+
     var body: some View {
         MacSidebarView(
             selectedTab: MacRootView.normalizedSidebarTab(model.selectedTab),
             isAIChatSelected: aiHost.isShowingMainChat,
+            isCinemaDiscoverActive: isCinemaDiscoverActive,
             aiPersona: model.ai.activePersona,
             isAIStreaming: model.ai.isStreaming,
             onSelect: { tab in
@@ -426,6 +433,7 @@ private struct MacSidebarColumn: View {
 struct MacSidebarView: View {
     let selectedTab: AppTab
     var isAIChatSelected: Bool = false
+    var isCinemaDiscoverActive: Bool = false
     var aiPersona: AIPersona = .dokiDefault
     var isAIStreaming: Bool = false
     let onSelect: (AppTab) -> Void
@@ -531,6 +539,11 @@ struct MacSidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        .tint(
+            isCinemaDiscoverActive
+                ? Color.primary.opacity(scheme == .dark ? 0.22 : 0.14)
+                : MacSidebarPalette.iconAccent
+        )
         .transaction { transaction in
             transaction.animation = nil
         }
@@ -555,7 +568,11 @@ struct MacSidebarView: View {
         } icon: {
             Image(systemName: MacRootView.macSidebarSystemImage(for: tab, selected: selectedTab == tab))
                 .symbolRenderingMode(.monochrome)
-                .foregroundStyle(MacSidebarPalette.iconAccent)
+                .foregroundStyle(
+                    isCinemaDiscoverActive
+                        ? Color.primary.opacity(selectedTab == tab ? 0.94 : 0.72)
+                        : MacSidebarPalette.iconAccent
+                )
         }
         .labelStyle(.titleAndIcon)
     }
@@ -950,9 +967,14 @@ private struct MacDetailPane: View {
             openSettings()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // Keep the window backdrop stable while the detail column swaps pages
-        // so the glass sidebar toggle does not flash white.
-        .background(Color(nsColor: .windowBackgroundColor))
+        // Keep the window backdrop stable while non-immersive tabs swap pages,
+        // while leaving the cinema Discover root clear so macOS 26
+        // `.backgroundExtensionEffect()` bleeds seamlessly under the glass sidebar.
+        .background(
+            (!aiHost.isShowingMainChat && activeTab == .discover && model.discoverPath.isEmpty)
+                ? Color.clear
+                : Color(nsColor: .windowBackgroundColor)
+        )
         .onGeometryChange(for: CGSize.self) { proxy in
             proxy.size
         } action: { newSize in

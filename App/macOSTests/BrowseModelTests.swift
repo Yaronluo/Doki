@@ -124,6 +124,79 @@ final class BrowseModelTests: XCTestCase {
     }
 
     @MainActor
+    func testMacDiscoverMetricsHeroHeightAndMetadataLine() {
+        XCTAssertEqual(MacDiscoverMetrics.heroHeight(for: 620), 460)
+        XCTAssertEqual(MacDiscoverMetrics.heroHeight(for: 780), 530)
+        XCTAssertEqual(MacDiscoverMetrics.heroHeight(for: 1080), 620)
+
+        XCTAssertEqual(MacDiscoverMetrics.posterCardWidth(for: 960), 142)
+        XCTAssertEqual(MacDiscoverMetrics.posterCardWidth(for: 1200), 154)
+        XCTAssertEqual(MacDiscoverMetrics.posterCardWidth(for: 1500), 164)
+
+        XCTAssertEqual(MacDiscoverMetrics.continueCardWidth(for: 1200), 272)
+        XCTAssertEqual(MacDiscoverMetrics.continueCardWidth(for: 1400), 292)
+
+        let subject = Subject(
+            id: "bgm-test-metrics",
+            bgmSubjectId: 999999,
+            title: "测试番剧",
+            originalTitle: "Test Anime",
+            tagline: "",
+            synopsis: "测试简介",
+            year: 2026,
+            season: "TV",
+            genres: ["校园", "漫画改", "日常", "恋爱"],
+            posterAsset: nil,
+            backdropAsset: nil,
+            accentHex: "FB7299",
+            rating: 8.4,
+            totalEpisodes: 12,
+            weekday: 1,
+            broadcastTime: "23:00",
+            followState: .watching,
+            updateState: .available,
+            isSeasonPick: true
+        )
+        XCTAssertEqual(
+            MacDiscoverMetrics.heroMetadataLine(for: subject),
+            "校园 / 漫画改 / 日常 · 2026 · 全 12 话"
+        )
+    }
+
+    func testMacHeroBackdropRendererSoftensAndExtractsColor() async throws {
+        let width = 64
+        let height = 36
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return XCTFail("Failed to create CGContext")
+        }
+        ctx.setFillColor(CGColor(red: 0.88, green: 0.24, blue: 0.36, alpha: 1.0))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let source = try XCTUnwrap(ctx.makeImage())
+
+        let softResult = await MacHeroBackdropRenderer.shared.render(source, soften: true)
+        let soft = try XCTUnwrap(softResult)
+        XCTAssertTrue(soft.soften)
+        XCTAssertEqual(soft.image.width, width)
+        XCTAssertEqual(soft.image.height, height)
+        XCTAssertNotNil(soft.color)
+
+        let rawResult = await MacHeroBackdropRenderer.shared.render(source, soften: false)
+        let raw = try XCTUnwrap(rawResult)
+        XCTAssertFalse(raw.soften)
+        XCTAssertEqual(raw.image.width, width)
+        XCTAssertEqual(raw.image.height, height)
+    }
+
+    @MainActor
     func testMacCatalogLogicColumnsFiltersAndFormatting() {
         XCTAssertEqual(MacCatalogLogic.columns(for: 500), 2)
         XCTAssertEqual(MacCatalogLogic.columns(for: 620), 3)

@@ -90,6 +90,8 @@ enum MacDesignTokens {
 
     static let posterRadius: CGFloat = 10
     static let stillRadius: CGFloat = 10
+    static let discoverPosterRadius: CGFloat = 14
+    static let discoverStillRadius: CGFloat = 13
     static let cardRadius: CGFloat = 14
     /// Matches iOS `/r/400/` + 480px card decode bucket so poster walls and rich
     /// lists share one decoded bitmap cache entry at exact @2x Retina sharpness.
@@ -878,6 +880,7 @@ private struct MacImmersiveScrollChromeModifier: ViewModifier {
             }
             .navigationTitle(isScrolledPastHeader ? title : "")
             .toolbarBackground(isScrolledPastHeader ? .visible : .hidden, for: .windowToolbar)
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .scrollEdgeEffectHidden(!isScrolledPastHeader, for: .top)
     }
 }

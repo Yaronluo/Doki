@@ -12,6 +12,7 @@ struct SharedScheduleStripCard: View {
     var height: CGFloat = 192
     #if os(macOS)
     @Environment(\.dokiReduceMotion) private var reduceMotion
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @State private var hovering = false
     #endif
 
@@ -30,9 +31,21 @@ struct SharedScheduleStripCard: View {
                     )
                     #if os(macOS)
                     .scaleEffect(hovering && !reduceMotion ? 1.035 : 1.0)
-                    #endif
                     .frame(width: width, height: height)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    #else
+                    .frame(width: width, height: height)
+                    #endif
+
+                    #if os(macOS)
+                    LinearGradient(
+                        colors: [.clear, Color.black.opacity(0.48)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 52)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .allowsHitTesting(false)
+                    #endif
 
                     VStack {
                         if item.hasDistinctTimeBadge {
@@ -47,9 +60,24 @@ struct SharedScheduleStripCard: View {
                                         .font(.caption2.weight(.bold).monospacedDigit())
                                 }
                                 .foregroundStyle(.white)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3.5)
+                                #if os(macOS)
+                                .background {
+                                    if reduceTransparency {
+                                        Capsule().fill(Color.black.opacity(item.isNext ? 0.84 : 0.68))
+                                    } else {
+                                        Capsule()
+                                            .fill(.ultraThinMaterial)
+                                            .overlay(Capsule().fill(Color.black.opacity(item.isNext ? 0.44 : 0.34)))
+                                    }
+                                }
+                                .overlay {
+                                    Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.5)
+                                }
+                                #else
                                 .background(item.isNext ? Color.black.opacity(0.84) : Color.black.opacity(0.65), in: Capsule())
+                                #endif
                                 Spacer()
                             }
                         }
@@ -58,21 +86,52 @@ struct SharedScheduleStripCard: View {
                             Text(item.statusLabel)
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.white)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3.5)
+                                #if os(macOS)
+                                .background {
+                                    if item.isNext {
+                                        Capsule().fill(DokiTheme.accent.opacity(0.92))
+                                    } else if reduceTransparency {
+                                        Capsule().fill(Color.black.opacity(0.68))
+                                    } else {
+                                        Capsule()
+                                            .fill(.ultraThinMaterial)
+                                            .overlay(Capsule().fill(Color.black.opacity(0.36)))
+                                    }
+                                }
+                                .overlay {
+                                    if !item.isNext {
+                                        Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.5)
+                                    }
+                                }
+                                #else
                                 .background(item.isNext ? DokiTheme.accent.opacity(0.9) : Color.black.opacity(0.62), in: Capsule())
+                                #endif
                             Spacer()
                         }
                     }
-                    .padding(6)
+                    .padding(7)
                 }
                 .frame(width: width, height: height)
+                #if os(macOS)
+                .clipShape(RoundedRectangle(cornerRadius: MacDesignTokens.discoverPosterRadius, style: .continuous))
+                #else
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                #endif
                 .overlay {
                     #if os(macOS)
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    RoundedRectangle(cornerRadius: MacDesignTokens.discoverPosterRadius, style: .continuous)
                         .strokeBorder(
-                            Color.primary.opacity(hovering ? 0.30 : 0.12),
-                            lineWidth: hovering ? 1.15 : 0.5
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(hovering ? 0.42 : 0.22),
+                                    Color.white.opacity(hovering ? 0.14 : 0.05)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: hovering ? 1.15 : 0.65
                         )
                     #else
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -80,6 +139,11 @@ struct SharedScheduleStripCard: View {
                     #endif
                 }
                 #if os(macOS)
+                .shadow(
+                    color: .black.opacity(hovering ? 0.42 : 0.24),
+                    radius: hovering ? 16 : 8,
+                    y: hovering ? 6 : 3
+                )
                 .scaleEffect(hovering && !reduceMotion ? 1.02 : 1.0)
                 #endif
 
@@ -106,6 +170,7 @@ struct SharedWishAlertCard: View {
     var height: CGFloat = 186
     #if os(macOS)
     @Environment(\.dokiReduceMotion) private var reduceMotion
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @State private var hovering = false
     #endif
 
@@ -124,25 +189,71 @@ struct SharedWishAlertCard: View {
                     )
                     #if os(macOS)
                     .scaleEffect(hovering && !reduceMotion ? 1.035 : 1.0)
-                    #endif
                     .frame(width: width, height: height)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    #else
+                    .frame(width: width, height: height)
+                    #endif
+
+                    #if os(macOS)
+                    LinearGradient(
+                        colors: [.clear, Color.black.opacity(0.48)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 52)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .allowsHitTesting(false)
+                    #endif
 
                     Text(alert.badge)
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        #if os(macOS)
+                        .background {
+                            if reduceTransparency {
+                                Capsule().fill(Color.black.opacity(0.72))
+                            } else {
+                                Capsule()
+                                    .fill(.ultraThinMaterial)
+                                    .overlay(Capsule().fill(Color.black.opacity(0.36)))
+                            }
+                        }
+                        .overlay {
+                            Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.5)
+                        }
+                        .padding(7)
+                        #else
                         .background(.black.opacity(0.76), in: Capsule())
                         .padding(6)
+                        #endif
                 }
                 .frame(width: width, height: height)
                 #if os(macOS)
+                .clipShape(RoundedRectangle(cornerRadius: MacDesignTokens.discoverPosterRadius, style: .continuous))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(hovering ? 0.28 : 0.08), lineWidth: hovering ? 1.1 : 0.5)
+                    RoundedRectangle(cornerRadius: MacDesignTokens.discoverPosterRadius, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(hovering ? 0.40 : 0.20),
+                                    Color.white.opacity(hovering ? 0.12 : 0.04)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: hovering ? 1.1 : 0.65
+                        )
                 }
+                .shadow(
+                    color: .black.opacity(hovering ? 0.42 : 0.24),
+                    radius: hovering ? 16 : 8,
+                    y: hovering ? 6 : 3
+                )
                 .scaleEffect(hovering && !reduceMotion ? 1.02 : 1.0)
+                #else
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 #endif
 
                 Text(alert.subject.title)
@@ -180,6 +291,24 @@ struct SharedDarkHorseCard: View {
                     .scaleEffect(hovering && !reduceMotion ? 1.035 : 1.0)
                     #endif
                     .frame(width: Self.width, height: Self.height)
+                    #if os(macOS)
+                    .clipShape(RoundedRectangle(cornerRadius: MacDesignTokens.discoverStillRadius, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: MacDesignTokens.discoverStillRadius, style: .continuous)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(hovering ? 0.40 : 0.22),
+                                        Color.white.opacity(hovering ? 0.14 : 0.05)
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: hovering ? 1.15 : 0.65
+                            )
+                    }
+                    .scaleEffect(hovering && !reduceMotion ? 1.018 : 1.0)
+                    #else
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(alignment: .topTrailing) {
                         if let rating = subject.rating, rating > 0 {
@@ -192,12 +321,6 @@ struct SharedDarkHorseCard: View {
                                 .padding(8)
                         }
                     }
-                    #if os(macOS)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(hovering ? 0.30 : 0.10), lineWidth: hovering ? 1.15 : 0.6)
-                    }
-                    .scaleEffect(hovering && !reduceMotion ? 1.018 : 1.0)
                     #endif
 
                 Text(subject.title)
@@ -206,10 +329,19 @@ struct SharedDarkHorseCard: View {
                     .lineLimit(1)
                     .frame(width: Self.width, alignment: .leading)
 
-                let meta = [
-                    subject.genres.prefix(2).joined(separator: " / "),
-                    subject.year > 0 ? String(subject.year) : nil
-                ].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                let metaParts: [String] = {
+                    var parts: [String] = []
+                    #if os(macOS)
+                    if let rating = subject.rating, rating > 0 {
+                        parts.append(String(format: "★ %.1f", rating))
+                    }
+                    #endif
+                    let genres = subject.genres.prefix(2).joined(separator: " / ")
+                    if !genres.isEmpty { parts.append(genres) }
+                    if subject.year > 0 { parts.append(String(subject.year)) }
+                    return parts
+                }()
+                let meta = metaParts.joined(separator: " · ")
                 if !meta.isEmpty {
                     Text(meta)
                         .font(.caption)
@@ -643,6 +775,7 @@ struct SharedGenreFanCard: View {
                                     .strokeBorder(.white.opacity(0.24), lineWidth: 0.5)
                             }
                             #if os(macOS)
+                            .shadow(color: .black.opacity(0.36), radius: 5, y: 2)
                             .rotationEffect(.degrees(Double(idx - 1) * (hovering && !reduceMotion ? 12.0 : 8.0)))
                             .offset(
                                 x: CGFloat(idx - 1) * (hovering && !reduceMotion ? 9.5 : 7.0),
@@ -657,7 +790,7 @@ struct SharedGenreFanCard: View {
                 }
                 .frame(width: 62, height: 66)
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 2.5) {
                     Text(genre.title)
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.primary)
@@ -669,11 +802,25 @@ struct SharedGenreFanCard: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .frame(width: 174, height: 84)
+            .frame(width: 178, height: 86)
             .background {
                 #if os(macOS)
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(scheme == .dark ? Color.white.opacity(hovering ? 0.13 : 0.08) : Color.black.opacity(hovering ? 0.085 : 0.05))
+                let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+                ZStack {
+                    shape.fill(scheme == .dark ? Color.white.opacity(hovering ? 0.11 : 0.065) : Color.black.opacity(hovering ? 0.085 : 0.05))
+                    shape.fill(
+                        RadialGradient(
+                            colors: [
+                                tint.opacity(hovering ? 0.36 : 0.24),
+                                tint.opacity(0.08),
+                                .clear
+                            ],
+                            center: UnitPoint(x: 0.22, y: 0.5),
+                            startRadius: 4,
+                            endRadius: 124
+                        )
+                    )
+                }
                 #else
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
@@ -682,14 +829,29 @@ struct SharedGenreFanCard: View {
             .overlay {
                 #if os(macOS)
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(tint.opacity(hovering ? 0.55 : 0.28), lineWidth: hovering ? 1.1 : 0.75)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(hovering ? 0.36 : 0.22),
+                                tint.opacity(hovering ? 0.56 : 0.28)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: hovering ? 1.15 : 0.75
+                    )
                 #else
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .strokeBorder(tint.opacity(0.28), lineWidth: 0.75)
                 #endif
             }
             #if os(macOS)
-            .scaleEffect(hovering && !reduceMotion ? 1.02 : 1.0)
+            .shadow(
+                color: .black.opacity(hovering ? 0.36 : 0.20),
+                radius: hovering ? 14 : 7,
+                y: hovering ? 5 : 3
+            )
+            .scaleEffect(hovering && !reduceMotion ? 1.022 : 1.0)
             #endif
         }
         #if os(macOS)
@@ -712,7 +874,7 @@ struct SharedCreatorCircleCard: View {
 
     var body: some View {
         NavigationLink(value: AppRoute.credit(creator.personID, false)) {
-            VStack(spacing: 6) {
+            VStack(spacing: 7) {
                 Group {
                     if let avatarURL {
                         DokiArtworkView(
@@ -738,17 +900,48 @@ struct SharedCreatorCircleCard: View {
                         }
                     }
                 }
+                #if os(macOS)
+                .frame(width: 90, height: 90)
+                .overlay {
+                    // Gently tame stark white studio headshots at the rim on deep jewel backdrops
+                    RadialGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.56),
+                            .init(color: Color.black.opacity(0.18), location: 0.85),
+                            .init(color: Color.black.opacity(0.38), location: 1.00)
+                        ],
+                        center: .center,
+                        startRadius: 0,
+                        endRadius: 46
+                    )
+                    .allowsHitTesting(false)
+                }
+                .clipShape(Circle())
+                .overlay {
+                    Circle().strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(hovering ? 0.52 : 0.34),
+                                Color.white.opacity(hovering ? 0.22 : 0.10)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: hovering ? 1.4 : 0.85
+                    )
+                }
+                .shadow(
+                    color: .black.opacity(hovering ? 0.44 : 0.26),
+                    radius: hovering ? 12 : 7,
+                    y: hovering ? 5 : 3
+                )
+                .scaleEffect(hovering && !reduceMotion ? 1.05 : 1.0)
+                #else
                 .frame(width: 84, height: 84)
                 .clipShape(Circle())
                 .overlay {
-                    #if os(macOS)
-                    Circle().strokeBorder(.white.opacity(hovering ? 0.42 : 0.18), lineWidth: hovering ? 1.4 : 0.75)
-                    #else
                     Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.75)
-                    #endif
                 }
-                #if os(macOS)
-                .scaleEffect(hovering && !reduceMotion ? 1.05 : 1.0)
                 #endif
 
                 Text(creator.name)
@@ -760,7 +953,11 @@ struct SharedCreatorCircleCard: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
+            #if os(macOS)
+            .frame(width: 96)
+            #else
             .frame(width: 92)
+            #endif
         }
         #if os(macOS)
         .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.97))
