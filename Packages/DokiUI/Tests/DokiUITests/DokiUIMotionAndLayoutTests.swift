@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import Testing
+import DokiCore
 @testable import DokiUI
 
 @Suite("DokiUI motion math and shared invariants")
@@ -123,5 +124,44 @@ struct DokiUIMotionAndLayoutTests {
             #expect(m.fadeEnd > m.fadeThreeQuarter)
             #expect(m.fadeEnd <= 0.96)
         }
+    }
+
+    @Test("Cinema metadata formatter aligns Hero copy, sub-minute progress, score share, and episode segments")
+    func cinemaMetadataFormatterInvariants() {
+        let subject = Subject(
+            id: "bgm-1",
+            bgmSubjectId: 1,
+            title: "学生会也有洞！",
+            originalTitle: "生徒会にも穴はある！",
+            tagline: "",
+            synopsis: "测试简介",
+            year: 2026,
+            season: "春",
+            genres: ["校园", "漫画改", "日常", "搞笑"],
+            posterAsset: nil,
+            backdropAsset: nil,
+            accentHex: "FB7299",
+            rating: 7.8,
+            totalEpisodes: 12,
+            weekday: 4,
+            broadcastTime: "23:00",
+            followState: .watching,
+            updateState: .available,
+            isSeasonPick: true
+        )
+        #expect(DokiCinemaMetadataFormatter.heroMetadataLine(for: subject) == "校园 / 漫画改 / 日常 · 2026 · 全 12 话")
+        #expect(DokiCinemaMetadataFormatter.episodeWatchedText(seconds: 0.4) == "已看 1 秒")
+        #expect(DokiCinemaMetadataFormatter.episodeWatchedText(seconds: 38) == "已看 38 秒")
+        #expect(DokiCinemaMetadataFormatter.episodeWatchedText(seconds: 59) == "已看 59 秒")
+        #expect(DokiCinemaMetadataFormatter.episodeWatchedText(seconds: 60) == "已看 1 分钟")
+        #expect(DokiCinemaMetadataFormatter.episodeWatchedText(seconds: 755, prefix: "上次看到") == "上次看到 12 分钟")
+
+        #expect(abs(DokiCinemaMetadataFormatter.scoreSharePercentage(count: 25, total: 100) - 25.0) < 0.001)
+        #expect(DokiCinemaMetadataFormatter.scoreSharePercentage(count: 0, total: 100) == 0)
+        #expect(DokiCinemaMetadataFormatter.scoreSharePercentage(count: 10, total: 0) == 0)
+
+        #expect(DokiCinemaMetadataFormatter.episodeSegments(totalCount: 12).isEmpty)
+        #expect(DokiCinemaMetadataFormatter.episodeSegments(totalCount: 24).isEmpty)
+        #expect(DokiCinemaMetadataFormatter.episodeSegments(totalCount: 50) == [0..<24, 24..<48, 48..<50])
     }
 }

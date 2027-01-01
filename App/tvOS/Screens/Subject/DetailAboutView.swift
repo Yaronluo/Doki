@@ -94,13 +94,25 @@ struct DetailAboutView: View {
                             .foregroundStyle(.secondary)
                             .padding(.leading, 4)
                     }
+                    if let rank = subject.statistics?.rank, rank > 0 {
+                        Text("· #\(rank.formatted())")
+                            .font(.system(size: 17, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 if distribution.values.contains(where: { $0 > 0 }) {
-                    bars
+                    DokiInteractiveRatingChart(
+                        distribution: distribution,
+                        totalCount: ratingCount,
+                        barHeight: 62,
+                        scale: .tv,
+                        ratingGold: TVDesignTokens.rating(for: scheme),
+                        selectedScore: .constant(nil)
+                    )
+                    .padding(.top, 14)
                 }
             }
             .frame(width: 440, alignment: .leading)
-            .accessibilityIdentifier("detail-rating-distribution")
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 Text("暂无评分")
@@ -109,50 +121,5 @@ struct DetailAboutView: View {
             }
             .frame(width: 440, alignment: .leading)
         }
-    }
-
-    private var bars: some View {
-        let largest = max(1, distribution.values.max() ?? 1)
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .bottom, spacing: 8) {
-                ForEach(1...10, id: \.self) { score in
-                    let count = max(0, distribution[String(score)] ?? 0)
-                    let isPeak = count == largest && count > 0
-                    Capsule(style: .continuous)
-                        .fill(
-                            isPeak
-                                ? AnyShapeStyle(TVDesignTokens.accent(for: scheme))
-                                : AnyShapeStyle(
-                                    LinearGradient(
-                                        colors: [
-                                            TVDesignTokens.rating(for: scheme).opacity(count == 0 ? 0.16 : 0.78),
-                                            TVDesignTokens.accent(for: scheme).opacity(count == 0 ? 0.12 : 0.45)
-                                        ],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    )
-                                )
-                        )
-                        .frame(width: 15, height: max(5, 56 * CGFloat(count) / CGFloat(largest)))
-                        .accessibilityLabel("\(score) 分，\(count) 人")
-                }
-            }
-            .frame(height: 58, alignment: .bottom)
-
-            HStack {
-                Text("1")
-                Spacer()
-                Text("5")
-                Spacer()
-                Text("10")
-            }
-            .font(.system(size: 13, weight: .medium, design: .rounded))
-            .monospacedDigit()
-            .foregroundStyle(.tertiary)
-            .frame(width: 222)
-        }
-        .padding(.top, 14)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("评分分布")
     }
 }

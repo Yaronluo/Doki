@@ -514,42 +514,15 @@ struct MacSubjectDetailView: View {
 
     @ViewBuilder
     private func detailMetadataRow(_ subject: Subject, primaryStudio: SubjectStudioEntry?) -> some View {
-        let genres = Array(subject.genres.prefix(3))
         let airing = model.activeCalendarAiring(for: subject)
 
-        HStack(spacing: 8) {
-            if let air = subject.airDate, !air.isEmpty {
-                metadataYearBadge(air)
-            } else if subject.year > 0 {
-                metadataYearBadge(String(subject.year))
-            }
-
-            if !genres.isEmpty {
-                HStack(spacing: 5) {
-                    ForEach(Array(genres.enumerated()), id: \.offset) { idx, genre in
-                        if idx > 0 {
-                            Text("·")
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(.white.opacity(0.38))
-                        }
-                        Text(genre)
-                            .font(.system(size: 13, weight: .medium))
-                            .tracking(0.25)
-                            .foregroundStyle(.white.opacity(0.90))
-                    }
-                }
-                .lineLimit(1)
-            }
-
-            Rectangle()
-                .fill(Color.white.opacity(0.28))
-                .frame(width: 1, height: 10)
-
-            Text(subject.totalEpisodes > 0 ? "全 \(subject.totalEpisodes) 话" : "连载中")
-                .font(.system(size: 13, weight: .medium).monospacedDigit())
-                .foregroundStyle(.white.opacity(0.80))
-                .lineLimit(1)
-
+        DokiCinemaMetadataRow(
+            subject: subject,
+            scale: .regular,
+            maxGenres: 3,
+            preferFullAirDate: true,
+            showOngoingFallback: true
+        ) {
             if let primaryStudio {
                 Rectangle()
                     .fill(Color.white.opacity(0.28))
@@ -592,90 +565,20 @@ struct MacSubjectDetailView: View {
                 .lineLimit(1)
             }
         }
-        .shadow(color: .black.opacity(0.36), radius: 6, y: 1.5)
-    }
-
-    private func metadataYearBadge(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
-            .tracking(0.3)
-            .foregroundStyle(.white.opacity(0.94))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2.5)
-            .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(Color.white.opacity(0.12))
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.30), lineWidth: 0.65)
-            }
     }
 
     @ViewBuilder
     private func reputationBadgeStrip(_ subject: Subject) -> some View {
-        let rating = subject.rating ?? 0
-        let rank = subject.statistics?.rank ?? 0
-        let ratingCount = subject.statistics?.ratingCount ?? 0
         let myRate = model.accountCollectionRates[subject.id] ?? 0
         let palette = extractor.themePalette(for: subject, scheme: .dark, pureBlack: pureBlack)
 
-        if rating > 0 || myRate > 0 || rank > 0 {
-            HStack(spacing: 10) {
-                if rating > 0 {
-                    HStack(spacing: 5) {
-                        Text("BGM")
-                            .font(.system(size: 9.5, weight: .black, design: .rounded))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(palette.badgeTint, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-
-                        Image(systemName: "star.fill")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(MacDesignTokens.rating(for: .dark))
-
-                        Text(String(format: "%.1f", rating))
-                            .font(.system(size: 14, weight: .heavy, design: .rounded).monospacedDigit())
-                            .foregroundStyle(.white)
-                    }
-                }
-
-                if rank > 0 {
-                    Text("#\(rank.formatted())")
-                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.76))
-                }
-
-                if ratingCount > 0 {
-                    Text("\(ratingCount.formatted()) 人评分")
-                        .font(.system(size: 12, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.58))
-                }
-
-                if myRate > 0 {
-                    Button {
-                        showCollectionEditor = true
-                    } label: {
-                        HStack(spacing: 3.5) {
-                            Image(systemName: "star.fill")
-                                .font(.system(size: 9.5, weight: .bold))
-                            Text("我评 \(myRate)")
-                                .font(.system(size: 11.5, weight: .bold).monospacedDigit())
-                        }
-                        .foregroundStyle(MacDesignTokens.rating(for: .dark))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(MacDesignTokens.rating(for: .dark).opacity(0.16), in: Capsule())
-                        .overlay {
-                            Capsule().strokeBorder(MacDesignTokens.rating(for: .dark).opacity(0.36), lineWidth: 0.65)
-                        }
-                    }
-                    .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.96))
-                }
-            }
-            .shadow(color: .black.opacity(0.32), radius: 6, y: 1.5)
-        }
+        DokiDetailReputationStrip(
+            subject: subject,
+            badgeTint: palette.badgeTint,
+            myRate: myRate,
+            scale: .regular,
+            onEditRate: { showCollectionEditor = true }
+        )
     }
 
     @ViewBuilder

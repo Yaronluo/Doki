@@ -72,6 +72,8 @@ struct IOSSubjectDetailView: View {
     @State private var showOverviewSheet = false
     @State private var showAllEpisodesSheet = false
     @State private var showAllCommentsSheet = false
+    @State private var showPosterViewer = false
+    @State private var selectedScore: Int?
     @State private var danmakuSheetEpisode: Episode?
     @State private var stillViewer: SubjectStillViewerSelection?
     @State private var confirmBatchCache = false
@@ -137,6 +139,11 @@ struct IOSSubjectDetailView: View {
         }
         .fullScreenCover(item: $stillViewer) { selection in
             IOSSubjectStillViewer(model: model, selection: selection)
+        }
+        .fullScreenCover(isPresented: $showPosterViewer) {
+            if let subject {
+                DokiSubjectPosterViewer(subject: subject)
+            }
         }
         .sheet(isPresented: $showOverviewSheet) {
             if let subject {
@@ -231,7 +238,7 @@ struct IOSSubjectDetailView: View {
                     IOSAIToolbarButton(
                         persona: model.ai.activePersona,
                         isStreaming: model.ai.isStreaming,
-                        accessibilityLabel: "问看板娘",
+                        accessibilityLabel: "问 \(model.ai.activePersona.name)",
                         accessibilityIdentifier: "ios-detail-open-ai"
                     ) {
                         openAIContext?(model.aiPageContext(for: subject))
@@ -298,6 +305,12 @@ struct IOSSubjectDetailView: View {
             }
 
             Divider()
+
+            Button {
+                showPosterViewer = true
+            } label: {
+                Label("查看典藏竖版封面", systemImage: "photo.artframe")
+            }
 
             if let shareURL = DokiDeepLink.subjectURL(subjectID: subjectID) {
                 ShareLink(item: shareURL) {
@@ -414,7 +427,13 @@ struct IOSSubjectDetailView: View {
                                 creditRail(staff, character: false, accentHex: subject.accentHex)
                             }
 
-                            infoAndScoreSection(subject, studios: studios, characters: characters, staff: staff)
+                            infoAndScoreSection(
+                                subject,
+                                studios: studios,
+                                characters: characters,
+                                staff: staff,
+                                primaryEpisode: watchAction.episode ?? sortedEpisodes.first
+                            )
 
                             if !comments.isEmpty {
                                 commentsSection(comments)
@@ -503,11 +522,15 @@ struct IOSSubjectDetailView: View {
 
             let metaLine = metadataLine(for: subject)
             if !metaLine.isEmpty {
-                Text(metaLine)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.76))
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
+                DokiCinemaMetadataRow(
+                    subject: subject,
+                    scale: .compact,
+                    maxGenres: 2,
+                    showOngoingFallback: true,
+                    isFilm: SubjectSeriesPresentation.isFilm(subject),
+                    seasonBadge: subject.seasonBadge,
+                    accessibilityText: metaLine
+                )
             }
 
             HStack(spacing: 12) {
@@ -577,7 +600,7 @@ struct IOSSubjectDetailView: View {
                     } label: {
                         Text(displayedSynopsis)
                             .font(.subheadline)
-                            .lineSpacing(2.5)
+                            .lineSpacing(3.5)
                             .foregroundStyle(.white.opacity(0.86))
                             .lineLimit(3)
                             .multilineTextAlignment(.leading)
@@ -790,58 +813,19 @@ struct IOSSubjectDetailView: View {
 
     @ViewBuilder
     private func bangumiRatingBadgeRow(_ subject: Subject, myRate: Int?) -> some View {
-        let rating = subject.rating ?? 0
-        let rated = (myRate ?? 0) > 0
-        if rating > 0 || rated {
-            HStack(spacing: 8) {
-                Text("BGM")
-                    .font(.system(size: 10, weight: .heavy, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.90))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2.5)
-                    .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-
-                if rating > 0 {
-                    HStack(spacing: 3.5) {
-                        Image(systemName: "star.fill")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(IOSPalette.ratingGold)
-                        Text(String(format: "%.1f", rating))
-                            .font(.subheadline.weight(.bold).monospacedDigit())
-                            .foregroundStyle(.white)
-                    }
-
-                    if let fact = ratingMetaFact(subject.statistics) {
-                        Text(fact)
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.68))
-                    }
-                }
-
-                if let myRate, myRate > 0 {
-                    Text("我评 \(myRate)")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2.5)
-                        .background(IOSPalette.accent.opacity(0.32), in: Capsule())
-                }
-            }
-            .lineLimit(1)
-            .frame(maxWidth: .infinity)
-        }
-    }
-
-    private func ratingMetaFact(_ stats: SubjectStatistics?) -> String? {
-        guard let stats else { return nil }
-        var pieces: [String] = []
-        if let rank = stats.rank, rank > 0 {
-            pieces.append("#\(rank.formatted())")
-        }
-        if let count = stats.ratingCount, count > 0 {
-            pieces.append("\(count.formatted()) 人")
-        }
-        return pieces.isEmpty ? nil : "(\(pieces.joined(separator: " · ")))"
+        let palette = IOSPosterColorExtractor.shared.themePalette(
+            for: subject,
+            scheme: scheme,
+            pureBlack: pureBlack
+        )
+        DokiDetailReputationStrip(
+            subject: subject,
+            badgeTint: palette.badgeTint,
+            myRate: myRate ?? 0,
+            scale: .compact,
+            onEditRate: { showCollectionEditor = true }
+        )
+        .frame(maxWidth: .infinity)
     }
 
     @ViewBuilder
@@ -1169,8 +1153,12 @@ struct IOSSubjectDetailView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(alignment: .top, spacing: 14) {
                             ForEach(sortedEpisodes) { episode in
-                                episodeCard(subject: subject, episode: episode)
-                                    .id(episode.id)
+                                episodeCard(
+                                    subject: subject,
+                                    episode: episode,
+                                    isCurrentFocus: episode.id == primaryEpisode?.id
+                                )
+                                .id(episode.id)
                             }
                         }
                         .padding(.horizontal, 20)
@@ -1198,7 +1186,7 @@ struct IOSSubjectDetailView: View {
     }
 
     @ViewBuilder
-    private func episodeCard(subject: Subject, episode: Episode) -> some View {
+    private func episodeCard(subject: Subject, episode: Episode, isCurrentFocus: Bool) -> some View {
         let watched = model.isWatched(episode)
         let downloaded = model.isEpisodeOfflineDownloaded(episode.id)
         let downloading = model.activeOfflineDownloads.contains(episode.id)
@@ -1206,6 +1194,7 @@ struct IOSSubjectDetailView: View {
         let playbackProgress = model.progress(for: episode.id)
         let stillURL = model.episodeStillURL(subjectID: subject.id, episode: episode)
         let mins = Int((episode.durationSeconds / 60).rounded())
+        let cardShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
 
         VStack(alignment: .leading, spacing: 7) {
             Button {
@@ -1241,36 +1230,48 @@ struct IOSSubjectDetailView: View {
                             if mins > 0 {
                                 Text("\(mins) 分钟")
                                     .font(.caption2.weight(.medium).monospacedDigit())
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(.white.opacity(0.92))
                                     .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(.black.opacity(0.58), in: Capsule())
+                                    .padding(.vertical, 2.5)
+                                    .background(.black.opacity(0.50), in: Capsule())
                             }
                         }
                     }
                     .padding(8)
 
-                    if let playbackProgress, playbackProgress.positionSeconds > 1 {
+                    if let playbackProgress, playbackProgress.positionSeconds > 1, !watched {
                         VStack {
                             Spacer()
                             GeometryReader { geo in
                                 ZStack(alignment: .leading) {
-                                    Rectangle().fill(.white.opacity(0.28))
+                                    Rectangle().fill(.white.opacity(0.24))
                                     Rectangle()
                                         .fill(IOSPalette.accent)
                                         .frame(width: geo.size.width * min(1, max(0, playbackProgress.fraction)))
+                                        .shadow(color: IOSPalette.accent.opacity(0.70), radius: 4)
                                 }
                             }
-                            .frame(height: 3)
+                            .frame(height: 3.5)
                         }
                     }
                 }
                 .frame(width: 260, height: 146)
-                .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .clipShape(cardShape)
                 .overlay {
-                    RoundedRectangle(cornerRadius: 15, style: .continuous)
-                        .strokeBorder(.primary.opacity(0.10), lineWidth: 0.6)
+                    if isCurrentFocus {
+                        cardShape.strokeBorder(
+                            LinearGradient(
+                                colors: [IOSPalette.accent.opacity(0.74), Color.white.opacity(0.28)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1.2
+                        )
+                    } else {
+                        cardShape.strokeBorder(DokiCinemaSurfaces.specularRimGradient(hovering: false), lineWidth: 0.75)
+                    }
                 }
+                .shadow(color: .black.opacity(0.24), radius: 8, y: 4)
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("detail-episode-\(episode.id)")
@@ -1279,11 +1280,19 @@ struct IOSSubjectDetailView: View {
                 Button {
                     model.presentPlayer(for: subject, episode: episode)
                 } label: {
-                    Text(displayedEpisodeFullLine(for: episode, in: subject))
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 6) {
+                        if isCurrentFocus {
+                            Circle()
+                                .fill(IOSPalette.accent)
+                                .frame(width: 6, height: 6)
+                                .shadow(color: IOSPalette.accent.opacity(0.8), radius: 4)
+                        }
+                        Text(displayedEpisodeFullLine(for: episode, in: subject))
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.plain)
 
@@ -1316,12 +1325,29 @@ struct IOSSubjectDetailView: View {
                 .accessibilityLabel("\(model.episodeShortLabel(for: episode, in: subject))更多操作")
             }
 
-            let episodeSynopsis = model.displayEpisodeSynopsis(for: episode, subjectID: subject.id)
-            if !episodeSynopsis.isEmpty {
-                Text(episodeSynopsis)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+            if let playbackProgress, playbackProgress.positionSeconds > 1, !watched {
+                HStack(spacing: 5) {
+                    Text(DokiCinemaMetadataFormatter.episodeWatchedText(seconds: playbackProgress.positionSeconds))
+                        .foregroundStyle(IOSPalette.accent)
+                        .fontWeight(.medium)
+                    if downloading {
+                        Text("· 缓存 \(Int(dlProgress * 100))%")
+                            .foregroundStyle(.secondary)
+                    } else if downloaded {
+                        Text("· 已离线")
+                            .foregroundStyle(.green)
+                    }
+                }
+                .font(.caption)
+                .lineLimit(1)
+            } else {
+                let episodeSynopsis = model.displayEpisodeSynopsis(for: episode, subjectID: subject.id)
+                if !episodeSynopsis.isEmpty {
+                    Text(episodeSynopsis)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
             }
         }
         .frame(width: 260, alignment: .leading)
@@ -1434,12 +1460,12 @@ struct IOSSubjectDetailView: View {
                 .background(.black.opacity(0.55), in: Circle())
                 .accessibilityLabel("已离线")
         } else if watched {
-            Label("已看", systemImage: "checkmark")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(.black.opacity(0.58), in: Capsule())
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.92))
+                .padding(3)
+                .background(.black.opacity(0.46), in: Circle())
+                .accessibilityLabel("已看完")
         }
     }
 
@@ -1538,60 +1564,137 @@ struct IOSSubjectDetailView: View {
         _ subject: Subject,
         studios: [SubjectStudioEntry],
         characters: [CatalogCredit],
-        staff: [CatalogCredit]
+        staff: [CatalogCredit],
+        primaryEpisode: Episode? = nil
     ) -> some View {
         let distribution = subject.statistics?.distribution ?? [:]
         let factItems = buildFactItems(subject, studios: studios, characters: characters, staff: staff)
+        let primaryStudio = studios.first
+        let danmakuTitle = primaryEpisode.flatMap { model.danmakuMappings[$0.id]?.title }
+        let cardShape = RoundedRectangle(cornerRadius: 20, style: .continuous)
 
         if !distribution.isEmpty || !factItems.isEmpty || !subject.genres.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
-                Text("作品信息")
+                Text("典藏档案与口碑")
                     .font(.system(size: 19, weight: .semibold))
                     .padding(.horizontal, 20)
 
-                if !distribution.isEmpty || !factItems.isEmpty {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if !distribution.isEmpty {
-                            scoreDistributionBlock(
-                                distribution,
-                                totalCount: subject.statistics?.ratingCount
-                            )
-                        }
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(alignment: .top, spacing: 16) {
+                        Button {
+                            showPosterViewer = true
+                        } label: {
+                            let coverShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            ZStack(alignment: .bottomTrailing) {
+                                DokiArtworkView(
+                                    assetName: subject.posterAsset,
+                                    title: subject.title,
+                                    accentHex: subject.accentHex,
+                                    remoteURL: subject.preferredHeroPosterURL ?? subject.preferredCardPosterURL,
+                                    retainWhileLoading: true,
+                                    pixelLimit: 480
+                                )
+                                .frame(width: 82, height: 123)
 
-                        if !distribution.isEmpty && !factItems.isEmpty {
-                            Divider().opacity(0.35)
-                        }
-
-                        if !factItems.isEmpty {
-                            LazyVGrid(
-                                columns: [GridItem(.flexible(), alignment: .topLeading), GridItem(.flexible(), alignment: .topLeading)],
-                                alignment: .leading,
-                                spacing: 16
-                            ) {
-                                ForEach(factItems, id: \.label) { item in
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(item.label)
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                        Text(item.value)
-                                            .font(.subheadline)
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(3)
+                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(5)
+                                    .background(.black.opacity(0.58), in: Circle())
+                                    .overlay {
+                                        Circle().strokeBorder(.white.opacity(0.24), lineWidth: 0.5)
                                     }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(5)
+                            }
+                            .clipShape(coverShape)
+                            .overlay {
+                                coverShape.strokeBorder(DokiCinemaSurfaces.specularRimGradient(hovering: false), lineWidth: 0.75)
+                            }
+                            .shadow(color: .black.opacity(0.36), radius: 10, y: 4)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("查看典藏竖版封面")
+                        .accessibilityIdentifier("detail-bento-poster-button")
+
+                        LazyVGrid(
+                            columns: [GridItem(.flexible(), alignment: .topLeading), GridItem(.flexible(), alignment: .topLeading)],
+                            alignment: .leading,
+                            spacing: 12
+                        ) {
+                            if let primaryStudio {
+                                let studioLabel = primaryStudio.isPrimaryProduction ? "动画制作" : "出品方"
+                                if let route = model.studioRoute(for: primaryStudio) {
+                                    NavigationLink(value: route) {
+                                        archiveFactCell(label: studioLabel, value: primaryStudio.displayName, interactive: true)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("detail-archive-primary-studio")
+                                } else {
+                                    archiveFactCell(label: studioLabel, value: primaryStudio.displayName, interactive: false)
                                 }
                             }
+
+                            ForEach(factItems, id: \.label) { item in
+                                archiveFactCell(label: item.label, value: item.value, interactive: false)
+                            }
+
+                            if let primaryEpisode {
+                                Button {
+                                    danmakuSheetEpisode = primaryEpisode
+                                } label: {
+                                    archiveFactCell(
+                                        label: "弹幕库",
+                                        value: danmakuTitle ?? "自动匹配",
+                                        interactive: true
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("detail-archive-danmaku")
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .padding(18)
-                    .background(
-                        .primary.opacity(scheme == .dark ? 0.06 : 0.05),
-                        in: RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    )
-                    .padding(.horizontal, 20)
+
+                    if !distribution.isEmpty || (subject.rating ?? 0) > 0 {
+                        Divider().opacity(0.35)
+                        scoreDistributionBlock(
+                            subject,
+                            distribution: distribution,
+                            totalCount: subject.statistics?.ratingCount
+                        )
+                    }
+                }
+                .padding(18)
+                .background(
+                    .primary.opacity(scheme == .dark ? 0.065 : 0.05),
+                    in: cardShape
+                )
+                .overlay {
+                    cardShape.strokeBorder(DokiCinemaSurfaces.specularRimGradient(hovering: false), lineWidth: 0.75)
+                }
+                .padding(.horizontal, 20)
+            }
+        }
+    }
+
+    private func archiveFactCell(label: String, value: String, interactive: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 3) {
+                Text(value)
+                    .font(.footnote.weight(interactive ? .semibold : .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                if interactive {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.secondary)
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func buildFactItems(
@@ -1601,9 +1704,6 @@ struct IOSSubjectDetailView: View {
         staff: [CatalogCredit]
     ) -> [(label: String, value: String)] {
         var items: [(label: String, value: String)] = []
-        if let primary = studios.first {
-            items.append((primary.isPrimaryProduction ? "动画制作" : "出品方", primary.displayName))
-        }
         if !subject.originalTitle.isEmpty && subject.originalTitle != subject.title {
             items.append(("原名", subject.originalTitle))
         }
@@ -1632,50 +1732,89 @@ struct IOSSubjectDetailView: View {
     }
 
     @ViewBuilder
-    private func scoreDistributionBlock(_ distribution: [String: Int], totalCount: Int?) -> some View {
+    private func scoreDistributionBlock(
+        _ subject: Subject,
+        distribution: [String: Int],
+        totalCount: Int?
+    ) -> some View {
+        let rating = subject.rating ?? 0
+        let rank = subject.statistics?.rank
+        let myRate = model.collectionEditorDraft(for: subject).rate
         let pairs = (1...10).map { score in (score: score, count: max(0, distribution[String(score)] ?? 0)) }
-        let maxVal = max(1, pairs.map(\.count).max() ?? 1)
-        let barHeight: CGFloat = 56
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("评分分布")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                if let totalCount, totalCount > 0 {
-                    Text("\(totalCount.formatted()) 人评分")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+        let distributionTotal = max(totalCount ?? 0, pairs.reduce(0) { $0 + $1.count })
+        let selectedItem = selectedScore.flatMap { score in pairs.first(where: { $0.score == score }) }
+
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("Bangumi 口碑")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 6)
+                if let selectedItem {
+                    let pct = DokiCinemaMetadataFormatter.scoreSharePercentage(
+                        count: selectedItem.count,
+                        total: distributionTotal
+                    )
+                    Text(String(format: "%d 分 · %@ 人 (%.1f%%)", selectedItem.score, selectedItem.count.formatted(), pct))
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(IOSPalette.ratingGold)
+                        .transition(.opacity)
+                } else if let rank, rank > 0 {
+                    Text("排名 #\(rank.formatted())")
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.74))
                 }
             }
-            HStack(alignment: .bottom, spacing: 6) {
-                ForEach(pairs, id: \.score) { item in
-                    let ratio = CGFloat(item.count) / CGFloat(maxVal)
-                    let isPeak = item.count == maxVal && item.count > 0
-                    VStack(spacing: 5) {
-                        ZStack(alignment: .bottom) {
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(.primary.opacity(scheme == .dark ? 0.09 : 0.07))
-                                .frame(height: barHeight)
-                            if item.count > 0 {
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(
-                                        isPeak
-                                            ? IOSPalette.ratingGold
-                                            : IOSPalette.ratingGold.opacity(item.score >= 8 ? 0.80 : 0.56)
-                                    )
-                                    .frame(height: max(4, barHeight * ratio))
-                            }
-                        }
-                        Text("\(item.score)")
-                            .font(.system(size: 11, weight: isPeak ? .semibold : .regular).monospacedDigit())
-                            .foregroundStyle(isPeak ? .primary : .secondary)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: selectedScore)
+
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                if rating > 0 {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(IOSPalette.ratingGold)
+                        Text(String(format: "%.1f", rating))
+                            .font(.system(size: 28, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(.white)
                     }
-                    .frame(maxWidth: .infinity)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("\(item.score) 分，\(item.count) 人")
+                    if distributionTotal > 0 {
+                        Text("\(distributionTotal.formatted()) 人评分")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                Spacer(minLength: 6)
+                Button {
+                    showCollectionEditor = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: myRate > 0 ? "star.fill" : "plus")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(myRate > 0 ? IOSPalette.ratingGold : .white.opacity(0.85))
+                        Text(myRate > 0 ? "我评 \(myRate)" : "写短评")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.92))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.white.opacity(0.11), in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.6)
+                    }
+                }
+                .buttonStyle(.plain)
             }
-            .accessibilityIdentifier("detail-rating-distribution")
+
+            if !distribution.isEmpty {
+                DokiInteractiveRatingChart(
+                    distribution: distribution,
+                    totalCount: distributionTotal,
+                    barHeight: 62,
+                    scale: .compact,
+                    ratingGold: IOSPalette.ratingGold,
+                    selectedScore: $selectedScore
+                )
+            }
         }
     }
 
@@ -2102,17 +2241,91 @@ private struct IOSDetailAllEpisodesSheet: View {
     let episodes: [Episode]
     @Binding var danmakuSheetEpisode: Episode?
 
+    @AppStorage("doki.ios.detail.episodeGridMode") private var episodeGridMode = false
     @Environment(\.dismiss) private var dismiss
     @State private var reversed = false
+    @State private var selectedSegmentStart: Int?
 
     private var orderedEpisodes: [Episode] {
         reversed ? episodes.reversed() : episodes
     }
 
+    private var segments: [Range<Int>] {
+        DokiCinemaMetadataFormatter.episodeSegments(totalCount: orderedEpisodes.count)
+    }
+
+    private var activeSegment: Range<Int>? {
+        guard !segments.isEmpty else { return nil }
+        if let selectedSegmentStart,
+           let matched = segments.first(where: { $0.lowerBound == selectedSegmentStart }) {
+            return matched
+        }
+        return segments.first
+    }
+
+    private var displayedEpisodes: [Episode] {
+        activeSegment.map { Array(orderedEpisodes[$0]) } ?? orderedEpisodes
+    }
+
+    private func segmentTitle(for range: Range<Int>) -> String {
+        guard !orderedEpisodes.isEmpty,
+              orderedEpisodes.indices.contains(range.lowerBound),
+              orderedEpisodes.indices.contains(range.upperBound - 1) else {
+            return "\(range.lowerBound + 1)–\(range.upperBound)"
+        }
+        let first = orderedEpisodes[range.lowerBound].sort.formatted()
+        let last = orderedEpisodes[range.upperBound - 1].sort.formatted()
+        return "\(first)–\(last) 话"
+    }
+
     var body: some View {
         NavigationStack {
-            ScrollViewReader { proxy in
-            List {
+            VStack(spacing: 0) {
+                if !segments.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(segments, id: \.lowerBound) { range in
+                                let selected = activeSegment?.lowerBound == range.lowerBound
+                                Button {
+                                    selectedSegmentStart = range.lowerBound
+                                } label: {
+                                    Text(segmentTitle(for: range))
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(selected ? .black : .primary)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            selected ? Color.white : Color.primary.opacity(0.10),
+                                            in: Capsule()
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                    }
+                }
+
+                ScrollViewReader { proxy in
+                    if episodeGridMode {
+                        ScrollView {
+                            LazyVGrid(
+                                columns: [GridItem(.flexible(), spacing: 12, alignment: .top), GridItem(.flexible(), spacing: 12, alignment: .top)],
+                                spacing: 14
+                            ) {
+                                ForEach(displayedEpisodes) { episode in
+                                    allEpisodesGridCard(episode)
+                                        .id(episode.id)
+                                }
+                            }
+                            .padding(16)
+                        }
+                        .task(id: episodes.map(\.id)) {
+                            scrollToFocusedEpisode(using: proxy)
+                        }
+                    } else {
+                        List {
                 if let batchError = seasonStatusInSheet.error, !seasonStatusInSheet.isTranslating {
                     Section {
                         HStack(spacing: 8) {
@@ -2153,7 +2366,7 @@ private struct IOSDetailAllEpisodesSheet: View {
                         }
                     }
                 }
-                ForEach(orderedEpisodes) { episode in
+                ForEach(displayedEpisodes) { episode in
                     let watched = model.isWatched(episode)
                     let downloaded = model.isEpisodeOfflineDownloaded(episode.id)
                     let downloading = model.activeOfflineDownloads.contains(episode.id)
@@ -2186,7 +2399,8 @@ private struct IOSDetailAllEpisodesSheet: View {
                                         Label("已看", systemImage: "checkmark")
                                             .foregroundStyle(.green)
                                     } else if let progress = model.progress(for: episode.id), progress.positionSeconds > 1 {
-                                        Text("已看 \(Int(progress.positionSeconds / 60)) 分钟")
+                                        Text(DokiCinemaMetadataFormatter.episodeWatchedText(seconds: progress.positionSeconds))
+                                            .foregroundStyle(IOSPalette.accent)
                                     }
                                 }
                                 .font(.caption2)
@@ -2244,9 +2458,10 @@ private struct IOSDetailAllEpisodesSheet: View {
             }
             .listStyle(.insetGrouped)
             .task(id: episodes.map(\.id)) {
-                let target = model.subjectWatchAction(for: subject).episode?.id ?? model.latestPosition(for: subject.id)?.episodeID
-                if let target { proxy.scrollTo(target, anchor: .center) }
+                scrollToFocusedEpisode(using: proxy)
             }
+                    }
+                }
             }
             .navigationTitle("全部选集（\(episodes.count)）")
             .navigationBarTitleDisplayMode(.inline)
@@ -2255,7 +2470,13 @@ private struct IOSDetailAllEpisodesSheet: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Menu {
                         Button {
+                            episodeGridMode.toggle()
+                        } label: {
+                            Label(episodeGridMode ? "切换列表视图" : "切换剧照网格", systemImage: episodeGridMode ? "list.bullet" : "square.grid.2x2")
+                        }
+                        Button {
                             reversed.toggle()
+                            selectedSegmentStart = nil
                         } label: {
                             Label(reversed ? "切换正序" : "切换倒序", systemImage: "arrow.up.arrow.down")
                         }
@@ -2318,6 +2539,132 @@ private struct IOSDetailAllEpisodesSheet: View {
     private func translatedEpisodeSynopsis(for episode: Episode) -> String? {
         let syn = model.displayEpisodeSynopsis(for: episode, subjectID: subject.id)
         return syn.isEmpty ? nil : syn
+    }
+
+    private func scrollToFocusedEpisode(using proxy: ScrollViewProxy) {
+        let target = model.subjectWatchAction(for: subject).episode?.id
+            ?? model.latestPosition(for: subject.id)?.episodeID
+        guard let target else { return }
+        if !segments.isEmpty,
+           let idx = orderedEpisodes.firstIndex(where: { $0.id == target }),
+           let range = segments.first(where: { $0.contains(idx) }) {
+            selectedSegmentStart = range.lowerBound
+        }
+        DispatchQueue.main.async {
+            proxy.scrollTo(target, anchor: .center)
+        }
+    }
+
+    @ViewBuilder
+    private func allEpisodesGridCard(_ episode: Episode) -> some View {
+        let watched = model.isWatched(episode)
+        let downloaded = model.isEpisodeOfflineDownloaded(episode.id)
+        let progress = model.progress(for: episode.id)
+        let stillURL = model.episodeStillURL(subjectID: subject.id, episode: episode)
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                dismiss()
+                model.presentPlayer(for: subject, episode: episode)
+            } label: {
+                ZStack {
+                    if let stillURL {
+                        DokiArtworkView(
+                            assetName: nil,
+                            title: model.episodeShortLabel(for: episode, in: subject),
+                            accentHex: subject.accentHex,
+                            remoteURL: stillURL,
+                            retainWhileLoading: true,
+                            pixelLimit: 480
+                        )
+                    } else {
+                        ZStack {
+                            LinearGradient(
+                                colors: [DokiTheme.accent(hex: subject.accentHex).opacity(0.5), Color(dokiHex: "14161D")],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                            Text(String(format: "%02.0f", episode.sort))
+                                .font(.system(size: 32, weight: .black, design: .rounded))
+                                .foregroundStyle(.white.opacity(0.22))
+                        }
+                    }
+
+                    VStack {
+                        HStack {
+                            Spacer()
+                            if downloaded {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.green)
+                                    .padding(4)
+                                    .background(.black.opacity(0.55), in: Circle())
+                            } else if watched {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white.opacity(0.92))
+                                    .padding(4)
+                                    .background(.black.opacity(0.46), in: Circle())
+                            }
+                        }
+                        Spacer()
+                    }
+                    .padding(6)
+
+                    if let progress, progress.positionSeconds > 1, !watched {
+                        VStack {
+                            Spacer()
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Rectangle().fill(.white.opacity(0.24))
+                                    Rectangle()
+                                        .fill(IOSPalette.accent)
+                                        .frame(width: geo.size.width * min(1, max(0, progress.fraction)))
+                                }
+                            }
+                            .frame(height: 3)
+                        }
+                    }
+                }
+                .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                .clipShape(shape)
+                .overlay {
+                    shape.strokeBorder(DokiCinemaSurfaces.specularRimGradient(hovering: false), lineWidth: 0.65)
+                }
+            }
+            .buttonStyle(.plain)
+
+            Text(displayedAllEpisodeFullLine(for: episode))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+
+            if let progress, progress.positionSeconds > 1, !watched {
+                Text(DokiCinemaMetadataFormatter.episodeWatchedText(seconds: progress.positionSeconds))
+                    .font(.caption2)
+                    .foregroundStyle(IOSPalette.accent)
+                    .lineLimit(1)
+            }
+        }
+        .contextMenu {
+            Button(watched ? "标为未看" : "标为已看") {
+                model.markWatched(episode, watched: !watched)
+            }
+            Button("手动选源播放") {
+                dismiss()
+                model.sourceSelection = DirectSourceSelection(
+                    subject: subject,
+                    episode: episode,
+                    startAt: nil,
+                    autoStart: false
+                )
+            }
+            Button("弹幕库匹配") {
+                dismiss()
+                danmakuSheetEpisode = episode
+            }
+        }
     }
 }
 

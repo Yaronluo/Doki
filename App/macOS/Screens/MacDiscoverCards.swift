@@ -21,14 +21,7 @@ enum MacDiscoverPalette {
     /// Luminous top-down specular rim for cinema poster and still cards on deep
     /// jewel-tone surfaces.
     static func specularRimGradient(hovering: Bool) -> LinearGradient {
-        LinearGradient(
-            colors: [
-                Color.white.opacity(hovering ? 0.44 : 0.24),
-                Color.white.opacity(hovering ? 0.16 : 0.05)
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
+        DokiCinemaSurfaces.specularRimGradient(hovering: hovering)
     }
 }
 
@@ -51,16 +44,11 @@ struct MacShelfHeader<Trailing: View>: View {
 
             if let badge, !badge.isEmpty {
                 if accentBadge {
-                    let accent = MacDesignTokens.accent(for: scheme)
-                    Text(badge)
-                        .font(.caption2.weight(.black).monospacedDigit())
-                        .foregroundStyle(accent)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(accent.opacity(0.16), in: Capsule())
-                        .overlay {
-                            Capsule().strokeBorder(accent.opacity(0.32), lineWidth: 0.6)
-                        }
+                    DokiShelfBadgePill(
+                        text: badge,
+                        accent: MacDesignTokens.accent(for: scheme),
+                        scale: .regular
+                    )
                 } else {
                     Text(badge)
                         .font(.caption2.weight(.bold).monospacedDigit())
@@ -632,43 +620,22 @@ struct MacTopTenCard<NumberFill: View>: View {
         cinemaStyle ? MacDesignTokens.discoverPosterRadius : MacDesignTokens.posterRadius
     }
 
-    private var glyphGeometry: DokiTightGlyph.Geometry {
-        DokiTightGlyph.geometry(
-            for: "\(rank)",
-            fontSize: 118,
-            tracking: rank >= 10 ? -8 : 0
-        )
-    }
-
     private var posterLeading: CGFloat {
         rank >= 10 ? 58 : 40
     }
 
     private var rankBadge: some View {
-        let glyph = glyphGeometry
-        let shape = DokiTightNumeralShape(geometry: glyph)
         let strokeColor: Color = scheme == .dark ? .white.opacity(0.68) : .black.opacity(0.36)
-
-        return ZStack {
-            // Draw stroke behind the masked fill so only the crisp 1.7pt outer
-            // half shows, matching iPhone's refined outer-stroked silhouette.
-            shape
-                .stroke(strokeColor, style: StrokeStyle(lineWidth: 3.4, lineJoin: .round))
-            numberFill()
-                .mask(shape)
-        }
-        .frame(width: glyph.size.width, height: glyph.size.height)
-        .compositingGroup()
-        .shadow(
-            color: .black.opacity(scheme == .dark ? 0.55 : 0.14),
-            radius: 8,
-            x: 2.5,
-            y: 2.5
+        return DokiTopTenRankBadge(
+            rank: rank,
+            fontSize: 118,
+            strokeWidth: 3.4,
+            strokeColor: strokeColor,
+            shadowOpacity: scheme == .dark ? 0.55 : 0.14,
+            shadowRadius: 8,
+            numberFill: numberFill
         )
-        .scaleEffect(x: rank >= 10 ? 0.86 : 1.0, anchor: .leading)
         .offset(x: -2, y: hovering && !reduceMotion ? 2 : 5)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 
     private var subtitleMeta: String? {

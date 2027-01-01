@@ -207,7 +207,7 @@ struct IOSDiscoverView: View {
                 IOSAIToolbarButton(
                     persona: model.ai.activePersona,
                     isStreaming: model.ai.isStreaming,
-                    accessibilityLabel: "看板娘",
+                    accessibilityLabel: model.ai.activePersona.name,
                     accessibilityIdentifier: "ios-discover-open-ai-chat",
                     action: onOpenAIChat
                 )
@@ -327,7 +327,9 @@ fileprivate struct IOSHeroPagerView: View {
                     subject: $0,
                     synopsis: model.displaySynopsis(for: $0),
                     badge: badgeByID[$0.id],
-                    isSynopsisLoading: model.isSynopsisResolving(for: $0)
+                    isSynopsisLoading: model.isSynopsisResolving(for: $0),
+                    hasCollection: model.hasCollection(for: $0),
+                    followState: model.resolvedFollowState(for: $0.id)
                 )
             },
             selection: current.id,
@@ -360,6 +362,8 @@ struct IOSHeroPage: Equatable {
     let synopsis: String
     let badge: String?
     let isSynopsisLoading: Bool
+    var hasCollection: Bool = false
+    var followState: Subject.FollowState = .planned
 }
 
 struct IOSHeroAppearance: Equatable {
@@ -715,25 +719,18 @@ fileprivate struct IOSHeroCaption: View {
         let featured = page.subject
         let ink: Color = scheme == .dark ? .white : Color(dokiHex: "111113")
         let palette = extractor.themePalette(for: featured, scheme: scheme, pureBlack: pureBlack)
-        let genre = featured.genres.prefix(2).joined(separator: " / ")
-        let date = featured.year > 0 ? String(featured.year) :
-            (featured.totalEpisodes > 0 ? "共 \(featured.totalEpisodes) 话" : "")
-        let metadata = [genre, date].filter { !$0.isEmpty }.joined(separator: " · ")
+        let metadataLine = DokiCinemaMetadataFormatter.heroMetadataLine(for: featured)
 
         GeometryReader { geometry in
             let titleHeight = min(112, geometry.size.height * 0.21)
-            VStack(spacing: 6) {
+            VStack(spacing: 8) {
                 Spacer(minLength: 0)
                 if let badge = page.badge, !badge.isEmpty {
-                    Text(badge)
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(ink.opacity(0.92))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(ink.opacity(scheme == .dark ? 0.14 : 0.08), in: Capsule())
-                        .overlay {
-                            Capsule().strokeBorder(ink.opacity(0.18), lineWidth: 0.5)
-                        }
+                    DokiHeroBadgeLabel(
+                        text: badge,
+                        scale: .compact,
+                        accentColor: IOSPalette.accent
+                    )
                 }
                 DokiTitleArtwork(
                     subject: featured,
@@ -747,11 +744,12 @@ fileprivate struct IOSHeroCaption: View {
                 )
                 .frame(height: titleHeight, alignment: .bottom)
 
-                if !metadata.isEmpty {
-                    Text(metadata)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(ink.opacity(0.84))
-                        .lineLimit(1)
+                if !metadataLine.isEmpty {
+                    DokiCinemaMetadataRow(
+                        subject: featured,
+                        scale: .compact,
+                        accessibilityText: metadataLine
+                    )
                 }
 
                 Group {
@@ -761,24 +759,27 @@ fileprivate struct IOSHeroCaption: View {
                             .transition(.opacity)
                     } else if !page.synopsis.isEmpty {
                         Text(page.synopsis)
-                            .font(.caption)
-                            .foregroundStyle(ink.opacity(0.76))
+                            .font(.system(size: 13, weight: .regular))
+                            .tracking(0.2)
+                            .foregroundStyle(ink.opacity(0.82))
+                            .lineSpacing(3.5)
                             .multilineTextAlignment(.center)
                             .lineLimit(2)
+                            .shadow(color: .black.opacity(0.32), radius: 6, y: 1.5)
                             .transition(.opacity)
                     }
                 }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: page.isSynopsisLoading)
 
-                if let rating = featured.rating, rating > 0 {
-                    HStack(spacing: 5) {
-                        Text("Bangumi").foregroundStyle(palette.badgeTint)
-                        Text(rating, format: .number.precision(.fractionLength(1))).foregroundStyle(ink)
-                    }
-                    .font(.caption.weight(.bold))
-                }
+                DokiHeroReputationCapsule(
+                    subject: featured,
+                    badgeTint: palette.badgeTint,
+                    hasCollection: page.hasCollection,
+                    followState: page.followState,
+                    scale: .compact
+                )
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, 24)
             .padding(.bottom, 49)
             .frame(width: geometry.size.width, height: geometry.size.height)
         }
@@ -1058,16 +1059,16 @@ fileprivate struct IOSDiscoverSectionsView: View {
         LazyVStack(alignment: .leading, spacing: IOSMetrics.sectionSpacing) {
             continueWatchingSection
 
+            if sectionVisible(.popularTopTen) {
+                popularTopTenSection
+            }
+
             if sectionVisible(.schedule) {
                 scheduleSection
             }
 
             if sectionVisible(.wishAlerts) {
                 wishAlertsSection
-            }
-
-            if sectionVisible(.popularTopTen) {
-                popularTopTenSection
             }
 
             if sectionVisible(.darkHorses) {
@@ -1156,12 +1157,7 @@ fileprivate struct IOSDiscoverSectionsView: View {
                 Text("正在热播")
                     .font(.title3.weight(.bold))
                     .accessibilityIdentifier("discover-popular-title")
-                Text("TOP 10")
-                    .font(.caption2.weight(.black))
-                    .foregroundStyle(IOSPalette.accent)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(IOSPalette.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                DokiShelfBadgePill(text: "TOP 10", accent: IOSPalette.accent, scale: .compact)
             }
             .padding(.horizontal, IOSMetrics.horizontalPadding)
 
@@ -1264,9 +1260,7 @@ fileprivate struct IOSDiscoverSectionsView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text("想看清单有动静")
                         .font(.title3.weight(.bold))
-                    Text("\(alerts.count) 部可关注")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(IOSPalette.accent)
+                    DokiShelfBadgePill(text: "\(alerts.count) 部可关注", accent: IOSPalette.accent, scale: .compact)
                 }
                 .padding(.horizontal, IOSMetrics.horizontalPadding)
 

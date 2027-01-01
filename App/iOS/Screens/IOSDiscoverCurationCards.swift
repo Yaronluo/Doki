@@ -11,10 +11,12 @@ struct IOSScheduleCard: View {
     var zoomCoordinator: IOSZoomCoordinator
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
 
     private var sourceID: String { "schedule-\(item.subject.id)" }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         NavigationLink(value: AppRoute.subject(item.subject.id)) {
             VStack(alignment: .leading, spacing: 6) {
                 ZStack(alignment: .topLeading) {
@@ -27,11 +29,15 @@ struct IOSScheduleCard: View {
                         pixelLimit: 480
                     )
                     .frame(width: 118, height: 176)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(IOSPalette.hairline(for: scheme), lineWidth: 0.5)
-                    }
+
+                    LinearGradient(
+                        colors: [.clear, Color.black.opacity(0.48)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 50)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .allowsHitTesting(false)
 
                     VStack {
                         if item.hasDistinctTimeBadge {
@@ -46,9 +52,12 @@ struct IOSScheduleCard: View {
                                         .font(.caption2.weight(.bold).monospacedDigit())
                                 }
                                 .foregroundStyle(.white)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(.black.opacity(0.76), in: Capsule())
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3.5)
+                                .modifier(DokiCinemaDarkGlassCapsule(
+                                    reduceTransparency: reduceTransparency,
+                                    darkOpacity: item.isNext ? 0.44 : 0.34
+                                ))
                                 Spacer()
                             }
                         }
@@ -57,18 +66,23 @@ struct IOSScheduleCard: View {
                             Text(item.statusLabel)
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.white)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(
-                                    item.isNext ? IOSPalette.accent.opacity(0.92) : Color.black.opacity(0.68),
-                                    in: Capsule()
-                                )
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3.5)
+                                .modifier(DokiCinemaDarkGlassCapsule(
+                                    reduceTransparency: reduceTransparency,
+                                    highlightedTint: item.isNext ? IOSPalette.accent.opacity(0.92) : nil
+                                ))
                             Spacer()
                         }
                     }
-                    .padding(6)
+                    .padding(7)
                 }
                 .frame(width: 118, height: 176)
+                .clipShape(shape)
+                .overlay {
+                    shape.strokeBorder(DokiCinemaSurfaces.specularRimGradient(hovering: false), lineWidth: 0.7)
+                }
+                .shadow(color: .black.opacity(0.24), radius: 8, y: 3)
                 .modifier(OptionalZoomSourceModifier(sourceID: sourceID, namespace: zoomNamespace))
 
                 Text(item.subject.title)
@@ -95,10 +109,12 @@ struct IOSWishAlertCard: View {
     var zoomCoordinator: IOSZoomCoordinator
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
 
     private var sourceID: String { "wish-\(alert.subject.id)" }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         NavigationLink(value: AppRoute.subject(alert.subject.id)) {
             VStack(alignment: .leading, spacing: 6) {
                 ZStack(alignment: .bottomLeading) {
@@ -111,21 +127,30 @@ struct IOSWishAlertCard: View {
                         pixelLimit: 480
                     )
                     .frame(width: 114, height: 170)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(IOSPalette.hairline(for: scheme), lineWidth: 0.5)
-                    }
+
+                    LinearGradient(
+                        colors: [.clear, Color.black.opacity(0.48)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 50)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .allowsHitTesting(false)
 
                     Text(alert.badge)
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(.black.opacity(0.80), in: Capsule())
-                        .padding(6)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .modifier(DokiCinemaDarkGlassCapsule(reduceTransparency: reduceTransparency))
+                        .padding(7)
                 }
                 .frame(width: 114, height: 170)
+                .clipShape(shape)
+                .overlay {
+                    shape.strokeBorder(DokiCinemaSurfaces.specularRimGradient(hovering: false), lineWidth: 0.7)
+                }
+                .shadow(color: .black.opacity(0.24), radius: 8, y: 3)
                 .modifier(OptionalZoomSourceModifier(sourceID: sourceID, namespace: zoomNamespace))
 
                 Text(alert.subject.title)
@@ -153,6 +178,7 @@ struct IOSDarkHorseCard: View {
     var zoomCoordinator: IOSZoomCoordinator
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
 
     private var sourceID: String { "darkhorse-\(subject.id)" }
 
@@ -161,10 +187,10 @@ struct IOSDarkHorseCard: View {
             VStack(alignment: .leading, spacing: 6) {
                 DokiLandscapeArtwork(subject: subject, wideState: model.wideArtworkState(for: subject))
                     .frame(width: 260, height: 260 * 9 / 16)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(IOSPalette.hairline(for: scheme), lineWidth: 0.5)
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .strokeBorder(DokiCinemaSurfaces.specularRimGradient(hovering: false), lineWidth: 0.75)
                     }
                     .overlay(alignment: .topTrailing) {
                         if let rating = subject.rating, rating > 0 {
@@ -176,12 +202,13 @@ struct IOSDarkHorseCard: View {
                                     .font(.caption2.weight(.bold).monospacedDigit())
                                     .foregroundStyle(.white)
                             }
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(.black.opacity(0.76), in: Capsule())
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .modifier(DokiCinemaDarkGlassCapsule(reduceTransparency: reduceTransparency))
                             .padding(8)
                         }
                     }
+                    .shadow(color: .black.opacity(0.26), radius: 9, y: 4)
                     .modifier(OptionalZoomSourceModifier(sourceID: sourceID, namespace: zoomNamespace))
 
                 Text(subject.title)
@@ -580,15 +607,41 @@ struct IOSGenreFanCard: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .frame(width: 164, height: 80)
-            .background(
-                reduceTransparency
-                    ? IOSPalette.surface(for: scheme)
-                    : (scheme == .dark ? Color.white.opacity(0.08) : Color.white.opacity(0.78)),
-                in: shape
-            )
-            .overlay {
-                shape.strokeBorder(IOSPalette.hairline(for: scheme), lineWidth: 0.5)
+            .background {
+                ZStack {
+                    shape.fill(
+                        reduceTransparency
+                            ? IOSPalette.surface(for: scheme)
+                            : (scheme == .dark ? Color.white.opacity(0.065) : Color.white.opacity(0.78))
+                    )
+                    shape.fill(
+                        RadialGradient(
+                            colors: [
+                                tint.opacity(0.26),
+                                tint.opacity(0.08),
+                                .clear
+                            ],
+                            center: UnitPoint(x: 0.22, y: 0.5),
+                            startRadius: 4,
+                            endRadius: 116
+                        )
+                    )
+                }
             }
+            .overlay {
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(0.22),
+                            tint.opacity(0.32)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.75
+                )
+            }
+            .shadow(color: .black.opacity(0.22), radius: 8, y: 3)
         }
         .buttonStyle(IOSPressScaleButtonStyle())
         .accessibilityIdentifier("genre-card-\(genre.id)")
@@ -631,10 +684,22 @@ struct IOSCreatorCircleCard: View {
                     }
                 }
                 .frame(width: 82, height: 82)
+                .overlay {
+                    DokiCinemaSurfaces.avatarVignette(endRadius: 42)
+                        .allowsHitTesting(false)
+                }
                 .clipShape(Circle())
                 .overlay {
-                    Circle().strokeBorder(IOSPalette.hairline(for: scheme), lineWidth: 0.75)
+                    Circle().strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.34), Color.white.opacity(0.10)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.85
+                    )
                 }
+                .shadow(color: .black.opacity(0.26), radius: 7, y: 3)
 
                 Text(creator.name)
                     .font(.caption.weight(.semibold))

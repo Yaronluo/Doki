@@ -3,9 +3,9 @@ import DokiCore
 import DokiUI
 import DokiAppCore
 
-/// Netflix-inspired TOP 10 card: exact ink-tight vector numeral aligned dead-flush
-/// with the bottom edge of a crisp 2:3 poster, with wide layout for rank 10 so
-/// double digits are never occluded behind the poster.
+/// Netflix-inspired TOP 10 card aligned with macOS & iOS foreground embossed
+/// style: crisp CoreText vector outer-stroked numeral overlapping the poster's
+/// bottom-left corner, filled with deep cinema tone + subtle drop shadow.
 struct TVTopTenCard: View {
     let rank: Int
     let subject: Subject
@@ -17,69 +17,28 @@ struct TVTopTenCard: View {
     static let size = CGSize(width: 294, height: cardHeight)
 
     static func cardWidth(for rank: Int) -> CGFloat {
-        let glyph = glyphGeometry(for: rank)
-        let overlap: CGFloat = rank >= 10 ? 2 : 8
-        let leading = max(rank >= 10 ? 128 : 74, ceil(glyph.size.width) - overlap + (rank >= 10 ? 8 : 6))
-        return leading + posterWidth
-    }
-
-    private static func glyphGeometry(for rank: Int) -> DokiTightGlyph.Geometry {
-        DokiTightGlyph.geometry(
-            for: "\(rank)",
-            fontSize: 144,
-            tracking: rank >= 10 ? -10 : 0
-        )
+        let posterLeading: CGFloat = rank >= 10 ? 92 : 64
+        return posterLeading + posterWidth
     }
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiVisualEffectsLevel) private var visualEffects
 
     private var ring: Color { TVDesignTokens.focusRing(for: scheme) }
-    private var isTopThree: Bool { rank <= 3 }
 
-    private var numeralFill: LinearGradient {
-        if isTopThree {
-            return scheme == .dark
-                ? LinearGradient(
-                    colors: [Color.white, Color(dokiHex: "FFB340").opacity(0.92), Color(dokiHex: "FB7299").opacity(0.80)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                : LinearGradient(
-                    colors: [Color(dokiHex: "1D1D1F"), Color(dokiHex: "D94170").opacity(0.90)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-        }
-        return scheme == .dark
-            ? LinearGradient(
-                colors: [Color.white.opacity(0.84), Color.white.opacity(0.30)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            : LinearGradient(
-                colors: [Color(dokiHex: "1D1D1F").opacity(0.74), Color(dokiHex: "1D1D1F").opacity(0.24)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+    private var numeralFillColor: Color {
+        scheme == .dark
+            ? Color(dokiHex: "14161D")
+            : Color(dokiHex: "E6E8EF")
     }
 
     var body: some View {
-        let glyph = Self.glyphGeometry(for: rank)
         let totalWidth = Self.cardWidth(for: rank)
         let posterLeading = totalWidth - Self.posterWidth
+        let strokeColor: Color = scheme == .dark ? .white.opacity(0.72) : .black.opacity(0.38)
 
         VStack(alignment: .leading, spacing: 10) {
             ZStack(alignment: .bottomLeading) {
-                // Vector glyph has exact tight ink bounds, so `.bottomLeading` aligns
-                // the numeral's bottom pixel dead-flush with the poster's bottom edge.
-                DokiTightNumeralShape(geometry: glyph)
-                    .fill(numeralFill)
-                    .frame(width: glyph.size.width, height: glyph.size.height)
-                    .shadow(color: .black.opacity(scheme == .dark ? 0.65 : 0.14), radius: 14, y: 6)
-                    .padding(.leading, max(0, posterLeading - glyph.size.width + (rank >= 10 ? 2 : 8)))
-                    .accessibilityHidden(true)
-
                 HStack(spacing: 0) {
                     Spacer(minLength: 0)
                     DokiArtworkView(
@@ -115,7 +74,7 @@ struct TVTopTenCard: View {
                                 .strokeBorder(ring, lineWidth: 3.5)
                         } else {
                             RoundedRectangle(cornerRadius: DokiTheme.cardRadius, style: .continuous)
-                                .strokeBorder(TVDesignTokens.specularRim(for: scheme), lineWidth: 1)
+                                .strokeBorder(DokiCinemaSurfaces.specularRimGradient(hovering: false), lineWidth: 1)
                         }
                     }
                     .shadow(
@@ -124,6 +83,19 @@ struct TVTopTenCard: View {
                         y: focused ? 11 : 5
                     )
                 }
+                .zIndex(0)
+
+                DokiTopTenRankBadge(
+                    rank: rank,
+                    fontSize: 148,
+                    strokeWidth: 4.4,
+                    strokeColor: strokeColor,
+                    shadowOpacity: scheme == .dark ? 0.62 : 0.16,
+                    shadowRadius: 12,
+                    numberFill: { numeralFillColor }
+                )
+                .offset(x: -4, y: 6)
+                .zIndex(1)
             }
             .frame(width: totalWidth, height: Self.posterHeight, alignment: .bottomLeading)
 
@@ -646,17 +618,31 @@ struct TVGenreFanCard: View {
                     .fill(TVDesignTokens.surface1(for: scheme))
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .fill(
-                        LinearGradient(
-                            colors: [tint.opacity(scheme == .dark ? 0.24 : 0.12), .clear],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
+                        RadialGradient(
+                            colors: [
+                                tint.opacity(scheme == .dark ? 0.30 : 0.16),
+                                tint.opacity(0.08),
+                                .clear
+                            ],
+                            center: UnitPoint(x: 0.22, y: 0.5),
+                            startRadius: 8,
+                            endRadius: 200
                         )
                     )
             }
         }
         .overlay {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(focused ? TVDesignTokens.focusRing(for: scheme) : tint.opacity(scheme == .dark ? 0.36 : 0.26), lineWidth: focused ? 3.5 : 1)
+                .strokeBorder(
+                    focused
+                        ? AnyShapeStyle(TVDesignTokens.focusRing(for: scheme))
+                        : AnyShapeStyle(LinearGradient(
+                            colors: [Color.white.opacity(0.26), tint.opacity(0.42)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )),
+                    lineWidth: focused ? 3.5 : 1.1
+                )
         }
         .shadow(
             color: TVDesignTokens.focusShadow(for: scheme, focused: focused),
@@ -705,9 +691,22 @@ struct TVCreatorCircleCard: View {
                 }
             }
             .frame(width: 200, height: 200)
+            .overlay {
+                DokiCinemaSurfaces.avatarVignette(endRadius: 102)
+                    .allowsHitTesting(false)
+            }
             .clipShape(Circle())
             .overlay {
-                Circle().strokeBorder(focused ? ring : Color.primary.opacity(0.16), lineWidth: focused ? 4 : 1)
+                Circle().strokeBorder(
+                    focused
+                        ? AnyShapeStyle(ring)
+                        : AnyShapeStyle(LinearGradient(
+                            colors: [Color.white.opacity(0.36), Color.white.opacity(0.12)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )),
+                    lineWidth: focused ? 4 : 1.2
+                )
             }
             .shadow(color: .black.opacity(focused ? 0.42 : 0), radius: 18, y: 8)
 

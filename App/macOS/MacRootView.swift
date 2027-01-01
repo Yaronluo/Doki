@@ -132,14 +132,7 @@ struct MacRootView: View {
     }
 
     static func macSidebarSystemImage(for tab: AppTab, selected: Bool) -> String {
-        switch tab {
-        case .discover: selected ? "safari.fill" : "safari"
-        case .catalog: selected ? "square.stack.3d.up.fill" : "square.stack.3d.up"
-        case .calendar: selected ? "calendar.badge.clock" : "calendar"
-        case .search: "magnifyingglass"
-        case .profile: selected ? "person.crop.circle.fill" : "person.crop.circle"
-        default: tab.systemImage
-        }
+        tab.systemImage(selected: selected)
     }
 
     static func makeSidebarSchedule(

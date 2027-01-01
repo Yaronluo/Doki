@@ -1,6 +1,6 @@
 # 当前状态（唯一实时事实摘要）
 
-> 最后更新：2027-01-01（`MAC-DETAIL-CINEMA-001` 已落地并通过 Mac 20/20 单测/快照与真实联网 `cua-driver` 终图实看验收：macOS 番剧详情页全面升级为常驻宝石深彩宽屏影院剧幕，含 CoreImage 景深柔焦 Hero + macOS 26 侧栏透色、108pt 巨幅 Logo 与水平液态玻璃操作簇、横向洁净分集滑轨 +「全部选集」Sheet、双栏深玻 Bento 典藏档案/交互柱图与典藏竖版封面赏析）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
+> 最后更新：2027-01-01（`THREE-PLATFORM-CINEMA-PARITY-001` 已落地并通过共享包 `DokiAppCore` 320/320、`DokiUI` 9/9、Mac 46/46、iOS 48/48、tvOS 12/12 与三端真实联网终图/录屏实看验收：将三端首页 Hero 排印/角标/口碑胶囊、TOP 10 前景矢量浮雕排名、栏目标题胶囊、策展卡暗玻材质与头像柔暗角、番剧详情页元信息/无框 BGM 口碑条/交互式 1–10 分柱图/高清典藏竖版封面赏析/分集秒级进度与全部选集分段网格、顶层导航 SF Symbols 图标、tvOS 搜索范围计数及零星角色名/文案全部抽至共享 `DokiUI`/`DokiAppCore` 并同步对齐至 Mac / iPhone / Apple TV 三端）。本文件严格保持短摘要（≤ 250 行）、批次详文与命令证据见 [WORK_LOG](WORK_LOG.md)，更早历史见 [WORK_LOG-archive](../archive/WORK_LOG-archive.md)。
 
 ## 1. 三端与共享模块状态
 
@@ -23,6 +23,7 @@
 
 | 日期 | 任务 ID | 状态 | 一句话摘要 | 详情 |
 |---|---|---|---|---|
+| 2027-01-01 | `THREE-PLATFORM-CINEMA-PARITY-001` | `verified` | 将近期仅落于单端的 10 项影院视觉与交互升级抽为 `DokiUI` / `DokiAppCore` 共享组件并全量同步至 macOS / iPhone / Apple TV 三端（`DokiHeroBadgeLabel`、`DokiCinemaMetadataRow`、`DokiHeroReputationCapsule`、`DokiDetailReputationStrip`、`DokiShelfBadgePill`、`DokiTopTenRankBadge`、`DokiInteractiveRatingChart`、`DokiSubjectPosterViewer`、`DokiCinemaMetadataFormatter` 与 `AppTab.systemImage(selected:)`），同步统一首页栏目默认顺序、策展卡暗玻材质/径向微光/头像柔暗角、iPhone 详情页典藏档案/厂牌与弹幕直达/交互评分柱图/分集秒级进度（修复全部选集 `< 60s` 显示 `已看 0 分钟`）/分段网格选集、tvOS 前景浮雕 TOP 10 排名与搜索范围计数及三端角色名/过期文案；主机 `DokiAppCore` 320/320、`DokiUI` 9/9、Mac 46/46、iOS 48/48、tvOS 12/12 与三端真实联网实图/录屏全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2027-01-01 | `MAC-DETAIL-CINEMA-001` | `verified` | 升级 macOS 番剧详情页为常驻宝石深彩宽屏影院剧幕（对齐 iPhone 详情与 Mac 发现页并融合映匣横向骨架）：复用 `MacHeroBackdropRenderer` 渐进景深柔焦 + 纯 alpha 羽化、`MacRootView` 详情栈顶透明底板配合 `.backgroundExtensionEffect()` 实现全窗与侧栏透色、去顶部竖海报、108pt 巨幅 Logo + 精致元信息/无框 BGM 口碑带 + 水平液态玻璃操作簇（纯白主播放胶囊/圆形玻璃追番与评分钮/双段选源弹幕微胶囊）、740pt 舒适宽 3 行紧致简介、通栏横向洁净分集滑轨 + 独立暗彩「全部选集」Sheet、双栏深玻 Bento 典藏档案与悬停交互 1–10 分柱图（含点击赏析高清竖版封面 `MacSubjectPosterViewer`）及下滑主题色柔光顶栏；Mac 20/20 与 `cua-driver` 真实联网双番剧实图全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2027-01-01 | `MAC-TOPTEN-IOS-PARITY-001` | `verified` | 对齐 macOS 发现页 TOP 10 排名数字至 iPhone 端风格（`MacTopTenCard`）：数字升至前景压住海报左下角（`.allowsHitTesting(false)` 不挡点击）、1–10 统一纯白微透 1.7pt 矢量外描边（先描边再叠 `numberFill()` 遮罩去除粉白割裂与粗线框感）并加统一前景浮雕阴影，同步收紧 TOP 10 卡片间距至 14pt 与双位数 `10` 紧凑比例；Mac 32/32 与 `cua-driver` 真实联网 1–10 全列实图全绿 | [WORK_LOG](WORK_LOG.md) |
 | 2026-12-31 | `MAC-DISCOVER-TYPO-SIDEBAR-001` | `verified` | 精修 macOS 发现页 Hero 文案排印与侧栏视觉动效：新增 `MacHeroMetadataRow`（细框年份徽标 + 中点题材 + 竖线话数）与 13.5pt / 4.5 行距 / 440pt 宽呼吸感简介；侧栏改用 `MacSidebarNavRow` / `MacSidebarAINavRow` 实现全站中性灰玻璃选中态（彻底去粉色）、双层 `.hierarchical` 精致 SF Symbols（`safari` / `square.stack.3d.up` / `calendar.badge.clock` / `magnifyingglass` / `person.crop.circle`）与原生 `.symbolEffect` / 头像俏皮悬停微动效；Mac 42/42 与 `cua-driver` 真实联网实图全绿 | [WORK_LOG](WORK_LOG.md) |

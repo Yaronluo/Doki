@@ -170,7 +170,7 @@ struct TVNavigationOverlay: View {
             Capsule()
                 .fill(focused ? Color(dokiHex: "0B0C10") : (isSelected ? DokiTheme.accent : .clear))
                 .frame(width: 4, height: isSelected || focused ? 24 : 0)
-            Image(systemName: tab.systemImage)
+            Image(systemName: tab.systemImage(selected: isSelected || focused))
                 .font(.system(size: 22, weight: .semibold))
                 .foregroundStyle(focused ? Color(dokiHex: "0B0C10") : (isSelected ? .white : .white.opacity(0.76)))
                 .frame(width: 28)

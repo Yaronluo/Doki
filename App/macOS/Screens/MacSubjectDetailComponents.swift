@@ -20,11 +20,7 @@ struct MacDetailEpisodeRailCard: View {
     @State private var hovering = false
 
     private func progressText(for positionSeconds: Double) -> String {
-        let secs = Int(positionSeconds)
-        if secs < 60 {
-            return "已看 \(max(1, secs)) 秒"
-        }
-        return "已看 \(secs / 60) 分钟"
+        DokiCinemaMetadataFormatter.episodeWatchedText(seconds: positionSeconds)
     }
 
     var body: some View {
@@ -259,11 +255,7 @@ struct MacDetailEpisodeRowCard: View {
     @State private var hovering = false
 
     private func progressText(for positionSeconds: Double) -> String {
-        let secs = Int(positionSeconds)
-        if secs < 60 {
-            return "上次看到 \(max(1, secs)) 秒"
-        }
-        return "上次看到 \(secs / 60) 分钟"
+        DokiCinemaMetadataFormatter.episodeWatchedText(seconds: positionSeconds, prefix: "上次看到")
     }
 
     var body: some View {
@@ -1117,61 +1109,14 @@ struct MacDetailBentoArchiveSection: View {
             }
 
             if !distribution.isEmpty {
-                let barHeight: CGFloat = 78
-                HStack(alignment: .bottom, spacing: 5) {
-                    ForEach(pairs, id: \.score) { item in
-                        let ratio = CGFloat(item.count) / CGFloat(maxVal)
-                        let isPeak = item.count == maxVal && item.count > 0
-                        let isHovered = hoveredScore == item.score
-                        let dimmed = hoveredScore != nil && !isHovered
-
-                        VStack(spacing: 5) {
-                            ZStack(alignment: .bottom) {
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(Color.white.opacity(isHovered ? 0.14 : 0.07))
-                                    .frame(height: barHeight)
-
-                                if item.count > 0 {
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .fill(
-                                            LinearGradient(
-                                                colors: isHovered || isPeak
-                                                    ? [MacDesignTokens.rating(for: .dark), MacDesignTokens.rating(for: .dark).opacity(0.75)]
-                                                    : [MacDesignTokens.rating(for: .dark).opacity(item.score >= 8 ? 0.78 : 0.48),
-                                                       MacDesignTokens.rating(for: .dark).opacity(item.score >= 8 ? 0.45 : 0.25)],
-                                                startPoint: .top,
-                                                endPoint: .bottom
-                                            )
-                                        )
-                                        .frame(height: max(4, barHeight * ratio))
-                                        .shadow(
-                                            color: isHovered ? MacDesignTokens.rating(for: .dark).opacity(0.5) : .clear,
-                                            radius: 6
-                                        )
-                                }
-                            }
-                            .opacity(dimmed ? 0.55 : 1.0)
-                            .scaleEffect(y: isHovered && !reduceMotion ? 1.04 : 1.0, anchor: .bottom)
-
-                            Text("\(item.score)")
-                                .font(.system(size: 10, weight: isHovered || isPeak ? .bold : .medium).monospacedDigit())
-                                .foregroundStyle(isHovered ? .white : .white.opacity(isPeak ? 0.86 : 0.52))
-                        }
-                        .frame(maxWidth: .infinity)
-                        .contentShape(Rectangle())
-                        .onHover { inside in
-                            if inside {
-                                hoveredScore = item.score
-                            } else if hoveredScore == item.score {
-                                hoveredScore = nil
-                            }
-                        }
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("\(item.score) 分，\(item.count) 人")
-                    }
-                }
-                .animation(reduceMotion ? nil : MacMotion.micro, value: hoveredScore)
-                .accessibilityIdentifier("detail-rating-distribution")
+                DokiInteractiveRatingChart(
+                    distribution: distribution,
+                    totalCount: distributionTotal,
+                    barHeight: 78,
+                    scale: .regular,
+                    ratingGold: MacDesignTokens.rating(for: .dark),
+                    selectedScore: $hoveredScore
+                )
             }
 
             Spacer(minLength: 0)
@@ -1189,104 +1134,8 @@ struct MacDetailBentoArchiveSection: View {
 struct MacSubjectPosterViewer: View {
     let subject: Subject
 
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.dokiReduceTransparency) private var reduceTransparency
-
     var body: some View {
-        ZStack {
-            Color(dokiHex: "0B0C0E").ignoresSafeArea()
-
-            DokiBlurredArtworkView(
-                assetName: subject.posterAsset,
-                title: subject.title,
-                accentHex: subject.accentHex,
-                remoteURL: subject.preferredHeroPosterURL ?? subject.preferredCardPosterURL,
-                pixelLimit: 180,
-                blurRadius: 48
-            )
-            .scaleEffect(1.24)
-            .opacity(0.62)
-            .ignoresSafeArea()
-
-            LinearGradient(
-                stops: [
-                    .init(color: .black.opacity(0.32), location: 0),
-                    .init(color: .black.opacity(0.60), location: 0.55),
-                    .init(color: .black.opacity(0.86), location: 1)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea()
-
-            VStack(spacing: 18) {
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(subject.title)
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                        if !subject.originalTitle.isEmpty && subject.originalTitle != subject.title {
-                            Text(subject.originalTitle)
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.55))
-                                .lineLimit(1)
-                        }
-                    }
-                    Spacer()
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 30, height: 30)
-                            .background(.white.opacity(0.12), in: Circle())
-                            .overlay {
-                                Circle().strokeBorder(.white.opacity(0.16), lineWidth: 0.6)
-                            }
-                    }
-                    .buttonStyle(.plain)
-                    .keyboardShortcut(.cancelAction)
-                    .accessibilityLabel("关闭封面赏析")
-                }
-
-                GeometryReader { geo in
-                    let maxH = max(240, geo.size.height)
-                    let maxW = max(160, geo.size.width)
-                    let posterH = min(maxH, maxW * 1.5)
-                    let posterW = posterH / 1.5
-                    let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-
-                    DokiArtworkView(
-                        assetName: subject.posterAsset,
-                        title: subject.title,
-                        accentHex: subject.accentHex,
-                        remoteURL: subject.preferredHeroPosterURL ?? subject.preferredCardPosterURL,
-                        retainWhileLoading: true,
-                        pixelLimit: 1_440
-                    )
-                    .frame(width: posterW, height: posterH)
-                    .clipShape(shape)
-                    .overlay {
-                        shape.strokeBorder(
-                            MacDiscoverPalette.specularRimGradient(hovering: true),
-                            lineWidth: 1.0
-                        )
-                    }
-                    .shadow(color: .black.opacity(0.60), radius: 34, y: 18)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-
-                Text("典藏竖版封面 · Esc 关闭")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.46))
-            }
-            .padding(24)
-        }
-        .environment(\.colorScheme, .dark)
-        .frame(minWidth: 640, idealWidth: 780, minHeight: 580, idealHeight: 720)
-        .accessibilityIdentifier("detail-poster-viewer")
+        DokiSubjectPosterViewer(subject: subject)
     }
 }
 

@@ -133,7 +133,7 @@ struct IOSMyDokiView: View {
                 IOSAIToolbarButton(
                     persona: model.ai.activePersona,
                     isStreaming: model.ai.isStreaming,
-                    accessibilityLabel: "看板娘",
+                    accessibilityLabel: model.ai.activePersona.name,
                     accessibilityIdentifier: "ios-open-ai-chat",
                     action: onOpenAIChat
                 )

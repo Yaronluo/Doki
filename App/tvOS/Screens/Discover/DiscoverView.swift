@@ -329,7 +329,41 @@ struct DiscoverView: View {
     private var curatedSections: [TVWallSection] {
         var result: [TVWallSection] = []
 
-        // Layer 1: Schedule & Wish alerts
+        // Layer 1: Honest TOP 10 (aligned with macOS & iOS cinema shelf order)
+        if sectionVisible(.popularTopTen) {
+            let topTen = model.discoverPopularShelfSubjects
+            if !topTen.isEmpty {
+                result.append(
+                    TVWallSection(
+                        id: "discover-shelf-popular-top10",
+                        header: sectionHeaderView("正在热播", id: "popular-top10", badge: "TOP 10"),
+                        headerHeight: 75,
+                        size: TVTopTenCard.size,
+                        gap: 22,
+                        items: topTen.enumerated().map { idx, subject in
+                            let rank = idx + 1
+                            return TVWallItem(
+                                id: "discovery-top10-\(subject.id)",
+                                label: "第 \(rank) 名，\(subject.title)",
+                                poster: true,
+                                previewSubjectID: subject.id,
+                                revision: AnyHashable("top10|\(rank)|\(subject.id)|\(subject.title)|\(subject.preferredCardPosterURL?.absoluteString ?? "")|\(subject.rating ?? 0)"),
+                                focusScale: 1.055,
+                                width: TVTopTenCard.cardWidth(for: rank),
+                                content: { focused in
+                                    AnyView(TVTopTenCard(rank: rank, subject: subject, focused: focused))
+                                },
+                                select: {
+                                    handlePosterTap(subject, focusKey: "discovery-top10-\(subject.id)")
+                                }
+                            )
+                        }
+                    )
+                )
+            }
+        }
+
+        // Layer 2: Schedule & Wish alerts
         if sectionVisible(.schedule) {
             let schedule = model.discoverSchedule
             if !schedule.items.isEmpty {
@@ -365,46 +399,12 @@ struct DiscoverView: View {
                 result.append(
                     TVWallSection(
                         id: "discover-shelf-wish-alerts",
-                        header: sectionHeaderView("想看清单有动静", id: "wish-alerts"),
+                        header: sectionHeaderView("想看清单有动静", id: "wish-alerts", badge: "\(alerts.count) 部可关注"),
                         headerHeight: 75,
                         items: alerts.map { alert in
                             TVWallItem.poster(alert.subject, prefix: "discovery-wish", detail: alert.badge, rating: alert.subject.rating) {
                                 handlePosterTap(alert.subject, focusKey: "discovery-wish-\(alert.subject.id)")
                             }
-                        }
-                    )
-                )
-            }
-        }
-
-        // Layer 2: Honest TOP 10 (Netflix-style giant rank numerals) & 16:9 Dark Horses
-        if sectionVisible(.popularTopTen) {
-            let topTen = model.discoverPopularShelfSubjects
-            if !topTen.isEmpty {
-                result.append(
-                    TVWallSection(
-                        id: "discover-shelf-popular-top10",
-                        header: sectionHeaderView("正在热播 TOP 10", id: "popular-top10"),
-                        headerHeight: 75,
-                        size: TVTopTenCard.size,
-                        gap: 22,
-                        items: topTen.enumerated().map { idx, subject in
-                            let rank = idx + 1
-                            return TVWallItem(
-                                id: "discovery-top10-\(subject.id)",
-                                label: "第 \(rank) 名，\(subject.title)",
-                                poster: true,
-                                previewSubjectID: subject.id,
-                                revision: AnyHashable("top10|\(rank)|\(subject.id)|\(subject.title)|\(subject.preferredCardPosterURL?.absoluteString ?? "")|\(subject.rating ?? 0)"),
-                                focusScale: 1.055,
-                                width: TVTopTenCard.cardWidth(for: rank),
-                                content: { focused in
-                                    AnyView(TVTopTenCard(rank: rank, subject: subject, focused: focused))
-                                },
-                                select: {
-                                    handlePosterTap(subject, focusKey: "discovery-top10-\(subject.id)")
-                                }
-                            )
                         }
                     )
                 )
@@ -737,13 +737,23 @@ struct DiscoverView: View {
         }
     }
 
-    private func sectionHeaderView(_ title: String, id: String) -> AnyView {
+    private func sectionHeaderView(_ title: String, id: String, badge: String? = nil) -> AnyView {
         AnyView(
-            Text(title)
-                .font(DokiType.sectionTitle)
-                .accessibilityIdentifier("discovery-header-\(id)")
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 64)
+            HStack(alignment: .firstTextBaseline, spacing: 14) {
+                Text(title)
+                    .font(DokiType.sectionTitle)
+                    .accessibilityIdentifier("discovery-header-\(id)")
+                if let badge, !badge.isEmpty {
+                    DokiShelfBadgePill(
+                        text: badge,
+                        accent: TVDesignTokens.accent(for: colorScheme),
+                        scale: .tv
+                    )
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 64)
         )
     }
 
@@ -805,54 +815,28 @@ struct DiscoverView: View {
     }
 
     private var heroText: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 15) {
             if let subject = featured {
+                let metadataLine = DokiCinemaMetadataFormatter.heroMetadataLine(for: subject)
                 if model.usesFixtures { DemoNotice() }
                 if let badge = model.discoverHeroBadge(for: subject.id) {
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(TVDesignTokens.accent(for: colorScheme))
-                            .frame(width: 8, height: 8)
-                        Text(badge)
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundStyle(.primary)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .background(TVDesignTokens.surface1(for: colorScheme), in: Capsule())
-                    .overlay(Capsule().strokeBorder(TVDesignTokens.specularRim(for: colorScheme), lineWidth: 1))
+                    DokiHeroBadgeLabel(
+                        text: badge,
+                        scale: .tv,
+                        accentColor: TVDesignTokens.accent(for: .dark)
+                    )
                 }
-                DokiTitleArtwork(subject: subject, width: 580, height: 118, resolutionGraceMilliseconds: 0)
+                DokiTitleArtwork(subject: subject, width: 580, height: 112, resolutionGraceMilliseconds: 0)
                     .shadow(color: colorScheme == .dark ? .black.opacity(0.45) : .clear, radius: 14, y: 6)
-                HStack(spacing: 14) {
-                    if let rating = subject.rating {
-                        HStack(spacing: 6) {
-                            Image(systemName: "star.fill")
-                                .font(.system(size: 19, weight: .bold))
-                                .foregroundStyle(TVDesignTokens.rating(for: colorScheme))
-                            Text(String(format: "%.1f", rating))
-                                .fontWeight(.bold)
-                                .foregroundStyle(.primary)
-                        }
-                        .monospacedDigit()
-                    }
-                    if let watching = subject.statistics?.watching {
-                        Text("·").foregroundStyle(.tertiary)
-                        Label("\(watching.formatted()) 人在追", systemImage: "person.2.fill")
-                            .accessibilityIdentifier("hero-watching")
-                    }
-                    if subject.totalEpisodes > 0 {
-                        Text("·").foregroundStyle(.tertiary)
-                        Text("全 \(subject.totalEpisodes) 话")
-                    }
-                    let dateStr = subject.airDate ?? (subject.year > 0 ? String(subject.year) : "")
-                    if !dateStr.isEmpty {
-                        Text("·").foregroundStyle(.tertiary)
-                        Text(dateStr).monospacedDigit()
-                    }
+
+                if !metadataLine.isEmpty {
+                    DokiCinemaMetadataRow(
+                        subject: subject,
+                        scale: .tv,
+                        accessibilityText: metadataLine
+                    )
                 }
-                .font(.system(size: 22, weight: .medium))
-                .foregroundStyle(.secondary)
+
                 Group {
                     if model.isSynopsisResolving(for: subject) {
                         DokiSynopsisSkeleton()
@@ -862,20 +846,30 @@ struct DiscoverView: View {
                         let synopsis = model.displaySynopsis(for: subject)
                         let fallback = subject.synopsis == "暂无简介" ? subject.originalTitle : subject.synopsis
                         Text(synopsis.isEmpty ? fallback : synopsis)
-                            .font(.system(size: 24, weight: .regular))
+                            .font(.system(size: 22, weight: .regular))
+                            .tracking(0.3)
                             .foregroundStyle(.primary.opacity(colorScheme == .dark ? 0.86 : 0.80))
-                            .lineSpacing(7)
-                            .lineLimit(3)
+                            .lineSpacing(6.5)
+                            .lineLimit(2)
                             .frame(width: 680, alignment: .leading)
                             .transition(.opacity)
                     }
                 }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: model.isSynopsisResolving(for: subject))
+
+                DokiHeroReputationCapsule(
+                    subject: subject,
+                    badgeTint: TVDesignTokens.accent(for: .dark),
+                    hasCollection: model.hasCollection(for: subject),
+                    followState: model.resolvedFollowState(for: subject.id),
+                    scale: .tv,
+                    showWatchingCount: true
+                )
             } else { Text("Doki").font(.system(size: 58, weight: .bold)) }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 64)
-        .padding(.top, 108)
+        .padding(.top, 92)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 

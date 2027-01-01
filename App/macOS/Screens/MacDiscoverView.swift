@@ -25,18 +25,7 @@ enum MacDiscoverMetrics {
     }
 
     static func heroMetadataLine(for subject: Subject) -> String {
-        var segments: [String] = []
-        let genres = subject.genres.prefix(3).joined(separator: " / ")
-        if !genres.isEmpty {
-            segments.append(genres)
-        }
-        if subject.year > 0 {
-            segments.append(String(subject.year))
-        }
-        if subject.totalEpisodes > 0 {
-            segments.append("全 \(subject.totalEpisodes) 话")
-        }
-        return segments.joined(separator: " · ")
+        DokiCinemaMetadataFormatter.heroMetadataLine(for: subject)
     }
 }
 
@@ -1518,17 +1507,11 @@ private struct MacHeroCopyContent: View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 8) {
                 if let badge = model.discoverHeroBadge(for: featured.id) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(MacDesignTokens.accent(for: .dark))
-                            .frame(width: 6, height: 6)
-                            .shadow(color: MacDesignTokens.accent(for: .dark).opacity(0.8), radius: 4)
-                        Text(badge)
-                            .font(.system(size: 11.5, weight: .bold))
-                            .tracking(0.6)
-                            .foregroundStyle(.white.opacity(0.92))
-                    }
-                    .shadow(color: .black.opacity(0.42), radius: 6, y: 1)
+                    DokiHeroBadgeLabel(
+                        text: badge,
+                        scale: .regular,
+                        accentColor: MacDesignTokens.accent(for: .dark)
+                    )
                 }
 
                 DokiTitleArtwork(
@@ -1553,7 +1536,11 @@ private struct MacHeroCopyContent: View {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 8) {
                     if !metadataLine.isEmpty {
-                        MacHeroMetadataRow(subject: featured, accessibilityText: metadataLine)
+                        DokiCinemaMetadataRow(
+                            subject: featured,
+                            scale: .regular,
+                            accessibilityText: metadataLine
+                        )
                     }
 
                     Group {
@@ -1579,58 +1566,13 @@ private struct MacHeroCopyContent: View {
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: model.isSynopsisResolving(for: featured))
                 }
 
-                // Compact cinema rating & status capsule (inspired by Yingxia)
-                let subjectRank = featured.statistics?.rank
-                if (featured.rating ?? 0) > 0 || (subjectRank ?? 0) > 0 || hasCollection {
-                    HStack(spacing: 10) {
-                        if let rating = featured.rating, rating > 0 {
-                            HStack(spacing: 4) {
-                                Image(systemName: "star.fill")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(MacDesignTokens.rating(for: .dark))
-                                Text("Bangumi")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(palette.badgeTint)
-                                Text(String(format: "%.1f", rating))
-                                    .font(.caption.weight(.heavy).monospacedDigit())
-                                    .foregroundStyle(.white)
-                            }
-                        }
-
-                        if let rank = subjectRank, rank > 0 {
-                            if (featured.rating ?? 0) > 0 {
-                                Circle()
-                                    .fill(.white.opacity(0.28))
-                                    .frame(width: 3, height: 3)
-                            }
-                            Text("排名 #\(rank)")
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(.white.opacity(0.86))
-                        }
-
-                        if hasCollection {
-                            if (featured.rating ?? 0) > 0 || (subjectRank ?? 0) > 0 {
-                                Circle()
-                                    .fill(.white.opacity(0.28))
-                                    .frame(width: 3, height: 3)
-                            }
-                            HStack(spacing: 4) {
-                                Circle()
-                                    .fill(followState == .watching ? MacDesignTokens.accent(for: .dark) : MacDesignTokens.live(for: .dark))
-                                    .frame(width: 6, height: 6)
-                                Text(followState.title)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.white.opacity(0.92))
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(Color.black.opacity(0.46), in: Capsule())
-                    .overlay {
-                        Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6)
-                    }
-                }
+                DokiHeroReputationCapsule(
+                    subject: featured,
+                    badgeTint: palette.badgeTint,
+                    hasCollection: hasCollection,
+                    followState: followState,
+                    scale: .regular
+                )
 
                 // Streamlined 1-primary + Liquid Glass action bar
                 HStack(spacing: 10) {
@@ -1707,71 +1649,6 @@ private struct MacHeroCopyContent: View {
             guard model.needsChineseSynopsis(for: featured) else { return }
             await model.enrichSubjectMetadataIfNeeded(featured.id)
         }
-    }
-}
-
-/// Editorial cinema metadata row: refined hairline year badge + dot-spaced genres
-/// + subtle vertical divider + monospaced episode count, replacing raw slash text.
-private struct MacHeroMetadataRow: View {
-    let subject: Subject
-    let accessibilityText: String
-
-    private var genres: [String] {
-        Array(subject.genres.prefix(3))
-    }
-
-    var body: some View {
-        HStack(spacing: 8) {
-            if subject.year > 0 {
-                Text(String(subject.year))
-                    .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
-                    .tracking(0.3)
-                    .foregroundStyle(.white.opacity(0.92))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                            .fill(Color.white.opacity(0.11))
-                    )
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.30), lineWidth: 0.65)
-                    }
-            }
-
-            if !genres.isEmpty {
-                HStack(spacing: 5) {
-                    ForEach(Array(genres.enumerated()), id: \.offset) { idx, genre in
-                        if idx > 0 {
-                            Text("·")
-                                .font(.system(size: 12.5, weight: .bold))
-                                .foregroundStyle(.white.opacity(0.38))
-                        }
-                        Text(genre)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .tracking(0.35)
-                            .foregroundStyle(.white.opacity(0.90))
-                    }
-                }
-                .lineLimit(1)
-            }
-
-            if subject.totalEpisodes > 0 {
-                if subject.year > 0 || !genres.isEmpty {
-                    Rectangle()
-                        .fill(Color.white.opacity(0.28))
-                        .frame(width: 1, height: 10)
-                }
-                Text("全 \(subject.totalEpisodes) 话")
-                    .font(.system(size: 12.5, weight: .medium).monospacedDigit())
-                    .tracking(0.25)
-                    .foregroundStyle(.white.opacity(0.76))
-                    .lineLimit(1)
-            }
-        }
-        .shadow(color: .black.opacity(0.34), radius: 6, y: 1.5)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityText)
     }
 }
 

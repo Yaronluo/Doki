@@ -201,11 +201,13 @@ struct IOSCleanPosterCard: View {
             .frame(width: width, height: height)
             .clipShape(RoundedRectangle(cornerRadius: posterRadius, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: posterRadius, style: .continuous)
-                    .strokeBorder(
-                        scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08),
-                        lineWidth: 0.55
-                    )
+                if scheme == .dark {
+                    RoundedRectangle(cornerRadius: posterRadius, style: .continuous)
+                        .strokeBorder(DokiCinemaSurfaces.specularRimGradient(hovering: false), lineWidth: 0.7)
+                } else {
+                    RoundedRectangle(cornerRadius: posterRadius, style: .continuous)
+                        .strokeBorder(Color.black.opacity(0.08), lineWidth: 0.55)
+                }
             }
             .shadow(
                 color: Color.black.opacity(scheme == .dark ? 0.28 : 0.08),
@@ -462,32 +464,71 @@ struct IOSTopTenPosterCard<NumberFill: View>: View {
     @Environment(\.colorScheme) private var scheme
 
     private var sourceID: String { "top10-\(subject.id)" }
-    private var rankString: String { String(rank) }
+    private var posterLeading: CGFloat { rank >= 10 ? 44 : 30 }
+
+    private var subtitleMeta: String? {
+        var parts: [String] = []
+        if let rating = subject.rating, rating > 0 {
+            parts.append(String(format: "★ %.1f", rating))
+        }
+        if subject.year > 0 {
+            parts.append(String(subject.year))
+        }
+        if let genre = subject.genres.first, !genre.isEmpty {
+            parts.append(genre)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
 
     var body: some View {
         NavigationLink(value: AppRoute.subject(subject.id)) {
-            ZStack(alignment: .bottomLeading) {
-                DokiArtworkView(
-                    assetName: subject.posterAsset,
-                    title: subject.title,
-                    accentHex: subject.accentHex,
-                    remoteURL: subject.preferredCardPosterURL,
-                    retainWhileLoading: true,
-                    pixelLimit: 480
-                )
-                .frame(width: 108, height: 162)
-                .clipShape(RoundedRectangle(cornerRadius: IOSMetrics.posterRadius, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: IOSMetrics.posterRadius, style: .continuous)
-                        .strokeBorder(IOSPalette.hairline(for: scheme), lineWidth: 0.5)
-                }
-                .modifier(OptionalZoomSourceModifier(sourceID: sourceID, namespace: zoomNamespace))
-                .padding(.leading, rank >= 10 ? 44 : 30)
+            VStack(alignment: .leading, spacing: 6) {
+                ZStack(alignment: .bottomLeading) {
+                    DokiArtworkView(
+                        assetName: subject.posterAsset,
+                        title: subject.title,
+                        accentHex: subject.accentHex,
+                        remoteURL: subject.preferredCardPosterURL,
+                        retainWhileLoading: true,
+                        pixelLimit: 480
+                    )
+                    .frame(width: 108, height: 162)
+                    .clipShape(RoundedRectangle(cornerRadius: IOSMetrics.posterRadius, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: IOSMetrics.posterRadius, style: .continuous)
+                            .strokeBorder(
+                                scheme == .dark
+                                    ? AnyShapeStyle(DokiCinemaSurfaces.specularRimGradient(hovering: false))
+                                    : AnyShapeStyle(IOSPalette.hairline(for: scheme)),
+                                lineWidth: scheme == .dark ? 0.75 : 0.5
+                            )
+                    }
+                    .shadow(color: .black.opacity(scheme == .dark ? 0.30 : 0.08), radius: 8, y: 3)
+                    .modifier(OptionalZoomSourceModifier(sourceID: sourceID, namespace: zoomNamespace))
+                    .padding(.leading, posterLeading)
+                    .zIndex(0)
 
-                rankBadge
-                    .offset(x: -2, y: 6)
+                    rankBadge
+                        .offset(x: -2, y: 4)
+                        .zIndex(1)
+                }
+                .frame(width: posterLeading + 108, height: 164, alignment: .bottomLeading)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(subject.title)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if let subtitleMeta {
+                        Text(subtitleMeta)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(width: 108, alignment: .leading)
+                .padding(.leading, posterLeading)
             }
-            .frame(width: rank >= 10 ? 152 : 138, height: 164, alignment: .bottomLeading)
         }
         .buttonStyle(.plain)
         .simultaneousGesture(
@@ -517,35 +558,15 @@ struct IOSTopTenPosterCard<NumberFill: View>: View {
 
     private var rankBadge: some View {
         let strokeColor: Color = scheme == .dark ? .white.opacity(0.68) : .black.opacity(0.36)
-        let offsets: [CGSize] = [
-            CGSize(width: 1.4, height: 0),
-            CGSize(width: -1.4, height: 0),
-            CGSize(width: 0, height: 1.4),
-            CGSize(width: 0, height: -1.4)
-        ]
-        return ZStack {
-            ForEach(0..<offsets.count, id: \.self) { index in
-                rankText
-                    .foregroundStyle(strokeColor)
-                    .offset(offsets[index])
-            }
-            rankText
-                .overlay { numberFill() }
-                .mask { rankText }
-        }
-        .compositingGroup()
-        .shadow(color: .black.opacity(scheme == .dark ? 0.55 : 0.14), radius: 6, x: 2, y: 2)
-        .scaleEffect(x: rank >= 10 ? 0.86 : 1, anchor: .leading)
-        .accessibilityHidden(true)
-    }
-
-    private var rankText: some View {
-        Text(rankString)
-            .font(.system(size: 86, weight: .black, design: .rounded))
-            .tracking(rank >= 10 ? -6 : 0)
-            .lineLimit(1)
-            .fixedSize()
-            .padding(.trailing, rank >= 10 ? 6 : 0)
+        return DokiTopTenRankBadge(
+            rank: rank,
+            fontSize: 82,
+            strokeWidth: 2.8,
+            strokeColor: strokeColor,
+            shadowOpacity: scheme == .dark ? 0.55 : 0.14,
+            shadowRadius: 6,
+            numberFill: numberFill
+        )
     }
 }
 
@@ -570,10 +591,11 @@ struct IOSContinueWatchingCard: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
 
     private static let cardWidth: CGFloat = 232
     private static let artworkHeight: CGFloat = 130
-    private static let artworkRadius: CGFloat = 10
+    private static let artworkRadius: CGFloat = 12
 
     private var sourceID: String { "continue-\(item.subject.id)" }
 
@@ -682,12 +704,12 @@ struct IOSContinueWatchingCard: View {
                         Text(badge)
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(
-                                (item.isNewEpisode ? IOSPalette.accent : Color.black.opacity(0.62)),
-                                in: Capsule()
-                            )
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .modifier(DokiCinemaDarkGlassCapsule(
+                                reduceTransparency: reduceTransparency,
+                                highlightedTint: item.isNewEpisode ? IOSPalette.accent : nil
+                            ))
                             .padding(8)
                             .frame(width: Self.cardWidth, height: Self.artworkHeight, alignment: .topLeading)
                             .allowsHitTesting(false)
@@ -696,15 +718,21 @@ struct IOSContinueWatchingCard: View {
                         DokiEdgeProgressBar(
                             fraction: item.fraction,
                             tint: IOSPalette.accent,
-                            height: 3
+                            height: 3.5
                         )
+                        .shadow(color: IOSPalette.accent.opacity(0.55), radius: 4, y: 0)
                     }
                 }
                 .frame(width: Self.cardWidth, height: Self.artworkHeight)
                 .clipShape(RoundedRectangle(cornerRadius: Self.artworkRadius, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: Self.artworkRadius, style: .continuous)
-                        .strokeBorder(IOSPalette.hairline(for: scheme), lineWidth: 0.5)
+                        .strokeBorder(
+                            scheme == .dark
+                                ? AnyShapeStyle(DokiCinemaSurfaces.specularRimGradient(hovering: false))
+                                : AnyShapeStyle(IOSPalette.hairline(for: scheme)),
+                            lineWidth: scheme == .dark ? 0.75 : 0.5
+                        )
                 }
                 .modifier(OptionalZoomSourceModifier(sourceID: sourceID, namespace: zoomNamespace))
 

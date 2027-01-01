@@ -93,7 +93,7 @@ struct IOSRootView: View {
     var body: some View {
         ZStack {
             TabView(selection: $model.selectedTab) {
-            Tab("首页", systemImage: "house.fill", value: AppTab.discover) {
+            Tab("首页", systemImage: AppTab.discover.systemImage(selected: false), value: AppTab.discover) {
                 NavigationStack(path: $model.discoverPath) {
                     IOSDiscoverView(
                         model: model,
@@ -111,7 +111,7 @@ struct IOSRootView: View {
                 .accessibilityIdentifier("ios-tab-discover")
             }
 
-            Tab("放送", systemImage: "calendar.badge.clock", value: AppTab.calendar) {
+            Tab("放送", systemImage: AppTab.calendar.systemImage(selected: true), value: AppTab.calendar) {
                 NavigationStack(path: $model.calendarPath) {
                     IOSBroadcastView(
                         model: model,
@@ -128,7 +128,7 @@ struct IOSRootView: View {
                 .accessibilityIdentifier("ios-tab-calendar")
             }
 
-            Tab("片库", systemImage: "square.grid.2x2", value: AppTab.catalog) {
+            Tab("片库", systemImage: AppTab.catalog.systemImage(selected: false), value: AppTab.catalog) {
                 NavigationStack(path: $model.catalogPath) {
                     IOSCatalogView(
                         model: model,
@@ -146,7 +146,7 @@ struct IOSRootView: View {
                 .accessibilityIdentifier("ios-tab-catalog")
             }
 
-            Tab("我的", systemImage: "person.crop.circle", value: AppTab.profile) {
+            Tab("我的", systemImage: AppTab.profile.systemImage(selected: false), value: AppTab.profile) {
                 NavigationStack(path: $model.profilePath) {
                     IOSMyDokiView(
                         model: model,

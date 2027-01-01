@@ -322,7 +322,7 @@ struct IOSCatalogView: View {
                     IOSAIToolbarButton(
                         persona: model.ai.activePersona,
                         isStreaming: model.ai.isStreaming,
-                        accessibilityLabel: "问看板娘",
+                        accessibilityLabel: "问 \(model.ai.activePersona.name)",
                         accessibilityIdentifier: "ios-catalog-open-ai",
                         action: onOpenAIChat
                     )

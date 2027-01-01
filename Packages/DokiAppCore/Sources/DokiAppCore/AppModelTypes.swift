@@ -31,14 +31,18 @@ public enum AppTab: String, CaseIterable, Identifiable, Hashable {
     }
 
     public var systemImage: String {
+        systemImage(selected: false)
+    }
+
+    public func systemImage(selected: Bool) -> String {
         switch self {
-        case .discover: "sparkles"
-        case .catalog: "square.grid.2x2"
+        case .discover: selected ? "safari.fill" : "safari"
+        case .catalog: selected ? "square.stack.3d.up.fill" : "square.stack.3d.up"
         case .library: "books.vertical.fill"
-        case .calendar: "calendar"
+        case .calendar: selected ? "calendar.badge.clock" : "calendar"
         case .search: "magnifyingglass"
-        case .profile: "person.crop.circle"
-        case .settings: "gearshape"
+        case .profile: selected ? "person.crop.circle.fill" : "person.crop.circle"
+        case .settings: selected ? "gearshape.fill" : "gearshape"
         }
     }
 }

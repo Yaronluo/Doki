@@ -241,16 +241,27 @@ private struct SearchScreen: View {
     }
 
     private var scopeSection: TVWallSection {
+        let activeTotal: Int? = (!model.isSearchingCurrentScope && hasQuery)
+            ? model.combinedSearchDisplayTotal
+            : nil
         var items: [TVWallItem] = SearchScope.allCases.map { scope in
             let selected = model.searchScope == scope
-            let width = SearchScopeMetrics.width(for: scope.title)
+            let badgeCount = selected ? activeTotal : nil
+            let labelWithCount = badgeCount.map { "\(scope.title) \($0)" } ?? scope.title
+            let width = SearchScopeMetrics.width(for: labelWithCount) + (selected ? 20 : 0)
             return TVWallItem(
                 id: "scope-\(scope.rawValue)",
-                label: scope.title,
+                label: labelWithCount,
+                revision: AnyHashable("scope|\(scope.rawValue)|\(selected)|\(badgeCount ?? -1)"),
                 focusScale: 1,
                 width: width,
                 content: { focused in
-                    AnyView(SearchScopePill(title: scope.title, selected: selected, focused: focused))
+                    AnyView(SearchScopePill(
+                        title: scope.title,
+                        count: badgeCount,
+                        selected: selected,
+                        focused: focused
+                    ))
                 },
                 select: {
                     model.searchScope = scope
@@ -1143,6 +1154,7 @@ private enum SearchScopeMetrics {
 
 private struct SearchScopePill: View {
     let title: String
+    var count: Int? = nil
     let selected: Bool
     let focused: Bool
     @Environment(\.colorScheme) private var colorScheme
@@ -1157,6 +1169,11 @@ private struct SearchScopePill: View {
                 Text(title)
                     .font(.system(size: 20, weight: selected ? .bold : .medium))
                     .lineLimit(1)
+                if let count {
+                    Text("\(count)")
+                        .font(.system(size: 16, weight: .bold).monospacedDigit())
+                        .opacity(0.78)
+                }
             }
             .foregroundStyle(
                 focused

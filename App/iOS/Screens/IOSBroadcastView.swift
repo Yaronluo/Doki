@@ -288,7 +288,7 @@ struct IOSBroadcastView: View {
                     IOSAIToolbarButton(
                         persona: model.ai.activePersona,
                         isStreaming: model.ai.isStreaming,
-                        accessibilityLabel: "问看板娘",
+                        accessibilityLabel: "问 \(model.ai.activePersona.name)",
                         accessibilityIdentifier: "ios-broadcast-open-ai"
                     ) {
                         let cal = Calendar(identifier: .gregorian)

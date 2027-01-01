@@ -21,6 +21,7 @@ struct SubjectDetailView: View {
     @State private var showCollectionEditor = false
     @State private var showDanmakuMapping = false
     @State private var showArtworkPicker = false
+    @State private var showPosterViewer = false
     @State private var reading: DetailReading?
     @State private var selectedComment: CatalogComment?
     @State private var stillViewer: SubjectStillViewerSelection?
@@ -155,6 +156,10 @@ struct SubjectDetailView: View {
                         }
                     }
                     if subject.statistics != nil { Button("评分与资料") { showMore = false; reading = .rating } }
+                    Button("典藏竖版封面") {
+                        showMore = false
+                        showPosterViewer = true
+                    }
                     Button("我的评价") {
                         showMore = false
                         showCollectionEditor = true
@@ -265,11 +270,16 @@ struct SubjectDetailView: View {
         .fullScreenCover(item: $stillViewer) { selection in
             DetailStillViewer(model: model, selection: selection)
         }
+        .fullScreenCover(isPresented: $showPosterViewer) {
+            if let subject {
+                DokiSubjectPosterViewer(subject: subject)
+            }
+        }
     }
     private var isActive: Bool {
         let route: AppRoute = shelf.map { .subjectShelf(subjectID, $0) } ?? .subject(subjectID)
         return model.selectedNavigationPath.last == route && model.playerRoute == nil
-            && model.sourceSelection == nil && !showMore && !showFollow && !showCollectionEditor && !showDanmakuMapping && !showArtworkPicker && reading == nil && selectedComment == nil && stillViewer == nil
+            && model.sourceSelection == nil && !showMore && !showFollow && !showCollectionEditor && !showDanmakuMapping && !showArtworkPicker && !showPosterViewer && reading == nil && selectedComment == nil && stillViewer == nil
     }
 
     private func wallSections(viewport: CGSize) -> [TVWallSection] {
@@ -718,14 +728,47 @@ struct SubjectDetailView: View {
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).padding(.horizontal, 80)
     }
     private func heroHeader(subject: Subject) -> some View {
-        VStack(alignment: .leading, spacing: 22) {
+        let myRate = model.accountCollectionRates[subject.id] ?? 0
+        let airingNote: String? = {
+            guard subject.updateState == .scheduled,
+                  let kind = model.tmdbAiringKind(for: subject.id),
+                  kind != .upcoming else { return nil }
+            return kind.title
+        }()
+
+        return VStack(alignment: .leading, spacing: 18) {
             DokiTitleArtwork(subject: subject, width: 640, height: 180)
                 .shadow(color: .black.opacity(0.55), radius: 22, y: 10)
-            HStack(spacing: 12) {
-                if let season = subject.seasonBadge { seasonBadge(season) }
-                metaPill(subject)
-                if case .upcoming = watchAction { seasonBadge(watchAction.title) }
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    if let season = subject.seasonBadge { seasonBadge(season) }
+                    DokiCinemaMetadataRow(
+                        subject: subject,
+                        scale: .tv,
+                        maxGenres: 3,
+                        preferFullAirDate: false,
+                        showOngoingFallback: true
+                    ) {
+                        if let airingNote {
+                            Rectangle()
+                                .fill(Color.white.opacity(0.28))
+                                .frame(width: 1, height: 15)
+                            Text(airingNote)
+                                .font(.system(size: 19, weight: .semibold))
+                                .foregroundStyle(TVDesignTokens.accent(for: .dark))
+                        }
+                    }
+                    if case .upcoming = watchAction { seasonBadge(watchAction.title) }
+                }
+                DokiDetailReputationStrip(
+                    subject: subject,
+                    badgeTint: TVDesignTokens.accent(for: .dark),
+                    myRate: myRate,
+                    scale: .tv
+                )
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("detail-meta-pill")
         }
         .environment(\.colorScheme, .dark)
     }
