@@ -702,6 +702,12 @@ final class BrowseModelTests: XCTestCase {
                 darkSurface: dark,
                 maxDimension: 480
             )
+            _ = StudioLogoProcessor.process(
+                kyoImg,
+                cacheKey: DokiStudioLogoView.cacheKey(for: curatedKyoaniURL, limit: 800, darkSurface: dark),
+                darkSurface: dark,
+                maxDimension: 800
+            )
         }
 
         let subject = try XCTUnwrap(model.library.subjects.first)

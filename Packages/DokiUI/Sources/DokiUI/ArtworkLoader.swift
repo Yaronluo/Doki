@@ -501,9 +501,13 @@ final class ArtworkLoader {
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
-        if let host = url.host?.lowercased(), host == TMDBImageRoute.relayHost,
-           let relayKey = TMDBImageRoute.relayAccessKey, !relayKey.isEmpty {
-            request.setValue(relayKey, forHTTPHeaderField: "X-Doki-Relay-Key")
+        if let host = url.host?.lowercased() {
+            if host == TMDBImageRoute.relayHost,
+               let relayKey = TMDBImageRoute.relayAccessKey, !relayKey.isEmpty {
+                request.setValue(relayKey, forHTTPHeaderField: "X-Doki-Relay-Key")
+            } else if host.hasSuffix("wikimedia.org") {
+                request.setValue(WikidataStudioLogoClient.userAgent, forHTTPHeaderField: "User-Agent")
+            }
         }
         let data: Data, response: URLResponse
         if let transport {

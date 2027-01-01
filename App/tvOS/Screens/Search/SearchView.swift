@@ -1211,7 +1211,8 @@ private struct TVSearchEntityCard: View {
                             remoteURLs: urls,
                             pixelLimit: 240,
                             maxLogoSize: CGSize(width: 58, height: 48),
-                            adaptForDarkSurface: focused ? (colorScheme != .dark) : (colorScheme == .dark)
+                            adaptForDarkSurface: focused ? (colorScheme != .dark) : (colorScheme == .dark),
+                            maxUpscale: 1.4
                         ) {
                             Text(String(entity.displayName.prefix(2)))
                                 .font(.system(size: 20, weight: .bold))

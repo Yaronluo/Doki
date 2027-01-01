@@ -264,7 +264,23 @@ struct StudioProfileTests {
         #expect(facts.foundedYear == "1985")
         #expect(facts.editorialIdentityLine(hasRemoteLogo: true) == "京都动画 · 创立于 1985")
         #expect(facts.editorialIdentityLine(hasRemoteLogo: false) == "Kyoto Animation · 创立于 1985")
+        #expect(facts.editorialEyebrowLabel == "ANIMATION STUDIO")
         #expect(facts.cleanedParagraphs == ["第一段简介。", "第二段社史。"])
+
+        // Pure-Latin brand names must not repeat directly underneath a remote wordmark logo.
+        let movicDetail = CatalogPersonDetail(id: 310, name: "Movic", summary: "", infobox: [])
+        let movicFacts = StudioProfileFacts.build(detail: movicDetail, curated: nil, fallbackName: "Movic")
+        #expect(movicFacts.editorialIdentityLine(hasRemoteLogo: true) == nil)
+        #expect(movicFacts.editorialEyebrowLabel == "STUDIO & PRODUCER")
+
+        let mappaDetail = CatalogPersonDetail(
+            id: 7357,
+            name: "MAPPA",
+            summary: "",
+            infobox: [CatalogPersonInfoBox(key: "成立时间", value: .string("2011年6月14日"))]
+        )
+        let mappaFacts = StudioProfileFacts.build(detail: mappaDetail, curated: nil, fallbackName: "MAPPA")
+        #expect(mappaFacts.editorialIdentityLine(hasRemoteLogo: true) == "创立于 2011")
     }
 
     @Test func studioWorksViewModeMarksTimelineAsFixedChronologicalOrder() {

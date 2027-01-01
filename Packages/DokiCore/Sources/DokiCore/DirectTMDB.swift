@@ -7,6 +7,7 @@ public actor DirectTMDBClient {
     private let relayKey: String?
     private let http: DirectHTTP
     private let artworkMap: @Sendable (Int) async -> MappedArtwork?
+    private var harvestedCompanyLogos: [String: TMDBCompany] = [:]
     public init(
         token: String,
         apiHost: String? = nil,
@@ -65,7 +66,54 @@ public actor DirectTMDBClient {
             _ = try JSONDecoder().decode(type, from: data)
             return data
         }
-        return try JSONDecoder().decode(type, from: data)
+        let decoded = try JSONDecoder().decode(type, from: data)
+        if let tv = decoded as? TMDBTV {
+            recordHarvestedCompanies(tv.production_companies)
+            recordHarvestedCompanies(tv.networks)
+        } else if let movie = decoded as? TMDBMovie {
+            recordHarvestedCompanies(movie.production_companies)
+        }
+        return decoded
+    }
+
+    private func recordHarvestedCompanies(_ companies: [TMDBCompany]?) {
+        guard let companies else { return }
+        for company in companies where company.logoURL() != nil {
+            let key = Self.normalizedCompanyKey(company.name)
+            guard !key.isEmpty else { continue }
+            harvestedCompanyLogos[key] = company
+        }
+    }
+
+    /// Looks up a company or broadcast network logo already harvested from
+    /// `/tv/{id}` (`production_companies` + `networks`) and `/movie/{id}`
+    /// responses — giving zero-extra-request coverage for TV networks like
+    /// MBS, TBS, AT-X, Tokyo MX, and BS11 that `/search/company` often misses.
+    public func harvestedCompany(matching normalizedQueries: Set<String>) -> TMDBCompany? {
+        guard !normalizedQueries.isEmpty, !harvestedCompanyLogos.isEmpty else { return nil }
+        for query in normalizedQueries {
+            if let exact = harvestedCompanyLogos[query] {
+                return exact
+            }
+        }
+        for (candidate, company) in harvestedCompanyLogos {
+            if normalizedQueries.contains(where: { query in
+                let minLen = min(candidate.count, query.count)
+                return minLen >= 3 && (candidate.contains(query) || query.contains(candidate))
+            }) {
+                return company
+            }
+        }
+        return nil
+    }
+
+    private static func normalizedCompanyKey(_ raw: String) -> String {
+        let folded = raw
+            .folding(options: [.caseInsensitive, .widthInsensitive, .diacriticInsensitive], locale: .current)
+            .lowercased()
+        return String(folded.unicodeScalars.filter {
+            CharacterSet.alphanumerics.contains($0) || ($0.value >= 0x3000 && $0.value <= 0x9FFF)
+        }.map(Character.init))
     }
     /// Bounded, uncached authentication check for the settings page. It reads
     /// only the public API configuration document: no list, no write, and no
@@ -1382,7 +1430,7 @@ public actor DirectTMDBClient {
                 return movie?.production_companies ?? []
             } else {
                 let tv = try? await self.get(TMDBTV.self, path: "/tv/\(mediaID)", language: lang)
-                return tv?.production_companies ?? []
+                return (tv?.production_companies ?? []) + (tv?.networks ?? [])
             }
         }()
         async let creditsTask: TMDBCreditsResponse? = {
@@ -2357,6 +2405,7 @@ private struct TMDBTV: Decodable, Sendable {
     let episode_run_time: [Int]?
     let seasons: [Season]?
     let production_companies: [TMDBCompany]?
+    let networks: [TMDBCompany]?
 }
 private struct TMDBMovie: Decodable, Sendable {
     let title: String?

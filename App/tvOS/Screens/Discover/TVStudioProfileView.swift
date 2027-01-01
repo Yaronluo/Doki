@@ -75,7 +75,9 @@ struct TVDetailStudioCard: View {
     private var artwork: some View {
         DokiStudioLogoView(
             remoteURLs: studio.logoURLs,
-            pixelLimit: 420
+            pixelLimit: 480,
+            maxLogoSize: CGSize(width: 260, height: 102),
+            maxUpscale: 1.4
         )
         .frame(maxWidth: 260, maxHeight: 102)
     }
@@ -97,6 +99,7 @@ struct TVStudioProfileView: View {
     @State private var logoState = StudioLogoPhaseTracker()
     @State private var showFilterSheet = false
     @State private var showFullBio = false
+    @State private var extractor = SubjectPosterColorExtractor.shared
     #if DEBUG
     @State private var didAutoOpenBio = false
     #endif
@@ -111,7 +114,18 @@ struct TVStudioProfileView: View {
         model.selectedNavigationPath.last == route && model.playerRoute == nil && !showFullBio && !showFilterSheet
     }
 
+    private var themeAnchorSubject: Subject? {
+        activeShowcaseSubject ?? browser?.featuredMasterpieces.first ?? browser?.rawSubjects.first
+    }
+
+    private var themePalette: SubjectThemePalette {
+        extractor.themePalette(for: themeAnchorSubject, scheme: scheme, pureBlack: pureBlack)
+    }
+
     private var ambientTint: Color {
+        if themeAnchorSubject != nil {
+            return themePalette.badgeTint
+        }
         if let hex = browser?.facts.accentHex {
             return Color(dokiHex: hex)
         }
@@ -151,7 +165,8 @@ struct TVStudioProfileView: View {
                             usesFixtures: model.usesFixtures,
                             darkCanvas: scheme == .dark,
                             animateMotion: active && heroVisible && !reduceMotion,
-                            contentScrolled: !heroVisible
+                            contentScrolled: !heroVisible,
+                            allowPosterFallback: false
                         )
                         .ignoresSafeArea()
                     } else {
@@ -197,7 +212,7 @@ struct TVStudioProfileView: View {
             if let browser {
                 TVStudioBioSheet(
                     facts: browser.facts,
-                    logoURLs: browser.logoURLs,
+                    logoURLs: browser.heroLogoURLs,
                     pilgrimage: browser.pilgrimage,
                     ai: model.ai
                 )
@@ -218,9 +233,16 @@ struct TVStudioProfileView: View {
                 focusID = "studio-filter-button"
             }
         }
-        .task(id: activeShowcaseSubject?.id ?? "none") {
+        .task(id: "\(activeShowcaseSubject?.id ?? "none")|\(model.wideArtworkTriggerKey(for: activeShowcaseSubject?.id ?? ""))") {
             if let subject = activeShowcaseSubject {
                 await model.prepareWideArtwork(subject.id)
+                let resolvedWideURL = model.wideArtworkState(for: subject).previewURL
+                await extractor.primeIfNeeded(
+                    for: subject,
+                    preferBackdrop: true,
+                    wideURL: resolvedWideURL,
+                    allowLegacyBackdrop: true
+                )
             }
         }
         .task(id: "tv-studio-showcase-\(slides.map(\.id).joined(separator: ","))-\(active)-\(heroVisible)-\(reduceMotion)") {
@@ -342,7 +364,7 @@ struct TVStudioProfileView: View {
         }
 
         let facts = browser.facts
-        let accent = Color(dokiHex: facts.accentHex)
+        let accent = ambientTint
         let stats = browser.stats
         let pilgrimage = browser.pilgrimage
         let hasActiveFilters = browser.isFiltered || browser.hideFollowed || (!timelineMode && browser.sortMode != .score)
@@ -580,34 +602,48 @@ struct TVStudioProfileView: View {
         accent: Color
     ) -> some View {
         let onDarkCinema = !showcaseSlides.isEmpty || scheme == .dark
-        let logoURLs = browser.logoURLs
+        let logoURLs = browser.heroLogoURLs
         let logoKey = DokiStudioLogoView.candidateKey(logoURLs)
         let logoPhase = DokiStudioLogoView.resolvedPhase(
             state: logoState,
             urls: logoURLs,
             pixelLimit: 800,
             darkSurface: onDarkCinema,
-            maxLogoSize: CGSize(width: 340, height: 100),
+            maxLogoSize: CGSize(width: 340, height: 96),
             displayScale: displayScale,
-            maxUpscale: nil
+            maxUpscale: 1.35,
+            minimumLongEdgePixels: 260,
+            minimumShortEdgePixels: 46
         )
         let hasDisplayedLogo = logoPhase == .loaded
+        let identityLine = facts.editorialIdentityLine(hasRemoteLogo: hasDisplayedLogo)
+        let tagline = facts.tagline?.isEmpty == false ? facts.tagline : nil
 
         return VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: hasDisplayedLogo ? 10 : 8) {
                 DokiStudioLogoView(
                     remoteURLs: logoURLs,
                     pixelLimit: 800,
-                    maxLogoSize: CGSize(width: 340, height: 100),
+                    maxLogoSize: CGSize(width: 340, height: 96),
                     adaptForDarkSurface: onDarkCinema,
+                    maxUpscale: 1.35,
+                    minimumLongEdgePixels: 260,
+                    minimumShortEdgePixels: 46,
                     onPhaseChange: { phase in
                         logoState.record(key: logoKey, phase: phase)
                     }
                 ) {
-                    Text(facts.displayName)
-                        .font(DokiType.pageTitle)
-                        .foregroundStyle(onDarkCinema ? Color.white : Color.primary)
-                        .lineLimit(2)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(facts.editorialEyebrowLabel)
+                            .font(.system(size: 14, weight: .bold))
+                            .tracking(2.0)
+                            .foregroundStyle(accent.opacity(0.92))
+                        Text(facts.displayName)
+                            .font(.system(size: 56, weight: .heavy))
+                            .tracking(-0.8)
+                            .foregroundStyle(onDarkCinema ? Color.white : Color.primary)
+                            .lineLimit(2)
+                    }
                 }
                 .shadow(
                     color: .black.opacity(hasDisplayedLogo ? (onDarkCinema ? 0.50 : 0.10) : 0),
@@ -615,26 +651,28 @@ struct TVStudioProfileView: View {
                     y: hasDisplayedLogo ? 4 : 0
                 )
 
-                HStack(alignment: .firstTextBaseline, spacing: 16) {
-                    if let identityLine = facts.editorialIdentityLine(hasRemoteLogo: hasDisplayedLogo) {
-                        Text(identityLine)
-                            .font(.system(size: hasDisplayedLogo ? 27 : 22, weight: hasDisplayedLogo ? .bold : .medium))
-                            .foregroundStyle(
-                                onDarkCinema
-                                    ? (hasDisplayedLogo ? Color.white : Color.white.opacity(0.80))
-                                    : (hasDisplayedLogo ? Color.primary : Color.secondary)
-                            )
-                            .lineLimit(1)
-                    }
-                    if let tagline = facts.tagline, !tagline.isEmpty {
-                        Text(tagline)
-                            .font(.system(size: hasDisplayedLogo ? 22 : 20, weight: hasDisplayedLogo ? .medium : .semibold))
-                            .foregroundStyle(
-                                onDarkCinema
-                                    ? (hasDisplayedLogo ? Color.white.opacity(0.78) : accent)
-                                    : (hasDisplayedLogo ? Color.secondary : accent)
-                            )
-                            .lineLimit(1)
+                if identityLine != nil || tagline != nil {
+                    HStack(alignment: .firstTextBaseline, spacing: 16) {
+                        if let identityLine {
+                            Text(identityLine)
+                                .font(.system(size: hasDisplayedLogo ? 27 : 22, weight: hasDisplayedLogo ? .bold : .medium))
+                                .foregroundStyle(
+                                    onDarkCinema
+                                        ? (hasDisplayedLogo ? Color.white : Color.white.opacity(0.80))
+                                        : (hasDisplayedLogo ? Color.primary : Color.secondary)
+                                )
+                                .lineLimit(1)
+                        }
+                        if let tagline {
+                            Text(tagline)
+                                .font(.system(size: hasDisplayedLogo ? 22 : 20, weight: hasDisplayedLogo ? .medium : .semibold))
+                                .foregroundStyle(
+                                    onDarkCinema
+                                        ? (hasDisplayedLogo ? Color.white.opacity(0.78) : accent)
+                                        : (hasDisplayedLogo ? Color.secondary : accent)
+                                )
+                                .lineLimit(1)
+                        }
                     }
                 }
             }
@@ -945,18 +983,19 @@ private struct TVStudioBioSheet: View {
     @State private var logoState = StudioLogoPhaseTracker()
 
     private var resolvedLogoURLs: [URL] {
-        logoURLs.isEmpty ? (facts.logoURL.map { [$0] } ?? []) : logoURLs
+        logoURLs
     }
 
     private var resolvedLogoPhase: StudioLogoLoadPhase {
         DokiStudioLogoView.resolvedPhase(
             state: logoState,
             urls: resolvedLogoURLs,
-            pixelLimit: 480,
+            pixelLimit: 640,
             darkSurface: scheme == .dark,
             maxLogoSize: CGSize(width: 280, height: 104),
             displayScale: displayScale,
-            maxUpscale: nil
+            maxUpscale: 1.35,
+            minimumLongEdgePixels: 220
         )
     }
 
@@ -980,8 +1019,10 @@ private struct TVStudioBioSheet: View {
                     HStack(alignment: .center, spacing: resolvedLogoPhase == .loaded ? 30 : 0) {
                         DokiStudioLogoView(
                             remoteURLs: resolvedLogoURLs,
-                            pixelLimit: 480,
+                            pixelLimit: 640,
                             maxLogoSize: CGSize(width: 280, height: 104),
+                            maxUpscale: 1.35,
+                            minimumLongEdgePixels: 220,
                             onPhaseChange: { phase in
                                 logoState.record(key: DokiStudioLogoView.candidateKey(resolvedLogoURLs), phase: phase)
                             }

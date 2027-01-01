@@ -424,7 +424,7 @@ struct IOSStudioProfileView: View {
                 IOSStudioBioSheet(
                     ai: model.ai,
                     facts: facts,
-                    logoURLs: browser?.logoURLs ?? (facts.logoURL.map { [$0] } ?? [])
+                    logoURLs: browser?.heroLogoURLs ?? []
                 )
                     .preferredColorScheme(.dark)
             }
@@ -591,7 +591,7 @@ struct IOSStudioProfileView: View {
         crestTopPad: CGFloat
     ) -> some View {
         let facts = browser.facts
-        let logoURLs = browser.logoURLs
+        let logoURLs = browser.heroLogoURLs
         let logoKey = DokiStudioLogoView.candidateKey(logoURLs)
         let logoPhase = DokiStudioLogoView.resolvedPhase(
             state: logoState,
@@ -600,12 +600,16 @@ struct IOSStudioProfileView: View {
             darkSurface: true,
             maxLogoSize: CGSize(width: 248, height: 68),
             displayScale: displayScale,
-            maxUpscale: 1.5
+            maxUpscale: 1.35,
+            minimumLongEdgePixels: 240,
+            minimumShortEdgePixels: 40
         )
         let hasDisplayedLogo = logoPhase == .loaded
         let statsLine = editorialArchiveStats(browser)
         let alignment: Alignment = isLandscape ? .leading : .center
         let textAlignment: TextAlignment = isLandscape ? .leading : .center
+        let identityLine = facts.editorialIdentityLine(hasRemoteLogo: hasDisplayedLogo)
+        let tagline = facts.tagline?.isEmpty == false ? facts.tagline : nil
 
         return VStack(alignment: isLandscape ? .leading : .center, spacing: 12) {
             Color.clear
@@ -615,13 +619,14 @@ struct IOSStudioProfileView: View {
                 facts: facts,
                 logoURLs: logoURLs,
                 logoKey: logoKey,
+                accent: palette.badgeTint,
                 isLandscape: isLandscape,
                 isShowingLogo: hasDisplayedLogo
             )
             .frame(maxWidth: .infinity, alignment: alignment)
 
             VStack(alignment: isLandscape ? .leading : .center, spacing: 6) {
-                if let identityLine = facts.editorialIdentityLine(hasRemoteLogo: hasDisplayedLogo) {
+                if let identityLine {
                     Text(identityLine)
                         .font(.system(size: hasDisplayedLogo ? 15 : 13.5, weight: hasDisplayedLogo ? .semibold : .medium))
                         .foregroundStyle(.white.opacity(hasDisplayedLogo ? 0.92 : 0.84))
@@ -629,7 +634,7 @@ struct IOSStudioProfileView: View {
                         .lineLimit(1)
                 }
 
-                if let tagline = facts.tagline, !tagline.isEmpty {
+                if let tagline {
                     Text(tagline)
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(palette.badgeTint)
@@ -644,7 +649,7 @@ struct IOSStudioProfileView: View {
                         .multilineTextAlignment(textAlignment)
                         .lineLimit(1)
                         .minimumScaleFactor(0.82)
-                        .padding(.top, 2)
+                        .padding(.top, (identityLine == nil && tagline == nil) ? 0 : 2)
                 }
             }
             .frame(maxWidth: .infinity, alignment: alignment)
@@ -734,6 +739,7 @@ struct IOSStudioProfileView: View {
         facts: StudioProfileFacts,
         logoURLs: [URL],
         logoKey: String,
+        accent: Color,
         isLandscape: Bool,
         isShowingLogo: Bool
     ) -> some View {
@@ -742,18 +748,27 @@ struct IOSStudioProfileView: View {
             pixelLimit: 800,
             maxLogoSize: CGSize(width: 248, height: 68),
             adaptForDarkSurface: true,
-            maxUpscale: 1.5,
+            maxUpscale: 1.35,
+            minimumLongEdgePixels: 240,
+            minimumShortEdgePixels: 40,
             onPhaseChange: { phase in
                 logoState.record(key: logoKey, phase: phase)
             }
         ) {
-            Text(facts.displayName)
-                .font(.system(size: 28, weight: .bold))
-                .tracking(-0.4)
-                .foregroundStyle(.white)
-                .multilineTextAlignment(isLandscape ? .leading : .center)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: isLandscape ? .leading : .center)
+            VStack(alignment: isLandscape ? .leading : .center, spacing: 5) {
+                Text(facts.editorialEyebrowLabel)
+                    .font(.system(size: 10, weight: .bold))
+                    .tracking(1.5)
+                    .foregroundStyle(accent.opacity(0.92))
+                    .multilineTextAlignment(isLandscape ? .leading : .center)
+                Text(facts.displayName)
+                    .font(.system(size: 32, weight: .heavy))
+                    .tracking(-0.6)
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(isLandscape ? .leading : .center)
+                    .lineLimit(2)
+            }
+            .frame(maxWidth: .infinity, alignment: isLandscape ? .leading : .center)
         }
         .shadow(
             color: isShowingLogo ? .black.opacity(0.48) : .clear,
@@ -1501,7 +1516,7 @@ private struct IOSStudioBioSheet: View {
 
     var body: some View {
         let paragraphs = facts.cleanedParagraphs
-        let resolvedLogoURLs = logoURLs.isEmpty ? (facts.logoURL.map { [$0] } ?? []) : logoURLs
+        let resolvedLogoURLs = logoURLs
         let logoKey = DokiStudioLogoView.candidateKey(resolvedLogoURLs)
         let logoPhase = DokiStudioLogoView.resolvedPhase(
             state: logoState,
@@ -1510,7 +1525,8 @@ private struct IOSStudioBioSheet: View {
             darkSurface: true,
             maxLogoSize: CGSize(width: 228, height: 68),
             displayScale: displayScale,
-            maxUpscale: 1.5
+            maxUpscale: 1.35,
+            minimumLongEdgePixels: 220
         )
 
         NavigationStack {
@@ -1522,7 +1538,8 @@ private struct IOSStudioBioSheet: View {
                             pixelLimit: 800,
                             maxLogoSize: CGSize(width: 228, height: 68),
                             adaptForDarkSurface: true,
-                            maxUpscale: 1.5,
+                            maxUpscale: 1.35,
+                            minimumLongEdgePixels: 220,
                             onPhaseChange: { phase in
                                 logoState.record(key: logoKey, phase: phase)
                             }

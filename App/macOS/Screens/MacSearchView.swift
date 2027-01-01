@@ -2142,7 +2142,8 @@ struct MacSearchView: View {
                                 remoteURLs: logoURLs,
                                 pixelLimit: 240,
                                 maxLogoSize: CGSize(width: 52, height: 52),
-                                adaptForDarkSurface: scheme == .dark
+                                adaptForDarkSurface: scheme == .dark,
+                                maxUpscale: 1.4
                             )
                             .frame(width: 52, height: 74)
                             .padding(.horizontal, 4)
@@ -2526,7 +2527,8 @@ private struct MacSearchEntityAvatar: View {
                     DokiStudioLogoView(
                         remoteURLs: urls,
                         pixelLimit: 240,
-                        maxLogoSize: CGSize(width: size * 0.78, height: size * 0.62)
+                        maxLogoSize: CGSize(width: size * 0.78, height: size * 0.62),
+                        maxUpscale: 1.4
                     ) {
                         Text(String(entity.displayName.prefix(2)))
                             .font(.system(size: size * 0.30, weight: .bold))

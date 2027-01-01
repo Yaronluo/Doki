@@ -96,6 +96,7 @@ public struct DokiStudioCinemaBackdrop: View {
     public var darkCanvas: Bool
     public var animateMotion: Bool
     public var contentScrolled: Bool
+    public var allowPosterFallback: Bool
 
     @Environment(\.dokiReduceMotion) private var reduceMotion
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
@@ -110,7 +111,8 @@ public struct DokiStudioCinemaBackdrop: View {
         pullDownOffset: CGFloat = 0,
         darkCanvas: Bool = true,
         animateMotion: Bool = true,
-        contentScrolled: Bool = false
+        contentScrolled: Bool = false,
+        allowPosterFallback: Bool = true
     ) {
         self.slides = slides
         self.activeIndex = activeIndex
@@ -122,6 +124,7 @@ public struct DokiStudioCinemaBackdrop: View {
         self.darkCanvas = darkCanvas
         self.animateMotion = animateMotion
         self.contentScrolled = contentScrolled
+        self.allowPosterFallback = allowPosterFallback
     }
 
     private var activeSlide: DokiStudioShowcaseSlide? {
@@ -133,6 +136,15 @@ public struct DokiStudioCinemaBackdrop: View {
         let resolvedIndex = DokiStudioShowcaseMotion.wrappedIndex(activeIndex, count: slides.count)
         let slide = activeSlide
 
+        let hasEligibleArtwork: Bool = {
+            guard let slide else { return false }
+            if allowPosterFallback { return true }
+            if usesFixtures {
+                return slide.subject.backdropAsset != nil
+            }
+            return slide.wideURL != nil || slide.subject.backdropURL != nil || slide.subject.backdropAsset != nil
+        }()
+
         GeometryReader { geo in
             let width = max(1, geo.size.width)
             let height = max(1, geo.size.height)
@@ -140,7 +152,7 @@ public struct DokiStudioCinemaBackdrop: View {
             let pullScale = 1.0 + (stretch / max(height, 280)) * 0.24
 
             ZStack(alignment: .top) {
-                if let slide, !reduceTransparency {
+                if let slide, hasEligibleArtwork, !reduceTransparency {
                     DokiStudioKenBurnsLayer(
                         slide: slide,
                         slideIndex: resolvedIndex,
@@ -150,7 +162,8 @@ public struct DokiStudioCinemaBackdrop: View {
                         usesFixtures: usesFixtures,
                         darkCanvas: darkCanvas,
                         animateMotion: animateMotion && !reduceMotion && !contentScrolled,
-                        contentScrolled: contentScrolled
+                        contentScrolled: contentScrolled,
+                        allowPosterFallback: allowPosterFallback
                     )
                     .id(slide.id)
                     .transition(.opacity)
@@ -163,6 +176,9 @@ public struct DokiStudioCinemaBackdrop: View {
             }
             .frame(width: width, height: height)
             .clipped()
+            .mask {
+                outerBottomFeatherMask
+            }
             .animation(
                 reduceMotion ? nil : .easeInOut(duration: DokiStudioShowcaseMotion.crossfadeDuration),
                 value: slide?.id
@@ -174,6 +190,43 @@ public struct DokiStudioCinemaBackdrop: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    /// Guarantees every non-fullscreen studio hero backdrop (including
+    /// `fallbackAura` under Reduce Transparency and `atmosphericScrim` radial
+    /// glows) reaches strictly 0% alpha before the clipped bottom edge so no
+    /// horizontal seam can ever appear against the continuous page canvas.
+    @ViewBuilder
+    private var outerBottomFeatherMask: some View {
+        switch style {
+        case .portraitBrandMist:
+            LinearGradient(
+                stops: [
+                    .init(color: .black, location: 0.00),
+                    .init(color: .black, location: 0.62),
+                    .init(color: .black.opacity(0.45), location: 0.82),
+                    .init(color: .black.opacity(0.08), location: 0.94),
+                    .init(color: .clear, location: 1.00)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        case .wideRightCinema:
+            LinearGradient(
+                stops: [
+                    .init(color: .black, location: 0.00),
+                    .init(color: .black, location: 0.56),
+                    .init(color: .black.opacity(0.48), location: 0.76),
+                    .init(color: .black.opacity(0.12), location: 0.90),
+                    .init(color: .clear, location: 0.98),
+                    .init(color: .clear, location: 1.00)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        case .tvFullBleedCinema:
+            Color.black
+        }
     }
 
     @ViewBuilder
@@ -300,6 +353,7 @@ private struct DokiStudioKenBurnsLayer: View {
     let darkCanvas: Bool
     let animateMotion: Bool
     let contentScrolled: Bool
+    let allowPosterFallback: Bool
 
     @Environment(\.dokiIsScrolling) private var isScrolling
     @State private var appActivity = DokiAppActivityObserver.shared
@@ -320,7 +374,10 @@ private struct DokiStudioKenBurnsLayer: View {
 
     private var resolvedRemoteURL: URL? {
         guard !usesFixtures else { return nil }
-        return slide.wideURL ?? slide.subject.preferredHeroPosterURL ?? slide.subject.preferredCardPosterURL
+        if allowPosterFallback {
+            return slide.wideURL ?? slide.subject.preferredHeroPosterURL ?? slide.subject.preferredCardPosterURL
+        }
+        return slide.wideURL ?? slide.subject.backdropURL
     }
 
     var body: some View {

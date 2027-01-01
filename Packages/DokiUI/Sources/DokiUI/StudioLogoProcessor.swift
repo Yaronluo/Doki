@@ -33,7 +33,8 @@ public enum StudioLogoProcessor {
         _ source: PlatformImage,
         cacheKey: String? = nil,
         darkSurface: Bool = false,
-        maxDimension: Int = 480
+        maxDimension: Int = 480,
+        renderingStyle: StudioLogoRenderingStyle = .brandColor
     ) -> PlatformImage {
         if let cacheKey, let hit = cachedProcessed(forKey: cacheKey) {
             return hit
@@ -42,7 +43,8 @@ public enum StudioLogoProcessor {
               let processedCG = processCGImage(
                 cgSource,
                 darkSurface: darkSurface,
-                maxDimension: maxDimension
+                maxDimension: maxDimension,
+                renderingStyle: renderingStyle
               ) else {
             return source
         }
@@ -68,7 +70,8 @@ public enum StudioLogoProcessor {
     public static func processCGImage(
         _ source: CGImage,
         darkSurface: Bool = false,
-        maxDimension: Int = 480
+        maxDimension: Int = 480,
+        renderingStyle: StudioLogoRenderingStyle = .brandColor
     ) -> CGImage? {
         let srcW = source.width
         let srcH = source.height
@@ -209,7 +212,7 @@ public enum StudioLogoProcessor {
                     // so the edge becomes transparent glyph color instead of a
                     // pale halo.
                     var currentRing = visited
-                    for ring in 0..<2 {
+                    for _ in 0..<2 {
                         var nextRing = currentRing
                         for y in 0..<height {
                             for x in 0..<width {
@@ -275,7 +278,7 @@ public enum StudioLogoProcessor {
         // Adapt dark-ink cutout/transparent logos so black/charcoal wordmarks stay
         // crisp on dark glass surfaces while colorful emblems and solid dark badges
         // (such as black rectangular emblems with white lettering) remain untouched.
-        if darkSurface,
+        if (darkSurface || renderingStyle == .monochromeWhite),
            (didKnockOutWhiteExterior || alreadyTransparent),
            maxX >= minX, maxY >= minY {
             let bboxW = maxX - minX + 1
@@ -284,6 +287,7 @@ public enum StudioLogoProcessor {
             var opaqueCount = 0
             var darkNeutralCount = 0
             var brightNeutralCount = 0
+            var chromaticCount = 0
 
             for y in minY...maxY {
                 for x in minX...maxX {
@@ -296,6 +300,9 @@ public enum StudioLogoProcessor {
                     let b = Int(pixels[idx + 2])
                     let chroma = max(r, max(g, b)) - min(r, min(g, b))
                     let luma = (r * 299 + g * 587 + b * 114) / 1000
+                    if chroma > 40 {
+                        chromaticCount += 1
+                    }
                     if luma < 110 && chroma <= 46 {
                         darkNeutralCount += 1
                     }
@@ -308,6 +315,7 @@ public enum StudioLogoProcessor {
             let opaqueRatio = Double(opaqueCount) / Double(bboxArea)
             let darkShare = Double(darkNeutralCount) / Double(max(1, opaqueCount))
             let brightShare = Double(brightNeutralCount) / Double(max(1, opaqueCount))
+            let chromaticShare = Double(chromaticCount) / Double(max(1, opaqueCount))
             let isSolidDarkBadge = opaqueRatio > 0.78 && darkShare > 0.35
             // A logo can be a dark wordmark printed on a large white plate (for
             // example Aniplex's white letter tiles). If we lift that dark ink to
@@ -447,6 +455,52 @@ public enum StudioLogoProcessor {
                 // 2) Lift dark neutral ink smoothly to luminous off-white, and gently
                 //    raise very dark chromatic ink (e.g. deep navy wordmarks) while
                 //    leaving vibrant colored emblems untouched.
+                if renderingStyle == .brandColor {
+                    for y in minY...maxY {
+                        for x in minX...maxX {
+                            let idx = (y * width + x) * 4
+                            let a = Int(pixels[idx + 3])
+                            guard a > 0 else { continue }
+                            let r = Int(pixels[idx])
+                            let g = Int(pixels[idx + 1])
+                            let b = Int(pixels[idx + 2])
+                            let chroma = max(r, max(g, b)) - min(r, min(g, b))
+                            let luma = (r * 299 + g * 587 + b * 114) / 1000
+
+                            if chroma <= 44 && luma < 150 {
+                                let invLuma = min(246, max(150, 244 - Int((Double(luma) * 0.62).rounded())))
+                                let neutralWeight = min(1.0, max(0.0, Double(44 - chroma) / 20.0))
+                                let liftedR = min(255, r + (invLuma - luma))
+                                let liftedG = min(255, g + (invLuma - luma))
+                                let liftedB = min(255, b + (invLuma - luma))
+                                pixels[idx] = UInt8(min(255, max(0, Int((Double(invLuma) * neutralWeight + Double(liftedR) * (1.0 - neutralWeight)).rounded()))))
+                                pixels[idx + 1] = UInt8(min(255, max(0, Int((Double(invLuma) * neutralWeight + Double(liftedG) * (1.0 - neutralWeight)).rounded()))))
+                                pixels[idx + 2] = UInt8(min(255, max(0, Int((Double(invLuma) * neutralWeight + Double(liftedB) * (1.0 - neutralWeight)).rounded()))))
+                            } else if chroma > 44 && luma < 72 {
+                                let boost = Int((Double(72 - luma) * 1.15).rounded())
+                                pixels[idx] = UInt8(min(255, r + boost))
+                                pixels[idx + 1] = UInt8(min(255, g + boost))
+                                pixels[idx + 2] = UInt8(min(255, b + boost))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3) Apple TV+ luminous pure-white silhouette pass for cinema heroes.
+            //    Preserves anti-aliased edge coverage while separating enclosed
+            //    light plates (Aniplex), boxed badges with white lettering, and
+            //    inner emblem details (e.g. KyoAni center cutout) via frosted alpha.
+            if renderingStyle == .monochromeWhite {
+                let isBoxedWhiteOnDark = opaqueRatio > 0.50
+                    && brightShare >= 0.12
+                    && (darkShare + chromaticShare) >= 0.35
+                    && !isLightPlateLogo
+                let hasInnerBrightMarkOnChromatic = !isLightPlateLogo
+                    && !isBoxedWhiteOnDark
+                    && chromaticShare >= 0.25
+                    && brightShare >= 0.015
+
                 for y in minY...maxY {
                     for x in minX...maxX {
                         let idx = (y * width + x) * 4
@@ -458,21 +512,36 @@ public enum StudioLogoProcessor {
                         let chroma = max(r, max(g, b)) - min(r, min(g, b))
                         let luma = (r * 299 + g * 587 + b * 114) / 1000
 
-                        if chroma <= 44 && luma < 150 {
-                            let invLuma = min(246, max(150, 244 - Int((Double(luma) * 0.62).rounded())))
-                            let neutralWeight = min(1.0, max(0.0, Double(44 - chroma) / 20.0))
-                            let liftedR = min(255, r + (invLuma - luma))
-                            let liftedG = min(255, g + (invLuma - luma))
-                            let liftedB = min(255, b + (invLuma - luma))
-                            pixels[idx] = UInt8(min(255, max(0, Int((Double(invLuma) * neutralWeight + Double(liftedR) * (1.0 - neutralWeight)).rounded()))))
-                            pixels[idx + 1] = UInt8(min(255, max(0, Int((Double(invLuma) * neutralWeight + Double(liftedG) * (1.0 - neutralWeight)).rounded()))))
-                            pixels[idx + 2] = UInt8(min(255, max(0, Int((Double(invLuma) * neutralWeight + Double(liftedB) * (1.0 - neutralWeight)).rounded()))))
-                        } else if chroma > 44 && luma < 58 {
-                            let boost = Int((Double(58 - luma) * 1.15).rounded())
-                            pixels[idx] = UInt8(min(255, r + boost))
-                            pixels[idx + 1] = UInt8(min(255, g + boost))
-                            pixels[idx + 2] = UInt8(min(255, b + boost))
+                        var alphaScale = 1.0
+                        if isLightPlateLogo && darkShare >= 0.05 {
+                            // Dark glyph on light plate: keep ink at 100% crisp white,
+                            // turn the enclosing white tile into a subtle 24% frosted plate.
+                            if chroma <= 34 && luma >= 170 {
+                                let t = min(1.0, max(0.0, Double(luma - 170) / 30.0))
+                                alphaScale = 1.0 - t * 0.76
+                            }
+                        } else if isBoxedWhiteOnDark {
+                            // Bright lettering on dark/colored badge: keep lettering at 100%
+                            // crisp white, turn the outer badge fill into 28% frosted glass.
+                            if !(chroma <= 34 && luma >= 200) {
+                                let t = chroma <= 34
+                                    ? min(1.0, max(0.0, Double(200 - luma) / 30.0))
+                                    : 1.0
+                                alphaScale = 1.0 - t * 0.72
+                            }
+                        } else if hasInnerBrightMarkOnChromatic {
+                            // Etch opaque white inner cutouts inside chromatic emblems so
+                            // they remain legible instead of merging into a solid disc.
+                            if chroma <= 24 && luma >= 225 {
+                                let t = min(1.0, max(0.0, Double(luma - 225) / 25.0))
+                                alphaScale = 1.0 - t * 0.82
+                            }
                         }
+
+                        pixels[idx] = 255
+                        pixels[idx + 1] = 255
+                        pixels[idx + 2] = 255
+                        pixels[idx + 3] = UInt8(min(255, max(0, Int((Double(a) * alphaScale).rounded()))))
                     }
                 }
             }

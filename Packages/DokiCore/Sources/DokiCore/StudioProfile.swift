@@ -599,11 +599,16 @@ public struct StudioProfileFacts: Hashable, Sendable {
     }
 
     /// Concise subtitle line displayed beneath the studio crest or title.
-    /// Avoids repeating an English wordmark right below a remote logo lockup.
+    /// Avoids repeating a Latin-only brand name directly beneath a remote
+    /// wordmark logo (e.g. `MOVIC` + `Movic`), while keeping localized Chinese/
+    /// Japanese names and founding year metadata.
     public func editorialIdentityLine(hasRemoteLogo: Bool) -> String? {
         var parts: [String] = []
         if hasRemoteLogo {
-            parts.append(displayName)
+            let hasLocalizedScript = displayName.unicodeScalars.contains { !$0.isASCII }
+            if hasLocalizedScript {
+                parts.append(displayName)
+            }
             if let year = foundedYear {
                 parts.append("创立于 \(year)")
             }
@@ -616,6 +621,13 @@ public struct StudioProfileFacts: Hashable, Sendable {
             }
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// Compact editorial eyebrow displayed above typographic hero fallbacks.
+    /// Keeps the founding year solely in `editorialIdentityLine` so it never
+    /// repeats on consecutive lines.
+    public var editorialEyebrowLabel: String {
+        curatedID != nil ? "ANIMATION STUDIO" : "STUDIO & PRODUCER"
     }
 
     public static func build(

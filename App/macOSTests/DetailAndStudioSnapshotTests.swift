@@ -1389,11 +1389,41 @@ final class DetailAndStudioSnapshotTests: XCTestCase {
         seedLogo(rawKyoCG, url: kyoaniURL, limit: 360)
         seedLogo(rawKyoCG, url: kyoaniURL, limit: 480)
         seedLogo(rawLantisCG, url: lantisURL, limit: 360)
+        seedLogo(rawLantisCG, url: lantisURL, limit: 480)
         seedLogo(rawBadgeCG, url: badgeURL, limit: 360)
+        seedLogo(rawBadgeCG, url: badgeURL, limit: 480)
         // Curated KyoAni cards now use the TMDB wordmark instead of the
-        // Bangumi person raster.
+        // Bangumi person raster. Seed both card brand-color and hero monochrome-white.
         if let curatedKyoaniURL = CuratedStudioLogo.url(for: "kyoani") {
+            let largeKyoCtx = try XCTUnwrap(CGContext(
+                data: nil,
+                width: 640,
+                height: 180,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            largeKyoCtx.setFillColor(red: 0.93, green: 0.30, blue: 0.04, alpha: 1)
+            largeKyoCtx.fillEllipse(in: CGRect(x: 20, y: 18, width: 144, height: 144))
+            largeKyoCtx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+            largeKyoCtx.fillEllipse(in: CGRect(x: 72, y: 70, width: 40, height: 40))
+            largeKyoCtx.setFillColor(red: 0.12, green: 0.14, blue: 0.18, alpha: 1)
+            largeKyoCtx.fill(CGRect(x: 196, y: 54, width: 416, height: 72))
+            let largeKyoCG = try XCTUnwrap(largeKyoCtx.makeImage())
+            let largeKyoImg = NSImage(cgImage: largeKyoCG, size: NSSize(width: 640, height: 180))
             seedLogo(rawKyoCG, url: curatedKyoaniURL, limit: 360)
+            seedLogo(rawKyoCG, url: curatedKyoaniURL, limit: 480)
+            _ = StudioLogoProcessor.process(
+                largeKyoImg,
+                cacheKey: DokiStudioLogoView.cacheKey(
+                    for: curatedKyoaniURL,
+                    limit: 800,
+                    darkSurface: true
+                ),
+                darkSurface: true,
+                maxDimension: 800
+            )
         }
 
         let renders: [(String, ColorScheme, NSSize, AnyView)] = [
@@ -1408,6 +1438,12 @@ final class DetailAndStudioSnapshotTests: XCTestCase {
                 .dark,
                 NSSize(width: 1220, height: 880),
                 AnyView(NavigationStack { MacStudioProfileView(model: model, target: .curated("kyoani")) })
+            ),
+            (
+                "mac-studio-profile-fallback-dark",
+                .dark,
+                NSSize(width: 1220, height: 880),
+                AnyView(NavigationStack { MacStudioProfileView(model: model, target: .person(id: 310, fallbackName: "Movic")) })
             ),
             (
                 "mac-studio-profile-compact-light",

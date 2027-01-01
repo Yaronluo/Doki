@@ -178,4 +178,99 @@ struct StudioLogoResolverTests {
         #expect(picked?.id == 5438)
         #expect(StudioLogoResolver.normalized(" P.A.WORKS ") == "paworks")
     }
+
+    @Test func stripsCorporateLegalSuffixesCleanly() {
+        #expect(StudioLogoResolver.stripCorporateSuffix("Hakuhodo DY Media Partners Inc.") == "Hakuhodo DY Media Partners")
+        #expect(StudioLogoResolver.stripCorporateSuffix("STUDIO COLORIDO CO.,LTD.") == "STUDIO COLORIDO")
+        #expect(StudioLogoResolver.stripCorporateSuffix("Universal Music LLC") == "Universal Music")
+        #expect(StudioLogoResolver.stripCorporateSuffix("株式会社ムービック") == "ムービック")
+        #expect(StudioLogoResolver.stripCorporateSuffix("集英社 (Japan)") == "集英社")
+    }
+
+    @Test func harvestedLookupReturnsImmediatelyWithoutSearchingTMDB() async throws {
+        let (suite, defaults) = try defaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let searchCount = LogoSearchCounter()
+        let resolver = StudioLogoResolver(
+            defaults: defaults,
+            cacheKey: "harvest.\(UUID().uuidString)",
+            harvestedLookup: { normalized in
+                if normalized.contains("tokyomx") {
+                    return TMDBCompany(id: 2001, name: "Tokyo MX", logoPath: "/tokyomx.png")
+                }
+                return nil
+            },
+            search: { _ in
+                await searchCount.increment()
+                return []
+            }
+        )
+
+        let url = await resolver.resolve(key: "person-777", queries: ["Tokyo MX"])
+        #expect(url?.absoluteString == "https://image.tmdb.org/t/p/w780/tokyomx.png")
+        #expect(await searchCount.count == 0)
+    }
+
+    @Test func retriesTMDBWithStrippedCorporateSuffixBeforeWikidata() async throws {
+        let (suite, defaults) = try defaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let wikidataCount = LogoSearchCounter()
+        let resolver = StudioLogoResolver(
+            defaults: defaults,
+            cacheKey: "strip.\(UUID().uuidString)",
+            wikidataFallback: { _ in
+                await wikidataCount.increment()
+                return (nil, true)
+            },
+            search: { query in
+                if query == "Pony Canyon" {
+                    return [TMDBCompany(id: 9149, name: "Pony Canyon", logoPath: "/ponycanyon.png")]
+                }
+                return []
+            }
+        )
+
+        let url = await resolver.resolve(key: "person-64", queries: ["Pony Canyon Inc."])
+        #expect(url?.absoluteString == "https://image.tmdb.org/t/p/w780/ponycanyon.png")
+        #expect(await wikidataCount.count == 0)
+    }
+
+    @Test func fallsBackToWikidataWhenTMDBMissesAndDoesNotPoisonCacheOnTransientError() async throws {
+        let (suite, defaults) = try defaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let wikiCalls = LogoSearchCounter()
+        let resolver = StudioLogoResolver(
+            defaults: defaults,
+            cacheKey: "wiki.\(UUID().uuidString)",
+            wikidataFallback: { queries in
+                await wikiCalls.increment()
+                // Latin query must be ordered ahead of CJK query.
+                #expect(queries.first == "Movic")
+                if await wikiCalls.count == 1 {
+                    return (nil, false) // transient Wikidata network error
+                }
+                return (URL(string: "https://upload.wikimedia.org/wikipedia/commons/e/e1/Movic_logo.png"), true)
+            },
+            search: { _ in [] }
+        )
+
+        // First call: Wikidata transiently fails -> must NOT cache a 7-day miss.
+        let first = await resolver.resolve(key: "person-310", queries: ["ムービック", "Movic"])
+        #expect(first == nil)
+        #expect(resolver.isCachedMiss(forKey: "person-310") == false)
+
+        // Second call: Wikidata succeeds -> cached as Wikimedia PNG URL.
+        let second = await resolver.resolve(key: "person-310", queries: ["ムービック", "Movic"])
+        #expect(second?.absoluteString == "https://upload.wikimedia.org/wikipedia/commons/e/e1/Movic_logo.png")
+        #expect(await wikiCalls.count == 2)
+    }
+
+    @Test func heroLogoQualityGateAcceptsTMDBAndWikimediaAndRejectsBangumi() throws {
+        let tmdb = try #require(URL(string: "https://image.tmdb.org/t/p/w780/leZ8.png"))
+        let wiki = try #require(URL(string: "https://upload.wikimedia.org/wikipedia/commons/e/e1/Movic_logo.png"))
+        let bgm = try #require(URL(string: "https://lain.bgm.tv/r/400/pic/crt/l/06/eb/310_prsn_anidb.jpg"))
+        #expect(StudioProfileBrowseModel.isHighQualityHeroLogoURL(tmdb) == true)
+        #expect(StudioProfileBrowseModel.isHighQualityHeroLogoURL(wiki) == true)
+        #expect(StudioProfileBrowseModel.isHighQualityHeroLogoURL(bgm) == false)
+    }
 }

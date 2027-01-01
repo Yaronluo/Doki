@@ -158,6 +158,29 @@ public final class StudioProfileBrowseModel {
         return urls
     }
 
+    /// High-resolution transparent wordmark candidates eligible for cinema Hero
+    /// lockups. Excludes user-uploaded Bangumi person JPEGs (which are often
+    /// low-res, white-matted, or watermarked) so unknown producers fall back to
+    /// crisp editorial typography instead of pixelated cutouts.
+    public var heroLogoURLs: [URL] {
+        var urls: [URL] = []
+        func appendIfEligible(_ url: URL?) {
+            guard let url, Self.isHighQualityHeroLogoURL(url), !urls.contains(url) else { return }
+            urls.append(url)
+        }
+        if let personID = facts.personID {
+            appendIfEligible(app.studioLogoOverrides[personID] ?? app.cachedStudioLogoURL(personID: personID))
+        }
+        appendIfEligible(CuratedStudioLogo.url(for: facts.curatedID))
+        appendIfEligible(facts.logoURL)
+        return urls
+    }
+
+    public nonisolated static func isHighQualityHeroLogoURL(_ url: URL) -> Bool {
+        let host = (url.host ?? "").lowercased()
+        return host == "image.tmdb.org" || host == "upload.wikimedia.org"
+    }
+
     /// Primary logo candidate (kept for existing callers/tests).
     public var logoURL: URL? {
         logoURLs.first

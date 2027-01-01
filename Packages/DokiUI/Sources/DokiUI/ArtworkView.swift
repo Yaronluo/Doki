@@ -417,10 +417,16 @@ public struct DokiStudioLogoView: View {
     /// Overrides automatic dark-glass ink adaptation. Defaults to `colorScheme == .dark`.
     public var adaptForDarkSurface: Bool?
     /// Caps how far the bitmap may be enlarged relative to its native screen
-    /// resolution. `nil` keeps the legacy "fill the available tile" behaviour
-    /// used by tvOS/macOS; iPhone tiles pass a limit so tiny Bangumi wordmarks
-    /// are not blown up 2–3×.
+    /// resolution. Pass `1.35`–`1.5` so tiny low-resolution wordmarks fall back
+    /// to clean typography instead of turning blurry.
     public var maxUpscale: CGFloat?
+    /// Brand-color adaptation (cards/search) or Apple TV+ luminous monochrome
+    /// white silhouette (cinema heroes).
+    public var renderingStyle: StudioLogoRenderingStyle
+    /// Optional minimum cropped pixel dimensions required before a logo bitmap
+    /// is accepted (e.g. hero lockups require at least 260×44px).
+    public var minimumLongEdgePixels: CGFloat?
+    public var minimumShortEdgePixels: CGFloat?
     public var onPhaseChange: ((StudioLogoLoadPhase) -> Void)?
     private let fallbackBuilder: (() -> AnyView)?
 
@@ -430,6 +436,7 @@ public struct DokiStudioLogoView: View {
     @State private var image: PlatformImage?
     @State private var displayedURL: URL?
     @State private var displayedDarkSurface: Bool = false
+    @State private var displayedRenderingStyle: StudioLogoRenderingStyle = .brandColor
     @State private var phase: StudioLogoLoadPhase = .loading
 
     public init(
@@ -438,6 +445,9 @@ public struct DokiStudioLogoView: View {
         maxLogoSize: CGSize? = nil,
         adaptForDarkSurface: Bool? = nil,
         maxUpscale: CGFloat? = nil,
+        renderingStyle: StudioLogoRenderingStyle = .brandColor,
+        minimumLongEdgePixels: CGFloat? = nil,
+        minimumShortEdgePixels: CGFloat? = nil,
         onPhaseChange: ((StudioLogoLoadPhase) -> Void)? = nil
     ) {
         self.init(
@@ -446,6 +456,9 @@ public struct DokiStudioLogoView: View {
             maxLogoSize: maxLogoSize,
             adaptForDarkSurface: adaptForDarkSurface,
             maxUpscale: maxUpscale,
+            renderingStyle: renderingStyle,
+            minimumLongEdgePixels: minimumLongEdgePixels,
+            minimumShortEdgePixels: minimumShortEdgePixels,
             onPhaseChange: onPhaseChange,
             fallbackBuilder: nil
         )
@@ -457,6 +470,9 @@ public struct DokiStudioLogoView: View {
         maxLogoSize: CGSize? = nil,
         adaptForDarkSurface: Bool? = nil,
         maxUpscale: CGFloat? = nil,
+        renderingStyle: StudioLogoRenderingStyle = .brandColor,
+        minimumLongEdgePixels: CGFloat? = nil,
+        minimumShortEdgePixels: CGFloat? = nil,
         onPhaseChange: ((StudioLogoLoadPhase) -> Void)? = nil,
         @ViewBuilder fallback: @escaping () -> Fallback
     ) {
@@ -466,6 +482,9 @@ public struct DokiStudioLogoView: View {
             maxLogoSize: maxLogoSize,
             adaptForDarkSurface: adaptForDarkSurface,
             maxUpscale: maxUpscale,
+            renderingStyle: renderingStyle,
+            minimumLongEdgePixels: minimumLongEdgePixels,
+            minimumShortEdgePixels: minimumShortEdgePixels,
             onPhaseChange: onPhaseChange,
             fallbackBuilder: { AnyView(fallback()) }
         )
@@ -477,6 +496,9 @@ public struct DokiStudioLogoView: View {
         maxLogoSize: CGSize?,
         adaptForDarkSurface: Bool?,
         maxUpscale: CGFloat?,
+        renderingStyle: StudioLogoRenderingStyle,
+        minimumLongEdgePixels: CGFloat?,
+        minimumShortEdgePixels: CGFloat?,
         onPhaseChange: ((StudioLogoLoadPhase) -> Void)?,
         fallbackBuilder: (() -> AnyView)?
     ) {
@@ -486,16 +508,25 @@ public struct DokiStudioLogoView: View {
         self.maxLogoSize = maxLogoSize
         self.adaptForDarkSurface = adaptForDarkSurface
         self.maxUpscale = maxUpscale
+        self.renderingStyle = renderingStyle
+        self.minimumLongEdgePixels = minimumLongEdgePixels
+        self.minimumShortEdgePixels = minimumShortEdgePixels
         self.onPhaseChange = onPhaseChange
         self.fallbackBuilder = fallbackBuilder
 
-        let initialDark = adaptForDarkSurface ?? false
+        let initialDark = adaptForDarkSurface ?? (renderingStyle == .monochromeWhite)
         for url in unique {
-            let key = Self.cacheKey(for: url, limit: self.pixelLimit, darkSurface: initialDark)
+            let key = Self.cacheKey(
+                for: url,
+                limit: self.pixelLimit,
+                darkSurface: initialDark,
+                renderingStyle: renderingStyle
+            )
             if let processed = StudioLogoProcessor.cachedProcessed(forKey: key) {
                 _image = State(initialValue: processed)
                 _displayedURL = State(initialValue: url)
                 _displayedDarkSurface = State(initialValue: initialDark)
+                _displayedRenderingStyle = State(initialValue: renderingStyle)
                 _phase = State(initialValue: .loaded)
                 break
             }
@@ -503,11 +534,21 @@ public struct DokiStudioLogoView: View {
     }
 
     private var effectiveDarkSurface: Bool {
-        adaptForDarkSurface ?? (colorScheme == .dark)
+        adaptForDarkSurface ?? (renderingStyle == .monochromeWhite ? true : colorScheme == .dark)
     }
 
-    public static func cacheKey(for url: URL, limit: Int, darkSurface: Bool) -> String {
-        "studio-logo-v2|\(darkSurface ? "dark" : "light")|\(url.absoluteString)#\(limit)"
+    public static func cacheKey(
+        for url: URL,
+        limit: Int,
+        darkSurface: Bool,
+        renderingStyle: StudioLogoRenderingStyle = .brandColor
+    ) -> String {
+        switch renderingStyle {
+        case .brandColor:
+            return "studio-logo-v2|\(darkSurface ? "dark" : "light")|\(url.absoluteString)#\(limit)"
+        case .monochromeWhite:
+            return "studio-logo-v3|mono-white|\(url.absoluteString)#\(limit)"
+        }
     }
 
     /// Seeds a raw decoded bitmap in memory without a processed logo entry so
@@ -535,14 +576,24 @@ public struct DokiStudioLogoView: View {
         _ bitmap: PlatformImage,
         maxLogoSize: CGSize?,
         displayScale: CGFloat,
-        maxUpscale: CGFloat?
+        maxUpscale: CGFloat?,
+        minimumLongEdgePixels: CGFloat? = nil,
+        minimumShortEdgePixels: CGFloat? = nil
     ) -> Bool {
-        guard let maxLogoSize else { return true }
+        guard let maxLogoSize else {
+            let longEdge = max(bitmap.size.width, bitmap.size.height)
+            let shortEdge = min(bitmap.size.width, bitmap.size.height)
+            if let minimumLongEdgePixels, longEdge < minimumLongEdgePixels { return false }
+            if let minimumShortEdgePixels, shortEdge < minimumShortEdgePixels { return false }
+            return true
+        }
         return !StudioLogoLayout.prefersTextFallback(
             bitmapSize: bitmap.size,
             limit: maxLogoSize,
             displayScale: displayScale,
-            maxUpscale: maxUpscale
+            maxUpscale: maxUpscale,
+            minLongEdgePixels: minimumLongEdgePixels,
+            minShortEdgePixels: minimumShortEdgePixels
         )
     }
 
@@ -552,20 +603,30 @@ public struct DokiStudioLogoView: View {
         darkSurface: Bool,
         maxLogoSize: CGSize?,
         displayScale: CGFloat,
-        maxUpscale: CGFloat?
+        maxUpscale: CGFloat?,
+        renderingStyle: StudioLogoRenderingStyle = .brandColor,
+        minimumLongEdgePixels: CGFloat? = nil,
+        minimumShortEdgePixels: CGFloat? = nil
     ) -> StudioLogoLoadPhase {
         let unique = deduplicated(urls)
         guard !unique.isEmpty else { return .unavailable }
         let limit = max(32, pixelLimit)
         var allUnavailable = true
         for url in unique {
-            let key = cacheKey(for: url, limit: limit, darkSurface: darkSurface)
+            let key = cacheKey(
+                for: url,
+                limit: limit,
+                darkSurface: darkSurface,
+                renderingStyle: renderingStyle
+            )
             if let processed = StudioLogoProcessor.cachedProcessed(forKey: key) {
                 if isDisplayable(
                     processed,
                     maxLogoSize: maxLogoSize,
                     displayScale: displayScale,
-                    maxUpscale: maxUpscale
+                    maxUpscale: maxUpscale,
+                    minimumLongEdgePixels: minimumLongEdgePixels,
+                    minimumShortEdgePixels: minimumShortEdgePixels
                 ) {
                     return .loaded
                 }
@@ -585,7 +646,10 @@ public struct DokiStudioLogoView: View {
         darkSurface: Bool,
         maxLogoSize: CGSize?,
         displayScale: CGFloat,
-        maxUpscale: CGFloat?
+        maxUpscale: CGFloat?,
+        renderingStyle: StudioLogoRenderingStyle = .brandColor,
+        minimumLongEdgePixels: CGFloat? = nil,
+        minimumShortEdgePixels: CGFloat? = nil
     ) -> StudioLogoLoadPhase {
         let unique = deduplicated(urls)
         let key = candidateKey(unique)
@@ -599,15 +663,30 @@ public struct DokiStudioLogoView: View {
             darkSurface: darkSurface,
             maxLogoSize: maxLogoSize,
             displayScale: displayScale,
-            maxUpscale: maxUpscale
+            maxUpscale: maxUpscale,
+            renderingStyle: renderingStyle,
+            minimumLongEdgePixels: minimumLongEdgePixels,
+            minimumShortEdgePixels: minimumShortEdgePixels
         )
     }
 
     private func resolvedBitmap(forDark dark: Bool) -> PlatformImage? {
         for url in remoteURLs {
-            let key = Self.cacheKey(for: url, limit: pixelLimit, darkSurface: dark)
+            let key = Self.cacheKey(
+                for: url,
+                limit: pixelLimit,
+                darkSurface: dark,
+                renderingStyle: renderingStyle
+            )
             if let processed = StudioLogoProcessor.cachedProcessed(forKey: key),
-               Self.isDisplayable(processed, maxLogoSize: maxLogoSize, displayScale: displayScale, maxUpscale: maxUpscale) {
+               Self.isDisplayable(
+                   processed,
+                   maxLogoSize: maxLogoSize,
+                   displayScale: displayScale,
+                   maxUpscale: maxUpscale,
+                   minimumLongEdgePixels: minimumLongEdgePixels,
+                   minimumShortEdgePixels: minimumShortEdgePixels
+               ) {
                 return processed
             }
         }
@@ -616,18 +695,35 @@ public struct DokiStudioLogoView: View {
                url: remoteURLs.first,
                displayedURL: displayedURL,
                displayedDarkSurface: displayedDarkSurface,
-               darkSurface: dark
+               darkSurface: dark,
+               displayedRenderingStyle: displayedRenderingStyle,
+               renderingStyle: renderingStyle
            ),
-           Self.isDisplayable(image, maxLogoSize: maxLogoSize, displayScale: displayScale, maxUpscale: maxUpscale) {
+           Self.isDisplayable(
+               image,
+               maxLogoSize: maxLogoSize,
+               displayScale: displayScale,
+               maxUpscale: maxUpscale,
+               minimumLongEdgePixels: minimumLongEdgePixels,
+               minimumShortEdgePixels: minimumShortEdgePixels
+           ) {
             return image
         }
         // Retain an already-loaded fallback (e.g. Bangumi) while a higher-priority
         // candidate (e.g. TMDB override) is loading, or when that candidate fails.
         if let image,
            displayedDarkSurface == dark,
+           displayedRenderingStyle == renderingStyle,
            let displayedURL,
            remoteURLs.contains(displayedURL),
-           Self.isDisplayable(image, maxLogoSize: maxLogoSize, displayScale: displayScale, maxUpscale: maxUpscale) {
+           Self.isDisplayable(
+               image,
+               maxLogoSize: maxLogoSize,
+               displayScale: displayScale,
+               maxUpscale: maxUpscale,
+               minimumLongEdgePixels: minimumLongEdgePixels,
+               minimumShortEdgePixels: minimumShortEdgePixels
+           ) {
             return image
         }
         return nil
@@ -648,7 +744,7 @@ public struct DokiStudioLogoView: View {
     }
 
     private func taskID(dark: Bool) -> String {
-        "\(Self.candidateKey(remoteURLs))#\(pixelLimit)#\(dark ? "dark" : "light")#\(displayScale)"
+        "\(Self.candidateKey(remoteURLs))#\(pixelLimit)#\(dark ? "dark" : "light")#\(renderingStyle.rawValue)#\(displayScale)"
     }
 
     public var body: some View {
@@ -688,6 +784,7 @@ public struct DokiStudioLogoView: View {
 
     private func runLoad(dark: Bool) async {
         let urls = remoteURLs
+        let style = renderingStyle
         guard !urls.isEmpty else {
             image = nil
             displayedURL = nil
@@ -700,10 +797,19 @@ public struct DokiStudioLogoView: View {
                url: first,
                displayedURL: displayedURL,
                displayedDarkSurface: displayedDarkSurface,
-               darkSurface: dark
+               darkSurface: dark,
+               displayedRenderingStyle: displayedRenderingStyle,
+               renderingStyle: style
            ),
            let image,
-           Self.isDisplayable(image, maxLogoSize: maxLogoSize, displayScale: displayScale, maxUpscale: maxUpscale) {
+           Self.isDisplayable(
+               image,
+               maxLogoSize: maxLogoSize,
+               displayScale: displayScale,
+               maxUpscale: maxUpscale,
+               minimumLongEdgePixels: minimumLongEdgePixels,
+               minimumShortEdgePixels: minimumShortEdgePixels
+           ) {
             updatePhase(.loaded)
             return
         }
@@ -719,12 +825,20 @@ public struct DokiStudioLogoView: View {
 
         for url in urls {
             if Task.isCancelled { return }
-            let key = Self.cacheKey(for: url, limit: pixelLimit, darkSurface: dark)
+            let key = Self.cacheKey(for: url, limit: pixelLimit, darkSurface: dark, renderingStyle: style)
             if let processed = StudioLogoProcessor.cachedProcessed(forKey: key) {
-                if Self.isDisplayable(processed, maxLogoSize: maxLogoSize, displayScale: displayScale, maxUpscale: maxUpscale) {
+                if Self.isDisplayable(
+                    processed,
+                    maxLogoSize: maxLogoSize,
+                    displayScale: displayScale,
+                    maxUpscale: maxUpscale,
+                    minimumLongEdgePixels: minimumLongEdgePixels,
+                    minimumShortEdgePixels: minimumShortEdgePixels
+                ) {
                     image = processed
                     displayedURL = url
                     displayedDarkSurface = dark
+                    displayedRenderingStyle = style
                     updatePhase(.loaded)
                     return
                 } else {
@@ -762,14 +876,23 @@ public struct DokiStudioLogoView: View {
                     rawLoaded,
                     cacheKey: key,
                     darkSurface: dark,
-                    maxDimension: pixelLimit
+                    maxDimension: pixelLimit,
+                    renderingStyle: style
                 )
             }.value
             guard !Task.isCancelled else { return }
-            if Self.isDisplayable(processed, maxLogoSize: maxLogoSize, displayScale: displayScale, maxUpscale: maxUpscale) {
+            if Self.isDisplayable(
+                processed,
+                maxLogoSize: maxLogoSize,
+                displayScale: displayScale,
+                maxUpscale: maxUpscale,
+                minimumLongEdgePixels: minimumLongEdgePixels,
+                minimumShortEdgePixels: minimumShortEdgePixels
+            ) {
                 image = processed
                 displayedURL = url
                 displayedDarkSurface = dark
+                displayedRenderingStyle = style
                 updatePhase(.loaded)
                 return
             } else {

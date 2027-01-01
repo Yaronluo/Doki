@@ -103,7 +103,14 @@ final class StudioLogoRenderingTests: XCTestCase {
             target: .person(id: 7357, fallbackName: "MAPPA")
         )
         XCTAssertEqual(profile.logoURL, tmdbURL)
+        XCTAssertEqual(profile.heroLogoURLs.first, tmdbURL)
+        XCTAssertTrue(profile.heroLogoURLs.allSatisfy(StudioProfileBrowseModel.isHighQualityHeroLogoURL))
         XCTAssertEqual(profile.facts.personID, 7357)
+
+        // Bangumi person avatars must be excluded from heroLogoURLs so low-res
+        // user uploads fall back to crisp editorial typography instead of blur.
+        XCTAssertFalse(StudioProfileBrowseModel.isHighQualityHeroLogoURL(bangumiURL))
+        XCTAssertTrue(StudioProfileBrowseModel.isHighQualityHeroLogoURL(tmdbURL))
     }
 
     /// Renders the real TV detail card and studio profile page in both
@@ -129,7 +136,7 @@ final class StudioLogoRenderingTests: XCTestCase {
         let studio = try XCTUnwrap(model.subjectStudios(for: subject.id).first)
 
         let logo = Self.makeWordmark(width: 800, height: 200)
-        for limit in [420, 480, 800] {
+        for limit in [420, 480, 640, 800] {
             for dark in [false, true] {
                 _ = StudioLogoProcessor.process(
                     logo,
@@ -142,6 +149,18 @@ final class StudioLogoRenderingTests: XCTestCase {
                     maxDimension: limit
                 )
             }
+            _ = StudioLogoProcessor.process(
+                logo,
+                cacheKey: DokiStudioLogoView.cacheKey(
+                    for: tmdbURL,
+                    limit: limit,
+                    darkSurface: true,
+                    renderingStyle: .monochromeWhite
+                ),
+                darkSurface: true,
+                maxDimension: limit,
+                renderingStyle: .monochromeWhite
+            )
         }
 
         try await render(

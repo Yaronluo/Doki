@@ -1,6 +1,16 @@
 import CoreGraphics
 import Foundation
 
+/// Rendering treatment for processed studio logos.
+public enum StudioLogoRenderingStyle: String, Equatable, Hashable, Sendable {
+    /// Preserves original brand colors (lifting dark neutral ink on dark cards).
+    case brandColor
+    /// Apple TV+ style luminous pure-white silhouette for dark jewel-tone cinema
+    /// heroes — eliminates color clashes (e.g. cyan wordmark on blue backdrop)
+    /// while preserving internal emblem cutouts and light-plate legibility.
+    case monochromeWhite
+}
+
 /// Pure sizing and cache-state rules shared by studio logo surfaces and tests.
 public enum StudioLogoLayout {
     /// Fits a processed studio-logo bitmap into `limit` points.
@@ -37,18 +47,28 @@ public enum StudioLogoLayout {
         )
     }
 
-    /// A tiny raster that would need more than 1.4× upscaling looks soft on a
-    /// 3× phone. The curated flagship studios use high-resolution TMDB
-    /// wordmarks instead; for unknown producers with only a 100–230px Bangumi
-    /// raster, callers fall back to clean typography instead of drawing an
-    /// artificial monogram badge.
+    /// A tiny raster that would need excessive upscaling or falls below the
+    /// surface's pixel floor looks soft on Retina / 4K displays. The curated
+    /// flagship studios and TMDB company overrides use high-resolution wordmarks
+    /// instead; for tiny rasters, callers fall back to clean typography instead
+    /// of drawing a blurry cutout or an artificial monogram badge.
     public static func prefersTextFallback(
         bitmapSize: CGSize,
         limit: CGSize,
         displayScale: CGFloat,
         maxUpscale: CGFloat?,
-        threshold: CGFloat = 1.4
+        threshold: CGFloat = 1.4,
+        minLongEdgePixels: CGFloat? = nil,
+        minShortEdgePixels: CGFloat? = nil
     ) -> Bool {
+        let longEdge = max(bitmapSize.width, bitmapSize.height)
+        let shortEdge = min(bitmapSize.width, bitmapSize.height)
+        if let minLongEdgePixels, longEdge < minLongEdgePixels {
+            return true
+        }
+        if let minShortEdgePixels, shortEdge < minShortEdgePixels {
+            return true
+        }
         guard let maxUpscale, maxUpscale > 0, displayScale > 0 else { return false }
         let fitted = fittedSize(
             bitmapSize: bitmapSize,
@@ -59,7 +79,10 @@ public enum StudioLogoLayout {
         let nativeW = max(1, bitmapSize.width / displayScale)
         let nativeH = max(1, bitmapSize.height / displayScale)
         let factor = max(fitted.width / nativeW, fitted.height / nativeH)
-        return factor > threshold
+        let effectiveThreshold = maxUpscale < threshold
+            ? max(1.05, maxUpscale * 0.93)
+            : threshold
+        return factor > effectiveThreshold
     }
 }
 
@@ -89,19 +112,20 @@ public struct StudioLogoPhaseTracker: Equatable, Sendable {
     }
 }
 
-/// Keeps light and dark processed logos from bleeding across appearance modes.
+/// Keeps light/dark and brand-color/monochrome processed logos from bleeding
+/// across appearance or rendering modes.
 public enum StudioLogoDisplayState {
-    /// True only when the image already on screen belongs to the requested URL
-    /// and the current light/dark surface. The view previously checked only the
-    /// URL, so a light-processed Aniplex tile could stay white on a dark page
-    /// until the dark task happened to finish.
+    /// True only when the image already on screen belongs to the requested URL,
+    /// appearance mode, and rendering style.
     public static func isCurrent(
         url: URL?,
         displayedURL: URL?,
         displayedDarkSurface: Bool,
-        darkSurface: Bool
+        darkSurface: Bool,
+        displayedRenderingStyle: StudioLogoRenderingStyle = .brandColor,
+        renderingStyle: StudioLogoRenderingStyle = .brandColor
     ) -> Bool {
         guard let url, displayedURL == url else { return false }
-        return displayedDarkSurface == darkSurface
+        return displayedDarkSurface == darkSurface && displayedRenderingStyle == renderingStyle
     }
 }

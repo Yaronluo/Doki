@@ -217,6 +217,73 @@ final class StudioLogoLayoutTests: XCTestCase {
                 darkSurface: true
             )
         )
+        XCTAssertFalse(
+            StudioLogoDisplayState.isCurrent(
+                url: url,
+                displayedURL: url,
+                displayedDarkSurface: true,
+                darkSurface: true,
+                displayedRenderingStyle: .brandColor,
+                renderingStyle: .monochromeWhite
+            ),
+            "A brand-color bitmap must not bleed into a monochrome-white hero slot"
+        )
+    }
+
+    func testMonochromeWhiteProducesPureWhiteSilhouetteAndPreservesInnerCutouts() throws {
+        // 1. Chromatic wordmark (e.g. cyan Movic) -> pure crisp luminous white.
+        let cyanWordmark = try makeImage(width: 320, height: 80) { ctx in
+            ctx.setFillColor(red: 0.14, green: 0.56, blue: 0.72, alpha: 1)
+            ctx.fill(CGRect(x: 20, y: 18, width: 280, height: 44))
+        }
+        let mono = try XCTUnwrap(
+            StudioLogoProcessor.processCGImage(
+                cyanWordmark,
+                darkSurface: true,
+                maxDimension: 480,
+                renderingStyle: .monochromeWhite
+            )
+        )
+        XCTAssertGreaterThanOrEqual(try centerPixel(of: mono), 250)
+
+        // 2. Light-plate logo (Aniplex-style white plate + dark glyphs):
+        //    glyphs stay full-opacity white while plate softens to frosted translucent alpha.
+        let lightPlate = try makeImage(width: 300, height: 100) { ctx in
+            ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+            ctx.fill(CGRect(x: 20, y: 16, width: 260, height: 68))
+            ctx.setFillColor(red: 0.04, green: 0.04, blue: 0.05, alpha: 1)
+            ctx.fill(CGRect(x: 110, y: 36, width: 80, height: 28))
+        }
+        let monoPlate = try XCTUnwrap(
+            StudioLogoProcessor.processCGImage(
+                lightPlate,
+                darkSurface: true,
+                maxDimension: 480,
+                renderingStyle: .monochromeWhite
+            )
+        )
+        XCTAssertGreaterThanOrEqual(try centerPixel(of: monoPlate), 245)
+
+        // 3. Minimum pixel floor rejects low-res rasters even at 1x/2x scale.
+        XCTAssertTrue(
+            StudioLogoLayout.prefersTextFallback(
+                bitmapSize: CGSize(width: 180, height: 48),
+                limit: CGSize(width: 280, height: 80),
+                displayScale: 2,
+                maxUpscale: 1.35,
+                minLongEdgePixels: 240
+            )
+        )
+        XCTAssertFalse(
+            StudioLogoLayout.prefersTextFallback(
+                bitmapSize: CGSize(width: 600, height: 160),
+                limit: CGSize(width: 280, height: 80),
+                displayScale: 2,
+                maxUpscale: 1.35,
+                minLongEdgePixels: 240,
+                minShortEdgePixels: 42
+            )
+        )
     }
 
     func testCachedPhaseFallsBackToUnavailableInsteadOfMonogram() throws {

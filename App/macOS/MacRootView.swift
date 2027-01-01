@@ -1111,13 +1111,13 @@ private struct MacDetailPane: View {
         if !aiHost.isShowingMainChat && activeTab == .discover && model.discoverPath.isEmpty {
             return true
         }
-        if case .subject = activeTopRoute {
+        guard let activeTopRoute else { return false }
+        switch activeTopRoute {
+        case .subject, .credit, .discoveryStudio, .studioPerson:
             return true
+        default:
+            return false
         }
-        if case .credit = activeTopRoute {
-            return true
-        }
-        return false
     }
 
     var body: some View {

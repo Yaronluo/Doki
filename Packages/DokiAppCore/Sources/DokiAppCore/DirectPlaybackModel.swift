@@ -973,13 +973,23 @@ public extension AppModel {
             directTMDB = nil
         }
 
-        // Studio/person wordmarks resolve through the same TMDB client, so a
-        // relay-only build (no personal token) can still search companies.
-        // Rebuilding on every credential/relay change keeps the two in sync.
+        // Studio/person wordmarks resolve through the same TMDB client (including
+        // harvested TV networks & production_companies) with a low-frequency
+        // Wikidata P154 / Wikimedia Commons transparent PNG fallback.
         if let directTMDB {
-            studioLogoResolver = StudioLogoResolver(defaults: defaults) { query in
-                try await directTMDB.searchCompanies(query: query)
-            }
+            let wikidata = WikidataStudioLogoClient.shared
+            studioLogoResolver = StudioLogoResolver(
+                defaults: defaults,
+                harvestedLookup: { queries in
+                    await directTMDB.harvestedCompany(matching: queries)
+                },
+                wikidataFallback: { queries in
+                    await wikidata.resolveLogo(queries: queries)
+                },
+                search: { query in
+                    try await directTMDB.searchCompanies(query: query)
+                }
+            )
         } else {
             studioLogoResolver = nil
         }

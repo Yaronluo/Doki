@@ -118,7 +118,9 @@ struct MacDetailStudioCard: View {
     private var studioArtwork: some View {
         DokiStudioLogoView(
             remoteURLs: studio.logoURLs,
-            pixelLimit: 360
+            pixelLimit: 480,
+            maxLogoSize: CGSize(width: 146, height: 58),
+            maxUpscale: 1.4
         )
         .frame(maxWidth: 146, maxHeight: 58)
     }
@@ -143,7 +145,6 @@ struct MacStudioProfileView: View {
     let target: StudioProfileTarget
 
     @AppStorage("doki.mac.studio.viewMode") private var storedViewMode = MacStudioViewMode.grid.rawValue
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiPureBlackDark) private var pureBlack
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @Environment(\.dokiReduceMotion) private var reduceMotion
@@ -177,7 +178,7 @@ struct MacStudioProfileView: View {
     }
 
     private var heroHeight: CGFloat {
-        min(520, max(450, measuredWidth * 0.44))
+        min(480, max(400, measuredWidth * 0.40))
     }
 
     private func showcaseSlides(for browser: StudioProfileBrowseModel) -> [DokiStudioShowcaseSlide] {
@@ -194,27 +195,31 @@ struct MacStudioProfileView: View {
         return slides[DokiStudioShowcaseMotion.wrappedIndex(activeSlideIndex, count: slides.count)]
     }
 
-    private func resolvedThemePalette(for currentSlide: DokiStudioShowcaseSlide?) -> SubjectThemePalette {
-        let subject = currentSlide?.subject
+    private func activeThemeSubject(for currentSlide: DokiStudioShowcaseSlide?) -> Subject? {
+        currentSlide?.subject
             ?? browser?.showcaseSubjects.first
             ?? browser?.featuredMasterpieces.first
-        return extractor.themePalette(for: subject, scheme: scheme, pureBlack: pureBlack)
+    }
+
+    private func resolvedThemePalette(for currentSlide: DokiStudioShowcaseSlide?) -> SubjectThemePalette {
+        extractor.themePalette(for: activeThemeSubject(for: currentSlide), scheme: .dark, pureBlack: pureBlack)
     }
 
     var body: some View {
         let metrics = layoutMetrics
         let slides = browser.map(showcaseSlides(for:)) ?? []
         let currentSlide = activeSlide(in: slides)
+        let themeSubject = activeThemeSubject(for: currentSlide)
         let themePalette = resolvedThemePalette(for: currentSlide)
 
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 26) {
                 if let browser {
-                    studioHeroGallery(browser, slides: slides, themePalette: themePalette)
+                    studioHeroGallery(browser, currentSlide: currentSlide, themePalette: themePalette)
 
                     if !browser.topGenreTags.isEmpty {
                         creativeDNARow(browser, themePalette: themePalette)
-                            .padding(.top, -8)
+                            .padding(.top, -14)
                     }
 
                     if !browser.featuredMasterpieces.isEmpty && !browser.isFiltered {
@@ -224,6 +229,8 @@ struct MacStudioProfileView: View {
                     catalogSection(browser, metrics: metrics, themePalette: themePalette)
                 } else {
                     ProgressView("正在加载厂牌殿堂…")
+                        .tint(.white)
+                        .foregroundStyle(.white.opacity(0.76))
                         .frame(maxWidth: .infinity, minHeight: 360)
                 }
             }
@@ -233,16 +240,25 @@ struct MacStudioProfileView: View {
         .dokiScrollActivity()
         .modifier(
             MacStudioScrollChrome(
+                subject: themeSubject,
                 title: browser?.facts.displayName ?? "动画厂牌",
-                threshold: max(220, heroHeight - 96)
+                threshold: max(200, heroHeight - 96)
             )
         )
         .macDebouncedWidth(debounceMilliseconds: 120, threshold: 12) { width in
             measuredWidth = width
         }
         .background {
-            studioPageBackdrop(themePalette: themePalette)
+            SharedFullPageThemeBackground(
+                subject: themeSubject,
+                preferBackdrop: true,
+                wideURL: currentSlide?.wideURL,
+                allowLegacyBackdrop: false
+            )
+            .environment(\.colorScheme, .dark)
+            .modifier(MacDetailBackgroundExtensionModifier())
         }
+        .environment(\.colorScheme, .dark)
         .ignoresSafeArea(.container, edges: .top)
         .modifier(
             MacStudioToolbarChromeModifier(
@@ -460,65 +476,34 @@ struct MacStudioProfileView: View {
         .accessibilityIdentifier("studio-info-menu")
     }
 
-    // MARK: - Dynamic Theme Backdrop
-
-    @ViewBuilder
-    private func studioPageBackdrop(themePalette: SubjectThemePalette) -> some View {
-        let base = MacDesignTokens.canvas(for: scheme, pureBlack: pureBlack)
-        if reduceTransparency || (scheme == .dark && pureBlack) {
-            base.ignoresSafeArea()
-        } else {
-            LinearGradient(
-                stops: [
-                    .init(color: themePalette.heroMelt, location: 0.0),
-                    .init(color: themePalette.heroMelt.opacity(0.96), location: 0.28),
-                    .init(color: themePalette.pageMid, location: 0.58),
-                    .init(color: themePalette.pageDeep, location: 0.90),
-                    .init(color: themePalette.pageDeep, location: 1.0)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea()
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.65), value: themePalette)
-        }
-    }
-
-    // MARK: - Full-Bleed Widescreen Cinema Hero (Dynamic Theme Melt)
+    // MARK: - Full-Bleed Widescreen Cinema Hero (Optical Bokeh + Zero-Seam Alpha Melt)
 
     @ViewBuilder
     private func studioHeroGallery(
         _ browser: StudioProfileBrowseModel,
-        slides: [DokiStudioShowcaseSlide],
+        currentSlide: DokiStudioShowcaseSlide?,
         themePalette: SubjectThemePalette
     ) -> some View {
         let facts = browser.facts
         let accent = themePalette.badgeTint
-        let meltBase = (reduceTransparency || (scheme == .dark && pureBlack))
-            ? MacDesignTokens.canvas(for: scheme, pureBlack: pureBlack)
-            : themePalette.heroMelt
+        let meltBase = pureBlack ? Color.black : themePalette.heroMelt
         let stageHeight = heroHeight
+        let wideState = currentSlide.map { model.wideArtworkState(for: $0.subject) }
 
         ZStack(alignment: .bottomLeading) {
-            DokiStudioCinemaBackdrop(
-                slides: slides,
-                activeIndex: activeSlideIndex,
+            MacStudioHeroBackdropStage(
+                subject: currentSlide?.subject,
+                wideState: wideState,
+                heroHeight: stageHeight,
+                activeMelt: meltBase,
                 accentColor: accent,
-                baseColor: meltBase,
-                style: .wideRightCinema,
-                usesFixtures: model.usesFixtures,
-                darkCanvas: scheme == .dark,
-                animateMotion: !reduceMotion
+                usesFixtures: model.usesFixtures
             )
-            .frame(maxWidth: .infinity)
-            .frame(height: stageHeight)
-            .macScrollParallaxHeader(baseHeight: stageHeight, maxPullScale: 0.14, parallaxFactor: 0.22)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.65), value: meltBase)
 
             identityStage(browser, facts: facts, accent: accent)
                 .frame(maxWidth: min(640, max(380, measuredWidth - MacDesignTokens.horizontalInset * 2)), alignment: .leading)
                 .padding(.horizontal, MacDesignTokens.horizontalInset)
-                .padding(.bottom, 28)
+                .padding(.bottom, 22)
         }
         .frame(maxWidth: .infinity)
         .frame(height: stageHeight, alignment: .bottomLeading)
@@ -529,43 +514,49 @@ struct MacStudioProfileView: View {
         facts: StudioProfileFacts,
         accent: Color
     ) -> some View {
-        let logoURLs = browser.logoURLs
+        let logoURLs = browser.heroLogoURLs
         let logoKey = DokiStudioLogoView.candidateKey(logoURLs)
         let logoPhase = DokiStudioLogoView.resolvedPhase(
             state: logoState,
             urls: logoURLs,
             pixelLimit: 800,
-            darkSurface: scheme == .dark,
-            maxLogoSize: CGSize(width: 280, height: 84),
+            darkSurface: true,
+            maxLogoSize: CGSize(width: 280, height: 80),
             displayScale: displayScale,
-            maxUpscale: nil
+            maxUpscale: 1.35,
+            minimumLongEdgePixels: 240,
+            minimumShortEdgePixels: 42
         )
         let hasDisplayedLogo = logoPhase == .loaded
         let statsSegments = editorialStatsSegments(browser)
 
-        return VStack(alignment: .leading, spacing: 11) {
-            VStack(alignment: .leading, spacing: 11) {
+        return VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: hasDisplayedLogo ? 9 : 6) {
                 studioHeroLogoSlot(
                     facts: facts,
                     logoURLs: logoURLs,
                     logoKey: logoKey,
-                    scheme: scheme,
+                    accent: accent,
                     showsShadow: hasDisplayedLogo
                 )
 
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    if let identityLine = facts.editorialIdentityLine(hasRemoteLogo: hasDisplayedLogo) {
-                        Text(identityLine)
-                            .font(.system(size: hasDisplayedLogo ? 16 : 15, weight: hasDisplayedLogo ? .semibold : .medium))
-                            .foregroundStyle(hasDisplayedLogo ? .primary : .secondary)
-                            .lineLimit(1)
-                    }
+                let identityLine = facts.editorialIdentityLine(hasRemoteLogo: hasDisplayedLogo)
+                let tagline = facts.tagline?.isEmpty == false ? facts.tagline : nil
+                if identityLine != nil || tagline != nil {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        if let identityLine {
+                            Text(identityLine)
+                                .font(.system(size: hasDisplayedLogo ? 15.5 : 14.5, weight: hasDisplayedLogo ? .semibold : .medium))
+                                .foregroundStyle(.white.opacity(hasDisplayedLogo ? 0.90 : 0.78))
+                                .lineLimit(1)
+                        }
 
-                    if let tagline = facts.tagline, !tagline.isEmpty {
-                        Text(tagline)
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(accent)
-                            .lineLimit(1)
+                        if let tagline {
+                            Text(tagline)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(accent)
+                                .lineLimit(1)
+                        }
                     }
                 }
             }
@@ -573,7 +564,7 @@ struct MacStudioProfileView: View {
             if !statsSegments.isEmpty {
                 Text(statsSegments.joined(separator: "  ·  "))
                     .font(.system(size: 12.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.72))
                     .lineLimit(1)
             }
 
@@ -594,7 +585,7 @@ struct MacStudioProfileView: View {
                     Text(displayedBio)
                         .font(.system(size: 13.5))
                         .lineSpacing(4.5)
-                        .foregroundStyle(.primary.opacity(0.86))
+                        .foregroundStyle(.white.opacity(0.84))
                         .lineLimit(2)
                         .frame(maxWidth: 580, alignment: .leading)
 
@@ -638,42 +629,51 @@ struct MacStudioProfileView: View {
                 }
             } else if browser.isProfileLoading {
                 HStack(spacing: 6) {
-                    ProgressView().controlSize(.mini)
+                    ProgressView().controlSize(.mini).tint(.white)
                     Text("正在读取厂牌简介与档案…")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.white.opacity(0.68))
                 }
             }
         }
-        .shadow(color: scheme == .dark ? .black.opacity(0.32) : .clear, radius: 10, y: 2)
+        .shadow(color: .black.opacity(0.32), radius: 10, y: 2)
     }
 
     private func studioHeroLogoSlot(
         facts: StudioProfileFacts,
         logoURLs: [URL],
         logoKey: String,
-        scheme: ColorScheme,
+        accent: Color,
         showsShadow: Bool
     ) -> some View {
         DokiStudioLogoView(
             remoteURLs: logoURLs,
             pixelLimit: 800,
-            maxLogoSize: CGSize(width: 280, height: 84),
-            adaptForDarkSurface: scheme == .dark,
+            maxLogoSize: CGSize(width: 280, height: 80),
+            adaptForDarkSurface: true,
+            maxUpscale: 1.35,
+            minimumLongEdgePixels: 240,
+            minimumShortEdgePixels: 42,
             onPhaseChange: { phase in
                 logoState.record(key: logoKey, phase: phase)
             }
         ) {
-            Text(facts.displayName)
-                .font(.system(size: 32, weight: .bold))
-                .tracking(-0.5)
-                .foregroundStyle(.primary)
-                .lineLimit(2)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(facts.editorialEyebrowLabel)
+                    .font(.system(size: 10.5, weight: .bold))
+                    .tracking(1.6)
+                    .foregroundStyle(accent.opacity(0.92))
+                Text(facts.displayName)
+                    .font(.system(size: 42, weight: .heavy))
+                    .tracking(-0.8)
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+            }
         }
         .shadow(
-            color: .black.opacity(showsShadow ? (scheme == .dark ? 0.36 : 0.08) : 0),
-            radius: showsShadow ? (scheme == .dark ? 14 : 6) : 0,
-            y: showsShadow ? 3 : 0
+            color: .black.opacity(showsShadow ? 0.42 : 0),
+            radius: showsShadow ? 14 : 0,
+            y: showsShadow ? 4 : 0
         )
     }
 
@@ -722,7 +722,7 @@ struct MacStudioProfileView: View {
                                 .font(.caption2.monospacedDigit())
                                 .opacity(active ? 0.90 : 0.60)
                         }
-                        .foregroundStyle(active ? .white : .primary)
+                        .foregroundStyle(active ? .white : .white.opacity(0.88))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .background(
@@ -730,14 +730,14 @@ struct MacStudioProfileView: View {
                                 ? AnyShapeStyle(accent)
                                 : AnyShapeStyle(
                                     reduceTransparency
-                                        ? MacDesignTokens.surface2(for: scheme, reduceTransparency: true)
-                                        : (scheme == .dark ? Color.white.opacity(0.075) : Color.black.opacity(0.045))
+                                        ? MacDesignTokens.surface2(for: .dark, reduceTransparency: true)
+                                        : Color.white.opacity(0.085)
                                 ),
                             in: Capsule()
                         )
                         .overlay {
                             Capsule().strokeBorder(
-                                active ? accent.opacity(0.6) : MacDesignTokens.hairline(for: scheme),
+                                active ? accent.opacity(0.6) : Color.white.opacity(0.14),
                                 lineWidth: 0.6
                             )
                         }
@@ -822,7 +822,7 @@ struct MacStudioProfileView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .background(
-                            MacDesignTokens.surface2(for: scheme, reduceTransparency: reduceTransparency),
+                            MacDesignTokens.surface2(for: .dark, reduceTransparency: reduceTransparency),
                             in: Capsule()
                         )
                 }
@@ -882,7 +882,7 @@ struct MacStudioProfileView: View {
                         .padding(.horizontal, 9)
                         .padding(.vertical, 3.5)
                         .background(
-                            MacDesignTokens.surface2(for: scheme, reduceTransparency: reduceTransparency),
+                            MacDesignTokens.surface2(for: .dark, reduceTransparency: reduceTransparency),
                             in: Capsule()
                         )
                     }
@@ -990,7 +990,7 @@ struct MacStudioProfileView: View {
                 twoColumns: twoColumns,
                 accent: accent,
                 model: model,
-                scheme: scheme,
+                scheme: .dark,
                 reduceTransparency: reduceTransparency
             )
             .padding(.horizontal, MacDesignTokens.horizontalInset)
@@ -1081,7 +1081,7 @@ struct MacStudioProfileView: View {
     // MARK: - Full Bio Sheet
 
     private func studioBioSheet(_ facts: StudioProfileFacts, pilgrimage: StudioPilgrimageProgress) -> some View {
-        let logoURLs = browser?.logoURLs ?? (facts.logoURL.map { [$0] } ?? [])
+        let logoURLs = browser?.heroLogoURLs ?? (facts.logoURL.map { [$0] } ?? [])
         return MacStudioBioSheet(facts: facts, logoURLs: logoURLs, pilgrimage: pilgrimage, ai: model.ai) { showFullBio = false }
     }
 
@@ -1100,12 +1100,251 @@ struct MacStudioProfileView: View {
     }
 }
 
+// MARK: - Optical Bokeh Studio Hero Backdrop (Zero-Seam CoreImage Stage)
+
+/// Widescreen cinema hero backdrop for `MacStudioProfileView`, reusing
+/// `MacHeroBackdropRenderer` (off-main-thread progressive CoreImage bokeh) and
+/// a single outer pure-alpha bottom feather `.mask` so the hero melts seamlessly
+/// into `SharedFullPageThemeBackground` with zero horizontal seam. Never crops a
+/// vertical 2:3 poster into an empty sky; falls back cleanly to a subtle radial
+/// aura when no widescreen still is available.
+private struct MacStudioHeroBackdropStage: View {
+    let subject: Subject?
+    let wideState: WideArtworkState?
+    let heroHeight: CGFloat
+    let activeMelt: Color
+    let accentColor: Color
+    let usesFixtures: Bool
+
+    @Environment(\.dokiReduceMotion) private var reduceMotion
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
+    @State private var extractor = SubjectPosterColorExtractor.shared
+    @State private var renderedBitmap: PlatformImage?
+    @State private var renderedSourceKey: String?
+
+    private struct ArtworkLoadKey: Equatable {
+        let subjectID: String
+        let stateKey: String
+        let soften: Bool
+    }
+
+    private var stateKey: String {
+        guard let wideState else { return "none" }
+        switch wideState {
+        case .resolving: return "resolving"
+        case let .ready(wide): return "ready:\(wide.fullURL.absoluteString)"
+        case let .mapFallback(url): return "map:\(url.absoluteString)"
+        case .unavailable: return "unavailable"
+        }
+    }
+
+    var body: some View {
+        let soften = !reduceTransparency
+
+        ZStack(alignment: .bottom) {
+            if let renderedBitmap, !reduceTransparency {
+                GeometryReader { geometry in
+                    Image(platformImage: renderedBitmap)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geometry.size.width, height: geometry.size.height, alignment: .center)
+                }
+                .id(renderedSourceKey ?? "none")
+                .transition(.opacity)
+                .frame(maxWidth: .infinity)
+                .frame(height: heroHeight)
+                .macScrollParallaxHeader(baseHeight: heroHeight, maxPullScale: 0.14, parallaxFactor: 0.22)
+                .clipped()
+
+                // Subtle top scrim for floating Liquid Glass toolbar legibility
+                LinearGradient(
+                    colors: [Color.black.opacity(0.30), .clear],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 80)
+                .frame(maxHeight: .infinity, alignment: .top)
+
+                // Soft bottom reading vignette keeping upper artwork luminous
+                LinearGradient(
+                    stops: [
+                        .init(color: activeMelt.opacity(0.86), location: 0.00),
+                        .init(color: Color.black.opacity(0.38), location: 0.32),
+                        .init(color: Color.black.opacity(0.10), location: 0.58),
+                        .init(color: .clear, location: 0.80)
+                    ],
+                    startPoint: .bottom,
+                    endPoint: .top
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: activeMelt)
+            } else {
+                // Luminous ambient studio aura when no widescreen still exists or
+                // under Reduce Transparency — never draws an opaque slab.
+                RadialGradient(
+                    stops: [
+                        .init(color: accentColor.opacity(0.26), location: 0.00),
+                        .init(color: accentColor.opacity(0.08), location: 0.48),
+                        .init(color: .clear, location: 0.86)
+                    ],
+                    center: UnitPoint(x: 0.68, y: 0.24),
+                    startRadius: 20,
+                    endRadius: max(420, heroHeight * 1.15)
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .mask {
+            LinearGradient(
+                stops: [
+                    .init(color: .black, location: 0.00),
+                    .init(color: .black, location: 0.58),
+                    .init(color: .black.opacity(0.76), location: 0.76),
+                    .init(color: .black.opacity(0.24), location: 0.90),
+                    .init(color: .clear, location: 0.99),
+                    .init(color: .clear, location: 1.00)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: heroHeight)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .task(id: ArtworkLoadKey(subjectID: subject?.id ?? "none", stateKey: stateKey, soften: soften)) {
+            await loadAndRender(soften: soften)
+        }
+    }
+
+    private func applyRendered(_ source: PlatformImage, subject: Subject, sourceKey: String, soften: Bool) async {
+        guard let cg = source.dokiCGImage else {
+            renderedBitmap = source
+            renderedSourceKey = sourceKey
+            return
+        }
+        if let prepared = await MacHeroBackdropRenderer.shared.render(cg, soften: soften) {
+            guard !Task.isCancelled else { return }
+            let image = PlatformImage.dokiFromCGImage(prepared.image)
+            if reduceMotion {
+                renderedBitmap = image
+            } else {
+                withAnimation(.easeInOut(duration: 0.55)) {
+                    renderedBitmap = image
+                }
+            }
+            renderedSourceKey = sourceKey
+            if let color = prepared.color {
+                extractor.rememberHeroColor(color, for: subject.id)
+            }
+        } else {
+            renderedBitmap = source
+            renderedSourceKey = sourceKey
+        }
+    }
+
+    private func loadAndRender(soften: Bool) async {
+        guard let subject else {
+            renderedBitmap = nil
+            renderedSourceKey = nil
+            return
+        }
+        let targetKey = "\(subject.id)|\(stateKey)|\(soften)"
+        if renderedBitmap != nil, renderedSourceKey == targetKey {
+            return
+        }
+
+        if usesFixtures {
+            if let asset = subject.backdropAsset, let bundled = PlatformImage.dokiNamed(asset) {
+                await applyRendered(bundled, subject: subject, sourceKey: targetKey, soften: soften)
+            }
+            return
+        }
+
+        guard let wideState else {
+            if let backdropURL = subject.backdropURL,
+               let loaded = try? await DokiArtworkView.loadImage(at: backdropURL, pixelLimit: 1_920),
+               !Task.isCancelled {
+                await applyRendered(loaded, subject: subject, sourceKey: targetKey, soften: soften)
+            }
+            return
+        }
+
+        switch wideState {
+        case .resolving:
+            if let asset = subject.backdropAsset, let bundled = PlatformImage.dokiNamed(asset) {
+                await applyRendered(bundled, subject: subject, sourceKey: "\(targetKey)|bundled", soften: soften)
+            }
+        case let .ready(wide):
+            if let preview = DokiArtworkView.cachedImage(at: wide.previewURL, pixelLimit: 1_600)
+                ?? DokiArtworkView.cachedImage(at: wide.previewURL) {
+                await applyRendered(preview, subject: subject, sourceKey: "\(targetKey)|preview", soften: soften)
+            } else if let loadedPreview = try? await DokiArtworkView.loadImage(at: wide.previewURL, pixelLimit: 1_600),
+                      !Task.isCancelled {
+                await applyRendered(loadedPreview, subject: subject, sourceKey: "\(targetKey)|preview", soften: soften)
+            }
+            if let full = try? await DokiArtworkView.loadImage(at: wide.fullURL, pixelLimit: 2_560),
+               !Task.isCancelled {
+                await applyRendered(full, subject: subject, sourceKey: targetKey, soften: soften)
+            }
+        case let .mapFallback(url):
+            if let cached = DokiArtworkView.cachedImage(at: url, pixelLimit: 1_920)
+                ?? DokiArtworkView.cachedImage(at: url) {
+                await applyRendered(cached, subject: subject, sourceKey: targetKey, soften: soften)
+            } else if let loaded = try? await DokiArtworkView.loadImage(at: url, pixelLimit: 1_920),
+                      !Task.isCancelled {
+                await applyRendered(loaded, subject: subject, sourceKey: targetKey, soften: soften)
+            }
+        case .unavailable:
+            if let backdropURL = subject.backdropURL,
+               let loaded = try? await DokiArtworkView.loadImage(at: backdropURL, pixelLimit: 1_920),
+               !Task.isCancelled {
+                await applyRendered(loaded, subject: subject, sourceKey: targetKey, soften: soften)
+            } else if let asset = subject.backdropAsset, let bundled = PlatformImage.dokiNamed(asset) {
+                await applyRendered(bundled, subject: subject, sourceKey: targetKey, soften: soften)
+            }
+        }
+    }
+}
+
 // MARK: - Scroll Chrome (Leaf-Isolated)
+
+private struct MacStudioScrolledTopFade: View {
+    let subject: Subject?
+    let visible: Bool
+
+    @Environment(\.dokiPureBlackDark) private var pureBlack
+    @Environment(\.dokiReduceMotion) private var reduceMotion
+    @State private var extractor = SubjectPosterColorExtractor.shared
+
+    var body: some View {
+        let melt = extractor.themePalette(for: subject, scheme: .dark, pureBlack: pureBlack).heroMelt
+
+        LinearGradient(
+            stops: [
+                .init(color: melt.opacity(0.94), location: 0.00),
+                .init(color: melt.opacity(0.76), location: 0.44),
+                .init(color: melt.opacity(0.26), location: 0.80),
+                .init(color: .clear, location: 1.00)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        .frame(height: 76)
+        .ignoresSafeArea(edges: .top)
+        .opacity(visible ? 1.0 : 0.0)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: visible)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: melt)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
 
 /// Keeps `isScrolledPastHeader` out of `MacStudioProfileView.body`. Crossing
 /// the hero threshold must only update the window toolbar, never re-evaluate
 /// the 583-item catalog wall.
 private struct MacStudioScrollChrome: ViewModifier {
+    let subject: Subject?
     let title: String
     var threshold: CGFloat = 180
 
@@ -1114,6 +1353,9 @@ private struct MacStudioScrollChrome: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .overlay(alignment: .top) {
+                MacStudioScrolledTopFade(subject: subject, visible: isScrolledPastHeader)
+            }
             .onScrollGeometryChange(for: Bool.self) { geo in
                 let offsetY = geo.contentOffset.y + geo.contentInsets.top
                 return offsetY > threshold
@@ -1127,7 +1369,8 @@ private struct MacStudioScrollChrome: ViewModifier {
                 }
             }
             .navigationTitle(isScrolledPastHeader ? title : "")
-            .toolbarBackground(isScrolledPastHeader ? .visible : .hidden, for: .windowToolbar)
+            .toolbarBackground(.hidden, for: .windowToolbar)
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .scrollEdgeEffectHidden(!isScrolledPastHeader, for: .top)
     }
 }
@@ -1340,11 +1583,12 @@ struct MacStudioBioSheet: View {
         DokiStudioLogoView.resolvedPhase(
             state: logoState,
             urls: resolvedLogoURLs,
-            pixelLimit: 480,
+            pixelLimit: 640,
             darkSurface: scheme == .dark,
             maxLogoSize: CGSize(width: 256, height: 84),
             displayScale: displayScale,
-            maxUpscale: nil
+            maxUpscale: 1.35,
+            minimumLongEdgePixels: 220
         )
     }
 
@@ -1506,8 +1750,10 @@ struct MacStudioBioSheet: View {
     private var logoLockup: some View {
         DokiStudioLogoView(
             remoteURLs: resolvedLogoURLs,
-            pixelLimit: 480,
+            pixelLimit: 640,
             maxLogoSize: CGSize(width: 256, height: 84),
+            maxUpscale: 1.35,
+            minimumLongEdgePixels: 220,
             onPhaseChange: { phase in
                 logoState.record(key: DokiStudioLogoView.candidateKey(resolvedLogoURLs), phase: phase)
             }
