@@ -174,7 +174,6 @@ struct MacDiscoverView: View {
     @Environment(\.dokiPureBlackDark) private var pureBlack
     @Environment(\.dokiReduceMotion) private var reduceMotion
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
-    @Environment(\.dokiOpenAIContext) private var openAIContext
 
     @State private var ownedHeroStage = MacHeroStageState()
     @State private var hasAppeared = false
@@ -226,22 +225,8 @@ struct MacDiscoverView: View {
         model.discoverySectionLayout.isVisible(id)
     }
 
-    private func syncVisibleAIContext() {
-        let context = activeHeroSubject.map { model.aiPageContext(for: $0) }
-        NotificationCenter.default.post(name: .dokiMacSetVisibleAIContext, object: context)
-    }
-
     private func openAIForDiscover() {
-        if let activeHero = activeHeroSubject {
-            let ctx = model.aiPageContext(for: activeHero)
-            if let openAIContext {
-                openAIContext(ctx)
-            } else {
-                NotificationCenter.default.post(name: .dokiMacOpenAIContext, object: ctx)
-            }
-        } else {
-            NotificationCenter.default.post(name: .dokiMacOpenAIChat, object: nil)
-        }
+        NotificationCenter.default.post(name: .dokiMacOpenAIContext, object: nil)
     }
 
     var body: some View {
@@ -399,10 +384,7 @@ struct MacDiscoverView: View {
         }
         .accessibilityIdentifier("discover-root")
         .onAppear {
-            syncVisibleAIContext()
-        }
-        .onChange(of: activeHeroSubject?.id) { _, _ in
-            syncVisibleAIContext()
+            NotificationCenter.default.post(name: .dokiMacSetVisibleAIContext, object: nil)
         }
         .onDisappear {
             NotificationCenter.default.post(name: .dokiMacSetVisibleAIContext, object: nil)

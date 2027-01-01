@@ -52,7 +52,7 @@ final class MacAICompanionHostState {
         _ = context
     }
 
-    func openContextDrawer(_ context: AIPageContext) {
+    func openContextDrawer(_ context: AIPageContext? = nil) {
         if isShowingMainChat && mainChatPath.isEmpty {
             isShowingMainChat = false
         }
@@ -192,8 +192,12 @@ struct MacRootView: View {
         return rawTime
     }
 
-    private func openAIContextDrawer(_ context: AIPageContext) {
-        model.ai.stagePageContext(context)
+    private func openAIContextDrawer(_ context: AIPageContext?) {
+        if let context {
+            model.ai.stagePageContext(context)
+        } else {
+            model.ai.clearPageContext()
+        }
         aiHost.openContextDrawer(context)
     }
 
@@ -271,8 +275,12 @@ struct MacRootView: View {
             openAIMainChat()
         }
         .onReceive(NotificationCenter.default.publisher(for: .dokiMacOpenAIContext)) { note in
-            guard let ctx = note.object as? AIPageContext else { return }
-            openAIContextDrawer(ctx)
+            let context = note.object as? AIPageContext
+            if context == nil, aiHost.isContextDrawerVisible, aiHost.contextDrawerContext == nil {
+                closeAIContextDrawer()
+            } else {
+                openAIContextDrawer(context)
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .dokiMacCloseAIContextDrawer)) { _ in
             closeAIContextDrawer()

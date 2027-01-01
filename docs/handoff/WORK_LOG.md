@@ -2,6 +2,17 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-24）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2027-01-01 · DISCOVER-AI-CONTEXT-FIX-001 · macOS 发现页 AI 解除 Hero 自动关联
+
+- 需求与确认：用户反馈发现页打开看板娘时，右侧抽屉默认把轮播 Hero 番剧写成「当前作品」，但发现页是编辑推荐浏览页，Hero 并非用户正在查看的对象；确认这是上下文入口 bug，发现页应以空关联打开同一抽屉，只有详情、厂牌、影人、放送选中项、播放器及用户手动选择才应提供上下文。
+- 改动（[`MacDiscoverView.swift`](../../App/macOS/Screens/MacDiscoverView.swift)、[`MacRootView.swift`](../../App/macOS/MacRootView.swift)、[`AICompanionMacTests.swift`](../../App/macOSTests/AICompanionMacTests.swift)）：
+  - 发现页移除进入与 Hero 轮播切换时发布 `AIPageContext` 的逻辑；页面出现/离开只清空 `activeVisibleContext`，`⌘J` 不再携带旧详情上下文打开抽屉。
+  - 发现页顶栏 AI 按钮改为发布无对象打开事件；`MacRootView` 清除遗留 `activePageContext` 后以 `nil` 上下文打开同一个悬浮液态玻璃抽屉，重复点击空关联按钮可正常收起。
+  - `MacAICompanionHostState.openContextDrawer` 与根视图打开入口支持可选上下文；抽屉内「更多 → 关联作品或厂牌…」手动选择链路保持不变，关闭或再次空关联打开仍会清除关联。
+- 验证：
+  - 定向测试 `scripts/mac-lane.sh --task DISCOVER-AI-CONTEXT-FIX-001 verify --skip-opt-in -- -only-testing:DokiMacTests/AICompanionMacTests`：**11/11** 通过（含新增 `testDiscoverUnboundAIDrawerClearsStaleContext` 与空上下文宿主状态断言）。
+  - `cua-driver` 后台真实联网实图：切换多张 Hero 后从发现页打开 AI，抽屉不显示「当前作品」胶囊；「更多」菜单仍提供「关联作品或厂牌…」。证据见 `.local/artifacts/DISCOVER-AI-CONTEXT-FIX-001/discover-ai-unbound.png` 与 `discover-ai-unbound-after-hero-switch.png`。
+
 ## 2027-01-01 · STUDIO-LOGO-TMDB-WIKIDATA-001 · 厂牌高清透明 Logo 解析增强（TMDB 增强 + Wikidata P154 兜底）
 
 - 需求与确认：用户追问 Movic、芳文社等特殊制作委员会/周边/出版厂牌为何此前只能退回 Bangumi 或文字排版而无法拿到高质量透明徽标，并选定「TMDB 增强 + Wikidata 兜底」方案（ADR-313）。

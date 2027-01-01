@@ -126,10 +126,53 @@ final class AICompanionMacTests: XCTestCase {
         host.closeContextDrawer()
         XCTAssertFalse(host.isContextDrawerVisible)
 
+        // Discover opens the same floating drawer without inventing a Hero context.
+        host.openContextDrawer()
+        XCTAssertTrue(host.isContextDrawerVisible)
+        XCTAssertNil(host.contextDrawerContext)
+        host.closeContextDrawer()
+
         // Floating glass drawer width stays clamped within 336...384pt across window sizes.
         XCTAssertEqual(MacAICompanionHostState.floatingDrawerWidth(forWindowWidth: 960), 336)
         XCTAssertEqual(MacAICompanionHostState.floatingDrawerWidth(forWindowWidth: 1120), 370)
         XCTAssertEqual(MacAICompanionHostState.floatingDrawerWidth(forWindowWidth: 1440), 384)
+    }
+
+    func testDiscoverUnboundAIDrawerClearsStaleContext() async throws {
+        let (model, defaults, suite) = try makeFixtureModel()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let subject = try XCTUnwrap(model.library.subjects.first)
+        let context = model.aiPageContext(for: subject)
+        model.selectedTab = .discover
+        model.ai.stagePageContext(context)
+        XCTAssertEqual(model.ai.activePageContext, context)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 80, y: 80, width: 1180, height: 760),
+            styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let hosting = NSHostingView(
+            rootView: MacRootView(model: model)
+                .frame(minWidth: 960, minHeight: 620)
+        )
+        window.contentView = hosting
+        window.orderBack(nil)
+        defer { window.close() }
+
+        try await Task.sleep(for: .milliseconds(250))
+        NotificationCenter.default.post(name: .dokiMacOpenAIContext, object: nil)
+        try await Task.sleep(for: .milliseconds(180))
+
+        XCTAssertNil(model.ai.activePageContext)
+
+        model.ai.stagePageContext(context)
+        NotificationCenter.default.post(name: .dokiMacOpenAIContext, object: nil)
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertNil(model.ai.activePageContext)
     }
 
     func testSubjectDetailAIDrawerToggleStressInRealWindowDoesNotCrash() async throws {
