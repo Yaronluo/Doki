@@ -2,6 +2,18 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-24）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2027-01-01 · TV-CREDIT-CINEMA-PARITY-001 · Apple TV 人物/角色详情页影院专刊 6 项收齐
+
+- 需求与确认：承接 Mac（`MAC-CREDIT-CINEMA-001`）与 iPhone（`IOS-CREDIT-CINEMA-PARITY-001`），核查 tvOS [`CreditDetailView`](../../App/tvOS/Screens/Subject/CreditDetailView.swift) 并在严格保留 10-foot `TVContentWall` 左侧阅读区（`person-summary` `minX = 80`）+ 右侧羽化舞台骨架的前提下，经用户确认全部落地 6 项升级，彻底收齐三端人物专刊。
+- 改动（[`project.yml`](../../project.yml)、[`CreditDetailView.swift`](../../App/tvOS/Screens/Subject/CreditDetailView.swift)、[`OptimizationAppTests.swift`](../../App/tvOSTests/OptimizationAppTests.swift)）：
+  - **动态主题溶色与少作 4K 剧照舞台**：将 [`SharedSubjectThemeColor.swift`](../../App/AppleShared/DesignSystem/SharedSubjectThemeColor.swift) 纳入 `DokiTV` 目标并经 `xcodegen` 重新生成工程，为 `CreditDetailView` 接入 `SubjectPosterColorExtractor` 实时驱动 `TVAmbientHeaderBackdrop` 与页面点缀色；少作角色（1–3 部，复用共享 `DokiCreditStagePolicy`）自动预热代表作宽图（`prepareWideArtwork`）并切换 `DokiHeroBackdrop` 4K 16:9 宽屏剧照舞台，多作影人/角色（≥ 4 部）右侧羽化斜向海报墙升至 `560pt`。
+  - **肖像影院氛围与头图同行高对比度玻璃胶囊**：肖像卡补齐暗底 + 柔和径向环境光晕 + `DokiCinemaSurfaces.specularRimGradient` 镜面描边；在 `person-header` 同行右侧挂载底部对齐的「高清肖像」（弹出共享 `DokiCreditPortraitViewer`）与多作「排序与筛选」（弹出原生 `TVCreditFilterSheet`，支持最新/人气/评分排序、仅看在追/已看与职务筛选），既保持按一次下键直达声优/作品货架（兼顾 10-foot 效率与既有实网焦点回归），又多露出一排海报高度；实网复验高亮度海报背景后进一步加强未聚焦胶囊的烟熏深玻/霜白高对比衬底与阴影。
+  - **档案排印、副标与计数胶囊收齐**：页头统计拆分为「作品数 · 高亮在追/已看数」+ 最多 3 枚轻透档案微标（生日/血型/身高等）+ 统一「阅读完整档案」文案与增强阅读卡；作品卡透传 `followTitle` 到 `data.cardSubtitle(for: work, followTitle: ..., roleLimit: 1)` 补齐无职务作品追番副标；栏目计数全部复用共享 `DokiShelfBadgePill`。
+- 验证：
+  - tvOS 单元测试与 4K 快照（`scripts/tv-lane.sh --task TV-CREDIT-CINEMA-PARITY-001 verify --skip-opt-in -- -only-testing:DokiTVTests/OptimizationAppTests/...`）：**3/3** 全绿（含新增 `testTVCreditDetailFewWorkWideStageAndPortraitViewer`，覆盖深/浅色多作海报墙、少作 16:9 宽屏剧照舞台与 `DokiCreditPortraitViewer`）。
+  - tvOS 实网 UI 回归（`TEST_RUNNER_DOKI_LIVE_UI=1 scripts/tv-lane.sh --task TV-CREDIT-CINEMA-PARITY-001 verify -- -only-testing:DokiTVUITests/DetailUITests/testLiveShiroganeCastSeparatesLiveActionActor DOKI_LIVE_UI=1`）：**1/1** 全绿（真实 Bangumi 数据与遥控器焦点流转通过）。
+  - Apple TV 模拟器真实联网终图实看（非 fixture）：实看白银御行（多作角色、烟熏玻璃胶囊压过红白海报墙锐利清晰）、新海诚（19 部作品、翠绿溶色 + 560pt 倾斜海报墙 + 双货架首屏露头）、芙莉莲（5 部作品、蓝紫溶色 + 多声优）与陸奥こまろ（2 部作品、深/浅色真实 TMDB 4K 16:9 宽屏剧照舞台 + 暖琥珀溶色 + 霜白/烟熏「高清肖像」胶囊）全量终图，视觉与对比度全部达标。
+
 ## 2027-01-01 · IOS-CREDIT-CINEMA-PARITY-001 · iPhone 人物/角色详情页影院专刊对齐与共享肖像赏析沉淀
 
 - 需求与确认：承接 `MAC-CREDIT-CINEMA-001`，排查 iPhone 端 [`IOSCreditDetailView`](../../App/iOS/Screens/IOSDiscoveryDestinations.swift) 存在的 8 项差异并经用户确认全部落地，同时把高清肖像赏析抽至共享 `DokiUI` 供 Mac / iPhone 共用。

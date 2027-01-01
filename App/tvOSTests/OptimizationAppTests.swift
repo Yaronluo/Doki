@@ -286,6 +286,116 @@ final class OptimizationAppTests: XCTestCase {
         }
     }
 
+    func testTVCreditDetailFewWorkWideStageAndPortraitViewer() async throws {
+        let model = makeModel()
+        model.selectedTab = .discover
+        model.discoverPath = [.credit(133201, true)]
+
+        let pool = model.library.subjects
+        XCTAssertGreaterThanOrEqual(pool.count, 2)
+
+        let seeded = CreditDetailModel()
+        seeded.detail = CatalogPersonDetail(
+            id: 133201,
+            name: "陸奥こまろ",
+            summary: "学生会庶务。努力活着的女孩。拿手科目是数学，喜欢的食物是红豆面包，喜欢的花是蒲公英。",
+            type: 1,
+            career: [],
+            infobox: [
+                CatalogPersonInfoBox(key: "生日", value: .string("11月18日")),
+                CatalogPersonInfoBox(key: "血型", value: .string("O")),
+                CatalogPersonInfoBox(key: "身高", value: .string("131cm"))
+            ]
+        )
+        seeded.hasCastMetadata = true
+        seeded.voiceActors = [
+            CharacterCastEntry(id: 24912, name: "富田美憂", animeCount: 1)
+        ]
+        for idx in 0..<2 {
+            let base = pool[idx % pool.count]
+            let sid = "tv-komaro-\(idx + 1)"
+            let s = Subject(
+                id: sid,
+                bgmSubjectId: 96000 + idx,
+                title: idx == 0 ? "学生会也有洞！" : "学生会也有洞！动画CM",
+                originalTitle: base.originalTitle,
+                tagline: base.tagline,
+                synopsis: base.synopsis,
+                year: idx == 0 ? 2026 : 2024,
+                season: "2026年10月",
+                genres: ["日常", "喜剧"],
+                posterAsset: base.posterAsset,
+                backdropAsset: base.backdropAsset,
+                accentHex: "#D96A88",
+                rating: idx == 0 ? 7.8 : 6.7,
+                totalEpisodes: idx == 0 ? 12 : 1,
+                weekday: 6,
+                broadcastTime: "23:30",
+                followState: idx == 0 ? .watching : .planned,
+                updateState: .available,
+                isSeasonPick: false,
+                airDate: idx == 0 ? "2026-10-03" : "2024-07-01"
+            )
+            seeded.works.append(s)
+            seeded.rolesBySubjectID[sid] = ["主角"]
+            if idx == 0 { model.followOverrides[sid] = .watching }
+        }
+        XCTAssertTrue(DokiCreditStagePolicy.usesWideStillStage(workCount: seeded.works.count))
+
+        let size = CGSize(width: 1920, height: 1080)
+        let windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let renders: [(String, ColorScheme, AnyView)] = [
+            (
+                "tv-credit-character-wide-stage-dark",
+                .dark,
+                AnyView(CreditDetailView(model: model, creditID: 133201, character: true, seededData: seeded))
+            ),
+            (
+                "tv-credit-character-wide-stage-light",
+                .light,
+                AnyView(CreditDetailView(model: model, creditID: 133201, character: true, seededData: seeded))
+            ),
+            (
+                "tv-credit-portrait-viewer",
+                .dark,
+                AnyView(
+                    DokiCreditPortraitViewer(
+                        title: "陸奥こまろ",
+                        roleLabel: "登场角色",
+                        remoteURL: nil,
+                        themeSubject: seeded.works.first
+                    )
+                )
+            )
+        ]
+
+        for (name, scheme, content) in renders {
+            let host = UIHostingController(rootView: content.environment(\.colorScheme, scheme))
+            host.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+            let window = windowScene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(origin: .zero, size: size))
+            window.frame = CGRect(origin: .zero, size: size)
+            window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil }
+            host.view.frame = CGRect(origin: .zero, size: size)
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(450))
+
+            let renderer = UIGraphicsImageRenderer(size: size)
+            let image = renderer.image { _ in
+                window.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: true)
+            }
+            let png = try XCTUnwrap(image.pngData())
+            XCTAssertFalse(png.isEmpty)
+            let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+
     func testTVTagBrowseViewAndDetailTagRowRender() async throws {
         let model = makeModel()
         model.selectedTab = .discover

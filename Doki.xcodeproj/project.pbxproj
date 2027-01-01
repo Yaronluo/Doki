@@ -27,6 +27,7 @@
 		0C9592BC8B58D942547D81D9 /* CatalogLibraryUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DFE4B476774BDE540F4F1EC /* CatalogLibraryUITests.swift */; };
 		0D0631DBB7ACBD6BFB889917 /* CalendarRedesignUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CD2FAC5EF72406E979C7154 /* CalendarRedesignUITests.swift */; };
 		0E4FB3E480A18BF4AB6469FD /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E4365161FB20BF2314AE0596 /* Assets.xcassets */; };
+		0ED84D517BBEB43F1064BFA9 /* SharedSubjectThemeColor.swift in Sources */ = {isa = PBXBuildFile; fileRef = E270D99C4EA796F9C29BC43D /* SharedSubjectThemeColor.swift */; };
 		0FE936E93E43004A3F90BFC6 /* DanmakuDenseUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFEA09473D6CA1EE24A6CA2E /* DanmakuDenseUITests.swift */; };
 		11C428FCE8B8B8467DE00808 /* IOSSubjectStills.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDD02707EAF951BB8F3E75D8 /* IOSSubjectStills.swift */; };
 		11DFFA99F205D64B94F2CA2E /* BangumiAuthView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5166C2C82D806EF0BB496FC6 /* BangumiAuthView.swift */; };
@@ -2237,6 +2238,7 @@
 				62027CF19EF314C4A8CFFF60 /* SettingsTVTextField.swift in Sources */,
 				CF36F8E1D1E507F61A1CDD08 /* SettingsUpgradesViews.swift in Sources */,
 				7CB23BB36F626B8C7ECD0801 /* SettingsView.swift in Sources */,
+				0ED84D517BBEB43F1064BFA9 /* SharedSubjectThemeColor.swift in Sources */,
 				134D07DEBDDBDEEE792D4365 /* SourceSettingsView.swift in Sources */,
 				6CC6236B9B5A806F5C65018F /* StorageSettingsView.swift in Sources */,
 				AD8FE1DCB52F8721D4135345 /* SubjectCommentCard.swift in Sources */,

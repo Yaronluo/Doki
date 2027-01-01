@@ -90,6 +90,7 @@ targets:
           - "Resources"
           - "Info.plist"
       - path: App/AppleShared/Adapters/BangumiArtworkRouting.swift
+      - path: App/AppleShared/DesignSystem/SharedSubjectThemeColor.swift
       - path: App/AppleShared/Shaders/DokiCelReveal.metal
       - path: Packages/DokiVideoEnhance/Sources/DokiVideoEnhance/Shaders/DokiVideoEnhanceShaders.metal
       - path: App/tvOS/Resources
