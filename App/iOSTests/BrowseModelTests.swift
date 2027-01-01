@@ -1599,28 +1599,69 @@ final class BrowseModelTests: XCTestCase {
             }
         }
 
+        let seededFewWorkCharacter = CreditDetailModel()
+        seededFewWorkCharacter.detail = CatalogPersonDetail(
+            id: 133201,
+            name: "陸奥こまろ",
+            summary: "学生会庶务。努力活着的女孩。拿手科目是数学，喜欢的食物是红豆面包，喜欢的花是蒲公英。",
+            type: 1,
+            career: [],
+            infobox: [
+                CatalogPersonInfoBox(key: "生日", value: .string("11月18日")),
+                CatalogPersonInfoBox(key: "血型", value: .string("O")),
+                CatalogPersonInfoBox(key: "身高", value: .string("131cm"))
+            ]
+        )
+        seededFewWorkCharacter.hasCastMetadata = true
+        seededFewWorkCharacter.voiceActors = [
+            CharacterCastEntry(id: 24912, name: "富田美憂", animeCount: 1)
+        ]
+        seededFewWorkCharacter.works = Array(personWorks.prefix(2))
+        for work in seededFewWorkCharacter.works {
+            seededFewWorkCharacter.rolesBySubjectID[work.id] = ["主角"]
+        }
+
         let windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let renders: [(String, CGSize, AnyView)] = [
             (
                 "ios-credit-person-portrait-cinema",
                 CGSize(width: 402, height: 874),
                 AnyView(NavigationStack {
-                    IOSCreditDetailView(model: model, creditID: 2064, character: false, seededData: seededPerson)
+                    IOSCreditDetailView(model: model, creditID: 2064, character: false, seededData: seededPerson, overrideViewMode: .timeline)
                 })
             ),
             (
                 "ios-credit-person-landscape-cinema",
                 CGSize(width: 874, height: 402),
                 AnyView(NavigationStack {
-                    IOSCreditDetailView(model: model, creditID: 2064, character: false, seededData: seededPerson)
+                    IOSCreditDetailView(model: model, creditID: 2064, character: false, seededData: seededPerson, overrideViewMode: .timeline)
                 })
             ),
             (
                 "ios-credit-person-reduce-transparency",
                 CGSize(width: 402, height: 874),
                 AnyView(NavigationStack {
-                    IOSCreditDetailView(model: model, creditID: 2064, character: false, seededData: seededPerson)
+                    IOSCreditDetailView(model: model, creditID: 2064, character: false, seededData: seededPerson, overrideViewMode: .timeline)
                 }.environment(\.dokiVisualEffectsLevel, .minimal))
+            ),
+            (
+                "ios-credit-character-wide-stage-portrait",
+                CGSize(width: 402, height: 874),
+                AnyView(NavigationStack {
+                    IOSCreditDetailView(model: model, creditID: 133201, character: true, seededData: seededFewWorkCharacter, overrideViewMode: .timeline)
+                })
+            ),
+            (
+                "ios-credit-portrait-viewer",
+                CGSize(width: 402, height: 874),
+                AnyView(
+                    DokiCreditPortraitViewer(
+                        title: "陸奥こまろ",
+                        roleLabel: "登场角色",
+                        remoteURL: nil,
+                        themeSubject: seededFewWorkCharacter.works.first
+                    )
+                )
             )
         ]
 

@@ -164,4 +164,14 @@ struct DokiUIMotionAndLayoutTests {
         #expect(DokiCinemaMetadataFormatter.episodeSegments(totalCount: 24).isEmpty)
         #expect(DokiCinemaMetadataFormatter.episodeSegments(totalCount: 50) == [0..<24, 24..<48, 48..<50])
     }
+
+    @Test("Credit stage policy routes few-work credits to wide still stage")
+    func creditStagePolicyRoutesFewWorkCredits() {
+        #expect(!DokiCreditStagePolicy.usesWideStillStage(workCount: 0))
+        #expect(DokiCreditStagePolicy.usesWideStillStage(workCount: 1))
+        #expect(DokiCreditStagePolicy.usesWideStillStage(workCount: 2))
+        #expect(DokiCreditStagePolicy.usesWideStillStage(workCount: 3))
+        #expect(!DokiCreditStagePolicy.usesWideStillStage(workCount: 4))
+        #expect(!DokiCreditStagePolicy.usesWideStillStage(workCount: 42))
+    }
 }

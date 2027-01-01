@@ -220,12 +220,55 @@ private struct IOSCreditTopScrollEdgeModifier: ViewModifier {
     }
 }
 
+private struct IOSCreditDarkStatusBarHost: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller {
+        Controller()
+    }
+
+    func updateUIViewController(_ uiViewController: Controller, context: Context) {
+        uiViewController.applyDarkChrome()
+    }
+
+    final class Controller: UIViewController {
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            applyDarkChrome()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            applyDarkChrome()
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            if isMovingFromParent || parent?.isMovingFromParent == true {
+                navigationController?.overrideUserInterfaceStyle = .unspecified
+                navigationController?.navigationBar.overrideUserInterfaceStyle = .unspecified
+                navigationController?.setNeedsStatusBarAppearanceUpdate()
+            }
+        }
+
+        func applyDarkChrome() {
+            guard let nav = navigationController else { return }
+            if nav.overrideUserInterfaceStyle != .dark {
+                nav.overrideUserInterfaceStyle = .dark
+            }
+            if nav.navigationBar.overrideUserInterfaceStyle != .dark {
+                nav.navigationBar.overrideUserInterfaceStyle = .dark
+            }
+            nav.setNeedsStatusBarAppearanceUpdate()
+        }
+    }
+}
+
 private struct IOSCreditNavBarModifier: ViewModifier {
     let title: String
     let scrollState: IOSCreditScrollState
 
     func body(content: Content) -> some View {
         content
+            .background(IOSCreditDarkStatusBarHost().allowsHitTesting(false))
             .navigationTitle(scrollState.showStickyTitle ? title : "")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
@@ -242,15 +285,18 @@ struct IOSCreditDetailView: View {
     var zoomNamespace: Namespace.ID? = nil
     var zoomCoordinator: IOSZoomCoordinator? = nil
     private let skipAutoLoad: Bool
+    private let overrideViewMode: CreditWorksViewMode?
 
+    @AppStorage("doki.ios.credit.viewMode") private var storedViewMode = CreditWorksViewMode.timeline.rawValue
     @Environment(\.dokiPureBlackDark) private var pureBlack
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @Environment(\.dokiReduceMotion) private var reduceMotion
+    @Environment(\.dokiOpenAIContext) private var openAIContext
 
     @State private var data: CreditDetailModel
     @State private var scrollState = IOSCreditScrollState()
-    @State private var viewMode: CreditWorksViewMode = .timeline
     @State private var showBio = false
+    @State private var showPortraitViewer = false
     @State private var extractor = IOSPosterColorExtractor.shared
     #if DEBUG
     @State private var didAutoOpenBio = false
@@ -262,7 +308,8 @@ struct IOSCreditDetailView: View {
         character: Bool,
         zoomNamespace: Namespace.ID? = nil,
         zoomCoordinator: IOSZoomCoordinator? = nil,
-        seededData: CreditDetailModel? = nil
+        seededData: CreditDetailModel? = nil,
+        overrideViewMode: CreditWorksViewMode? = nil
     ) {
         self._model = Bindable(model)
         self.creditID = creditID
@@ -270,7 +317,12 @@ struct IOSCreditDetailView: View {
         self.zoomNamespace = zoomNamespace
         self.zoomCoordinator = zoomCoordinator
         self.skipAutoLoad = seededData != nil
+        self.overrideViewMode = overrideViewMode
         self._data = State(initialValue: seededData ?? CreditDetailModel())
+    }
+
+    private var viewMode: CreditWorksViewMode {
+        overrideViewMode ?? CreditWorksViewMode(rawValue: storedViewMode) ?? .timeline
     }
 
     private var profileTitle: String {
@@ -311,6 +363,16 @@ struct IOSCreditDetailView: View {
         data.collageWorks.first ?? data.works.first
     }
 
+    private var usesWideStillStage: Bool {
+        DokiCreditStagePolicy.usesWideStillStage(workCount: data.works.count)
+    }
+
+    private var wideAnchorState: WideArtworkState? {
+        guard usesWideStillStage, let anchor = themeAnchorSubject else { return nil }
+        let resolved = model.subject(id: anchor.id) ?? anchor
+        return model.wideArtworkState(for: resolved)
+    }
+
     private var avatarURL: URL? {
         let rawImage = [data.detail?.images?.large, data.detail?.images?.medium, data.detail?.images?.small]
             .compactMap(CatalogSubject.approvedImage)
@@ -349,20 +411,11 @@ struct IOSCreditDetailView: View {
 
                 ScrollView {
                     ZStack(alignment: .top) {
-                        DokiCreditCollageBackdrop(
-                            works: data.collageWorks,
-                            baseColor: pureBlack ? .black : palette.heroMelt,
-                            style: isLandscape ? .wideRightFeathered : .fullBleedCentered,
-                            usesFixtures: model.usesFixtures,
-                            darkCanvas: true
+                        backdropStage(
+                            heroHeight: heroHeight,
+                            isLandscape: isLandscape,
+                            meltColor: pureBlack ? .black : palette.heroMelt
                         )
-                        .frame(height: heroHeight)
-                        .visualEffect { content, proxy in
-                            let minY = proxy.frame(in: .scrollView).minY
-                            let pull = reduceMotion ? 0 : max(0, min(minY, 140))
-                            let scale = heroHeight > 0 ? (1 + pull / heroHeight) : 1
-                            return content.scaleEffect(scale, anchor: .bottom)
-                        }
 
                         VStack(alignment: .leading, spacing: 20) {
                             profileHeader(
@@ -372,7 +425,10 @@ struct IOSCreditDetailView: View {
                             )
 
                             if character && !castEntries.isEmpty {
-                                voiceActorsSection
+                                voiceActorsSection(
+                                    palette: palette,
+                                    centeredSingle: !isLandscape && castEntries.count == 1
+                                )
                             }
 
                             if let error = data.error {
@@ -437,15 +493,46 @@ struct IOSCreditDetailView: View {
         .preferredColorScheme(.dark)
         .tint(.white)
         .modifier(IOSCreditNavBarModifier(title: profileTitle, scrollState: scrollState))
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                IOSAIToolbarButton(
+                    persona: model.ai.activePersona,
+                    isStreaming: model.ai.isStreaming,
+                    accessibilityLabel: "问 \(model.ai.activePersona.name)",
+                    accessibilityIdentifier: "ios-credit-open-ai"
+                ) {
+                    openAIContext?(
+                        model.aiPageContext(
+                            forCreditID: creditID,
+                            isCharacter: character,
+                            name: profileTitle,
+                            workCount: data.works.count,
+                            watchedCount: watchedCount
+                        )
+                    )
+                }
+            }
+            .sharedBackgroundVisibility(.hidden)
+        }
         .accessibilityIdentifier("credit-detail-root")
         .task(id: "\(creditID)-\(character)-\(model.catalogReadIdentity)") {
             guard !skipAutoLoad else { return }
             await data.load(model: model, id: creditID, character: character)
         }
-        .task(id: themeAnchorSubject?.id ?? "none") {
-            if let anchor = themeAnchorSubject {
-                await extractor.primeIfNeeded(for: anchor)
+        .task(id: "\(themeAnchorSubject?.id ?? "none")|\(usesWideStillStage)|\(model.wideArtworkTriggerKey(for: themeAnchorSubject?.id ?? ""))") {
+            guard let anchor = themeAnchorSubject else { return }
+            if usesWideStillStage && !model.usesFixtures {
+                if model.subject(id: anchor.id) == nil {
+                    model.catalogSubjects[anchor.id] = anchor
+                }
+                await model.prepareWideArtwork(anchor.id)
             }
+            await extractor.primeIfNeeded(
+                for: anchor,
+                preferBackdrop: usesWideStillStage,
+                wideURL: wideAnchorState?.previewURL,
+                allowLegacyBackdrop: false
+            )
         }
         #if DEBUG
         .task(id: "auto-open-bio-\(creditID)") {
@@ -461,15 +548,62 @@ struct IOSCreditDetailView: View {
                 creditID: creditID,
                 character: character,
                 name: profileTitle,
+                originalName: data.detail?.name,
                 avatarURL: model.usesFixtures ? nil : avatarURL,
                 roleLabel: profileRoleLabel,
                 accent: profileAccent,
                 facts: profileFacts,
                 paragraphs: data.summaryParagraphs,
                 works: data.works,
-                bangumiURL: bangumiProfileURL
+                watchedCount: watchedCount,
+                bangumiURL: bangumiProfileURL,
+                themeSubject: themeAnchorSubject
             )
             .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showPortraitViewer) {
+            DokiCreditPortraitViewer(
+                title: profileTitle,
+                roleLabel: profileRoleLabel,
+                remoteURL: model.usesFixtures ? nil : avatarURL,
+                themeSubject: themeAnchorSubject
+            )
+            .preferredColorScheme(.dark)
+        }
+    }
+
+    @ViewBuilder
+    private func backdropStage(
+        heroHeight: CGFloat,
+        isLandscape: Bool,
+        meltColor: Color
+    ) -> some View {
+        Group {
+            if usesWideStillStage, let anchor = themeAnchorSubject {
+                IOSCreditWideStillStage(
+                    subject: anchor,
+                    wideState: wideAnchorState ?? .unavailable,
+                    heroHeight: heroHeight,
+                    activeMelt: meltColor,
+                    fallbackWorks: data.collageWorks,
+                    usesFixtures: model.usesFixtures
+                )
+            } else {
+                DokiCreditCollageBackdrop(
+                    works: data.collageWorks,
+                    baseColor: meltColor,
+                    style: isLandscape ? .wideFullBleedCentered : .fullBleedCentered,
+                    usesFixtures: model.usesFixtures,
+                    darkCanvas: true
+                )
+                .frame(height: heroHeight)
+            }
+        }
+        .visualEffect { content, proxy in
+            let minY = proxy.frame(in: .scrollView).minY
+            let pull = reduceMotion ? 0 : max(0, min(minY, 140))
+            let scale = heroHeight > 0 ? (1 + pull / heroHeight) : 1
+            return content.scaleEffect(scale, anchor: .bottom)
         }
     }
 
@@ -504,16 +638,20 @@ struct IOSCreditDetailView: View {
         return VStack(alignment: isLandscape ? .leading : .center, spacing: 14) {
             if isLandscape {
                 HStack(alignment: .bottom, spacing: 18) {
-                    portraitCard(shape: portraitShape, width: 100, height: 132)
+                    portraitCard(shape: portraitShape, width: 100, height: 132, palette: palette)
                     identityBlock(palette: palette, centered: false)
                     Spacer(minLength: 0)
                 }
                 .padding(.top, portraitTopPad)
             } else {
-                portraitCard(shape: portraitShape, width: 114, height: 150)
+                portraitCard(shape: portraitShape, width: 114, height: 150, palette: palette)
                     .padding(.top, portraitTopPad)
 
                 identityBlock(palette: palette, centered: true)
+            }
+
+            if !profileFacts.isEmpty {
+                profileFactsRow(centered: !isLandscape)
             }
 
             if !summary.isEmpty {
@@ -522,7 +660,7 @@ struct IOSCreditDetailView: View {
                 let entityKeyID = "\(character ? "char" : "person")-\(creditID)"
                 let glossary = AITranslationGlossaryBuilder.forCredit(
                     name: profileTitle,
-                    originalName: nil,
+                    originalName: data.detail?.name,
                     works: data.works
                 )
                 let displayedSummary: String = {
@@ -552,7 +690,7 @@ struct IOSCreditDetailView: View {
                             showBio = true
                         } label: {
                             HStack(spacing: 4) {
-                                Text("阅读人物简介")
+                                Text("阅读完整档案")
                                 Image(systemName: "chevron.right")
                                     .font(.caption2.weight(.bold))
                             }
@@ -594,24 +732,95 @@ struct IOSCreditDetailView: View {
         .accessibilityIdentifier("credit-profile-header")
     }
 
-    private func portraitCard(shape: RoundedRectangle, width: CGFloat, height: CGFloat) -> some View {
-        ZStack {
-            // Solid elevated backing prevents the tilted collage behind from bleeding
-            // through placeholder busts or while high-res portraits load.
-            Color(dokiHex: "1C222D")
-            DokiPersonAvatarView(
-                title: profileTitle,
-                remoteURL: model.usesFixtures ? nil : avatarURL,
-                minimumShortEdge: 360,
-                pixelLimit: 540
-            )
+    private func portraitCard(
+        shape: RoundedRectangle,
+        width: CGFloat,
+        height: CGFloat,
+        palette: SubjectThemePalette
+    ) -> some View {
+        Button {
+            showPortraitViewer = true
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            stops: [
+                                .init(color: palette.badgeTint.opacity(0.24), location: 0.0),
+                                .init(color: palette.heroMelt.opacity(0.30), location: 0.48),
+                                .init(color: .clear, location: 1.0)
+                            ],
+                            center: .center,
+                            startRadius: 18,
+                            endRadius: width * 0.98
+                        )
+                    )
+                    .frame(width: width * 1.9, height: width * 1.9)
+                    .allowsHitTesting(false)
+
+                ZStack {
+                    // Solid elevated backing prevents the tilted collage behind from bleeding
+                    // through placeholder busts or while high-res portraits load.
+                    Color(dokiHex: "1C222D")
+                    DokiPersonAvatarView(
+                        title: profileTitle,
+                        remoteURL: model.usesFixtures ? nil : avatarURL,
+                        minimumShortEdge: 360,
+                        pixelLimit: 540
+                    )
+                }
+                .frame(width: width, height: height)
+                .clipShape(shape)
+                .overlay {
+                    shape.strokeBorder(
+                        DokiCinemaSurfaces.specularRimGradient(hovering: false),
+                        lineWidth: 0.95
+                    )
+                }
+                .shadow(color: .black.opacity(0.50), radius: 22, y: 10)
+            }
+            .frame(width: width, height: height)
         }
-        .frame(width: width, height: height)
-        .clipShape(shape)
-        .overlay {
-            shape.strokeBorder(Color.white.opacity(0.24), lineWidth: 0.9)
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(profileTitle) 肖像，点击赏析高清原图")
+        .accessibilityIdentifier("credit-portrait-button")
+    }
+
+    private func profileFactsRow(centered: Bool) -> some View {
+        let visibleFacts = Array(profileFacts.prefix(4))
+        let row = HStack(spacing: 7) {
+            ForEach(visibleFacts) { fact in
+                HStack(spacing: 4) {
+                    Text(fact.label)
+                        .foregroundStyle(.white.opacity(0.52))
+                    Text(fact.value)
+                        .foregroundStyle(.white.opacity(0.90))
+                        .fontWeight(.medium)
+                }
+                .font(.system(size: 11.5))
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 9.5)
+                .padding(.vertical, 4)
+                .background(
+                    reduceTransparency ? Color(white: 0.16) : Color.white.opacity(0.08),
+                    in: Capsule()
+                )
+                .overlay {
+                    Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.55)
+                }
+            }
         }
-        .shadow(color: .black.opacity(0.50), radius: 22, y: 10)
+
+        return ViewThatFits(in: .horizontal) {
+            row
+                .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
+            ScrollView(.horizontal, showsIndicators: false) {
+                row
+            }
+            .scrollClipDisabled()
+        }
+        .accessibilityIdentifier("credit-profile-facts")
     }
 
     private func identityBlock(palette: SubjectThemePalette, centered: Bool) -> some View {
@@ -646,79 +855,108 @@ struct IOSCreditDetailView: View {
         }
     }
 
-    private var voiceActorsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("配音声优")
-                .font(.headline.weight(.bold))
-                .foregroundStyle(.white)
-                .accessibilityAddTraits(.isHeader)
+    private func voiceActorsSection(
+        palette: SubjectThemePalette,
+        centeredSingle: Bool
+    ) -> some View {
+        VStack(alignment: centeredSingle ? .center : .leading, spacing: 10) {
+            HStack(spacing: 7) {
+                Text("配音声优")
+                    .font(centeredSingle ? .subheadline.weight(.bold) : .headline.weight(.bold))
+                    .foregroundStyle(centeredSingle ? .white.opacity(0.76) : .white)
+                Text("\(castEntries.count)")
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.62))
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 2)
+                    .background(Color.white.opacity(0.10), in: Capsule())
+            }
+            .accessibilityAddTraits(.isHeader)
 
             if let castNote {
                 Text(castNote)
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.66))
+                    .multilineTextAlignment(centeredSingle ? .center : .leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 10) {
-                    ForEach(castEntries) { entry in
-                        let actor = entry.credit
-                        let actorAvatarURL = actor.imageURL.flatMap {
-                            model.bangumiRoutePolicy.imageURL($0.absoluteString) ?? $0
+            if centeredSingle, let only = castEntries.first {
+                voiceActorCard(entry: only, badgeTint: palette.badgeTint)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 10) {
+                        ForEach(castEntries) { entry in
+                            voiceActorCard(entry: entry, badgeTint: palette.badgeTint)
                         }
-                        let cardShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        NavigationLink(value: AppRoute.credit(actor.id, false)) {
-                            HStack(spacing: 10) {
-                                ZStack {
-                                    Color(dokiHex: "1E2430")
-                                    DokiPersonAvatarView(
-                                        title: actor.name,
-                                        remoteURL: model.usesFixtures ? nil : actorAvatarURL,
-                                        minimumShortEdge: 220,
-                                        pixelLimit: 360
-                                    )
-                                }
-                                .frame(width: 48, height: 48)
-                                .clipShape(Circle())
-                                .overlay {
-                                    Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75)
-                                }
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(actor.name)
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .foregroundStyle(.white)
-                                        .lineLimit(1)
-
-                                    if !entry.compactDetail.isEmpty {
-                                        Text(entry.compactDetail)
-                                            .font(.system(size: 11.5))
-                                            .foregroundStyle(.white.opacity(0.68))
-                                            .lineLimit(1)
-                                    }
-                                }
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                            .background(
-                                reduceTransparency ? Color(white: 0.16) : Color.white.opacity(0.095),
-                                in: cardShape
-                            )
-                            .overlay {
-                                cardShape.strokeBorder(Color.white.opacity(0.15), lineWidth: 0.6)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(actor.name)
-                        .accessibilityValue(entry.detail)
-                        .accessibilityIdentifier("credit-actor-\(actor.id)")
                     }
                 }
+                .scrollClipDisabled()
             }
-            .scrollClipDisabled()
-            .accessibilityIdentifier("credit-actors-rail")
         }
+        .frame(maxWidth: .infinity, alignment: centeredSingle ? .center : .leading)
+        .accessibilityIdentifier("credit-actors-rail")
+    }
+
+    private func voiceActorCard(entry: CharacterCastEntry, badgeTint: Color) -> some View {
+        let actor = entry.credit
+        let actorAvatarURL = actor.imageURL.flatMap {
+            model.bangumiRoutePolicy.imageURL($0.absoluteString) ?? $0
+        }
+        let cardShape = RoundedRectangle(cornerRadius: 17, style: .continuous)
+        return NavigationLink(value: AppRoute.credit(actor.id, false)) {
+            HStack(spacing: 11) {
+                ZStack {
+                    Color(dokiHex: "1E2430")
+                    DokiPersonAvatarView(
+                        title: actor.name,
+                        remoteURL: model.usesFixtures ? nil : actorAvatarURL,
+                        minimumShortEdge: 220,
+                        pixelLimit: 360
+                    )
+                }
+                .frame(width: 46, height: 46)
+                .clipShape(Circle())
+                .overlay {
+                    Circle().strokeBorder(badgeTint.opacity(0.32), lineWidth: 0.85)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(actor.name)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+
+                    Text(entry.compactDetail.isEmpty ? "声优 · 人物资料" : entry.compactDetail)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.white.opacity(0.66))
+                        .lineLimit(1)
+                }
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.46))
+                    .padding(.leading, 2)
+            }
+            .padding(.leading, 10)
+            .padding(.trailing, 14)
+            .padding(.vertical, 8.5)
+            .background(
+                reduceTransparency ? Color(white: 0.16) : Color.white.opacity(0.095),
+                in: cardShape
+            )
+            .overlay {
+                cardShape.strokeBorder(
+                    DokiCinemaSurfaces.specularRimGradient(hovering: false),
+                    lineWidth: 0.7
+                )
+            }
+            .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(actor.name)
+        .accessibilityValue(entry.detail)
+        .accessibilityIdentifier("credit-actor-\(actor.id)")
     }
 
     @ViewBuilder
@@ -896,7 +1134,7 @@ struct IOSCreditDetailView: View {
             Section("展示方式") {
                 ForEach(CreditWorksViewMode.allCases) { mode in
                     Button {
-                        viewMode = mode
+                        storedViewMode = mode.rawValue
                     } label: {
                         Label(mode.title, systemImage: viewMode == mode ? "checkmark" : mode.systemImage)
                     }
@@ -970,7 +1208,7 @@ struct IOSCreditDetailView: View {
                     .frame(width: buttonSide, height: buttonSide)
                     .modifier(IOSCreditFloatingGlassCircle(reduceTransparency: reduceTransparency))
 
-                if data.hasActiveFilters || data.sortMode != .newest {
+                if data.hasActiveFilters || data.sortMode != .newest || viewMode != .timeline {
                     Circle()
                         .fill(palette.badgeTint)
                         .frame(width: 9, height: 9)
@@ -1150,8 +1388,12 @@ private struct IOSCreditTimelineRow: View {
                     in: cardShape
                 )
                 .overlay {
-                    cardShape.strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6)
+                    cardShape.strokeBorder(
+                        DokiCinemaSurfaces.specularRimGradient(hovering: false),
+                        lineWidth: 0.65
+                    )
                 }
+                .shadow(color: .black.opacity(0.14), radius: 6, y: 2)
             }
             .buttonStyle(.plain)
             .simultaneousGesture(
@@ -1175,22 +1417,208 @@ private struct IOSCreditTimelineRow: View {
     }
 }
 
+// MARK: - Few-Work Widescreen Still Bokeh Stage (iPhone)
+
+private struct IOSCreditWideStillStage: View {
+    let subject: Subject
+    let wideState: WideArtworkState
+    let heroHeight: CGFloat
+    let activeMelt: Color
+    let fallbackWorks: [Subject]
+    let usesFixtures: Bool
+
+    @Environment(\.dokiReduceMotion) private var reduceMotion
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
+
+    private var wideRemoteURL: URL? {
+        guard !usesFixtures else { return nil }
+        switch wideState {
+        case .ready(let wide): return wide.fullURL
+        case .mapFallback(let url): return url
+        case .resolving, .unavailable: return nil
+        }
+    }
+
+    private var hasWideBackdrop: Bool {
+        if usesFixtures {
+            return subject.backdropAsset.flatMap(PlatformImage.dokiNamed) != nil
+        }
+        return wideRemoteURL != nil || subject.backdropAsset.flatMap(PlatformImage.dokiNamed) != nil
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            if hasWideBackdrop {
+                GeometryReader { geometry in
+                    DokiArtworkView(
+                        assetName: subject.backdropAsset,
+                        title: subject.title,
+                        accentHex: subject.accentHex,
+                        contentMode: .fill,
+                        remoteURL: wideRemoteURL,
+                        retainWhileLoading: true,
+                        pixelLimit: 1_800,
+                        animateTransition: !reduceMotion
+                    )
+                    .frame(width: geometry.size.width, height: geometry.size.height, alignment: .center)
+                    .clipped()
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: heroHeight)
+
+                // Subtle top scrim for status bar & navigation buttons
+                LinearGradient(
+                    colors: [Color.black.opacity(0.46), Color.black.opacity(0.14), .clear],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 104)
+                .frame(maxHeight: .infinity, alignment: .top)
+
+                // Progressive lower jewel-tone melt & portrait readability halo
+                LinearGradient(
+                    stops: [
+                        .init(color: activeMelt.opacity(0.92), location: 0.00),
+                        .init(color: activeMelt.opacity(0.54), location: 0.34),
+                        .init(color: Color.black.opacity(0.14), location: 0.62),
+                        .init(color: .clear, location: 0.84)
+                    ],
+                    startPoint: .bottom,
+                    endPoint: .top
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                IOSCreditTriFrameFallbackBackdrop(
+                    works: fallbackWorks.isEmpty ? [subject] : fallbackWorks,
+                    heroHeight: heroHeight,
+                    activeMelt: activeMelt,
+                    usesFixtures: usesFixtures,
+                    reduceTransparency: reduceTransparency
+                )
+            }
+        }
+        .mask {
+            LinearGradient(
+                stops: [
+                    .init(color: .black, location: 0.00),
+                    .init(color: .black, location: 0.56),
+                    .init(color: .black.opacity(0.74), location: 0.74),
+                    .init(color: .black.opacity(0.24), location: 0.89),
+                    .init(color: .clear, location: 0.99),
+                    .init(color: .clear, location: 1.00)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: heroHeight)
+        .clipped()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct IOSCreditTriFrameFallbackBackdrop: View {
+    let works: [Subject]
+    let heroHeight: CGFloat
+    let activeMelt: Color
+    let usesFixtures: Bool
+    let reduceTransparency: Bool
+
+    var body: some View {
+        let primary = works.first
+        let secondary = works.count > 1 ? works[1] : primary
+        let tertiary = works.count > 2 ? works[2] : secondary
+
+        ZStack {
+            if let primary {
+                DokiBlurredArtworkView(
+                    assetName: primary.posterAsset,
+                    title: primary.title,
+                    accentHex: primary.accentHex,
+                    remoteURL: usesFixtures ? nil : (primary.preferredHeroPosterURL ?? primary.preferredCardPosterURL),
+                    pixelLimit: 180,
+                    blurRadius: 42
+                )
+                .scaleEffect(1.22)
+                .opacity(reduceTransparency ? 0.34 : 0.62)
+            }
+
+            HStack(spacing: 18) {
+                if let secondary {
+                    collectorFrame(subject: secondary, width: 118, height: 172, angle: -9.5, opacity: 0.58)
+                        .offset(y: 16)
+                }
+                if let primary {
+                    collectorFrame(subject: primary, width: 138, height: 202, angle: -3.0, opacity: 0.82)
+                        .offset(y: -14)
+                }
+                if let tertiary {
+                    collectorFrame(subject: tertiary, width: 118, height: 172, angle: 8.0, opacity: 0.54)
+                        .offset(y: 20)
+                }
+            }
+            .offset(y: -18)
+
+            RadialGradient(
+                stops: [
+                    .init(color: activeMelt.opacity(0.62), location: 0.0),
+                    .init(color: activeMelt.opacity(0.28), location: 0.48),
+                    .init(color: .clear, location: 0.84)
+                ],
+                center: UnitPoint(x: 0.5, y: 0.72),
+                startRadius: 18,
+                endRadius: 230
+            )
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: heroHeight)
+        .clipped()
+    }
+
+    private func collectorFrame(subject: Subject, width: CGFloat, height: CGFloat, angle: Double, opacity: Double) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return DokiArtworkView(
+            assetName: subject.posterAsset,
+            title: subject.title,
+            accentHex: subject.accentHex,
+            contentMode: .fill,
+            remoteURL: usesFixtures ? nil : subject.preferredCardPosterURL,
+            retainWhileLoading: true,
+            pixelLimit: 320
+        )
+        .frame(width: width, height: height)
+        .clipShape(shape)
+        .overlay {
+            shape.strokeBorder(Color.white.opacity(0.18), lineWidth: 0.7)
+        }
+        .shadow(color: .black.opacity(0.42), radius: 18, y: 10)
+        .rotationEffect(.degrees(angle))
+        .opacity(opacity)
+    }
+}
+
 private struct IOSCreditBioSheet: View {
     @Bindable var ai: AICompanionModel
     let creditID: Int
     let character: Bool
     let name: String
+    var originalName: String? = nil
     let avatarURL: URL?
     let roleLabel: String
     let accent: Color
     let facts: [CatalogPersonDisplayFact]
     let paragraphs: [String]
     let works: [Subject]
+    var watchedCount: Int = 0
     let bangumiURL: URL?
+    var themeSubject: Subject? = nil
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dokiPureBlackDark) private var pureBlack
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
+    @State private var extractor = IOSPosterColorExtractor.shared
 
     private var entityType: AITranslationEntityType {
         character ? .characterBio : .personBio
@@ -1216,67 +1644,106 @@ private struct IOSCreditBioSheet: View {
             .filter { !$0.isEmpty }
     }
 
+    private var summaryChips: [String] {
+        var values: [String] = []
+        if !works.isEmpty {
+            values.append(character ? "登场 \(works.count) 部动画" : "参与 \(works.count) 部动画")
+        }
+        if watchedCount > 0 {
+            values.append("在追/已看 \(watchedCount) 部")
+        }
+        return values
+    }
+
     var body: some View {
         let portraitShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let palette = extractor.themePalette(for: themeSubject, scheme: .dark, pureBlack: pureBlack)
+
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     HStack(alignment: .center, spacing: 16) {
-                        DokiPersonAvatarView(
-                            title: name,
-                            remoteURL: avatarURL,
-                            minimumShortEdge: 300,
-                            pixelLimit: 480
-                        )
-                        .frame(width: 76, height: 100)
+                        ZStack {
+                            Color(dokiHex: "191E28")
+                            DokiPersonAvatarView(
+                                title: name,
+                                remoteURL: avatarURL,
+                                minimumShortEdge: 300,
+                                pixelLimit: 480
+                            )
+                        }
+                        .frame(width: 78, height: 104)
                         .clipShape(portraitShape)
                         .overlay {
-                            portraitShape.strokeBorder(IOSPalette.hairline(for: scheme), lineWidth: 0.75)
+                            portraitShape.strokeBorder(
+                                DokiCinemaSurfaces.specularRimGradient(hovering: false),
+                                lineWidth: 0.85
+                            )
                         }
+                        .shadow(color: .black.opacity(0.42), radius: 14, y: 6)
 
-                        VStack(alignment: .leading, spacing: 5) {
+                        VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 7) {
                                 Circle().fill(accent).frame(width: 6, height: 6)
                                 Text(roleLabel)
                                     .font(.caption.weight(.bold))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.white.opacity(0.68))
                             }
                             Text(name)
                                 .font(.title2.weight(.bold))
+                                .foregroundStyle(.white)
                                 .lineLimit(2)
+
+                            if !summaryChips.isEmpty {
+                                HStack(spacing: 6) {
+                                    ForEach(summaryChips, id: \.self) { chip in
+                                        Text(chip)
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(.white.opacity(0.84))
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3.5)
+                                            .background(Color.white.opacity(0.10), in: Capsule())
+                                    }
+                                }
+                            }
                         }
                         Spacer(minLength: 0)
                     }
 
                     if !facts.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
+                            HStack(spacing: 7) {
                                 ForEach(facts.prefix(6)) { fact in
-                                    Text("\(fact.label) \(fact.value)")
-                                        .font(.caption2.weight(.medium))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 5)
-                                        .background(
-                                            IOSPalette.surface(for: scheme),
-                                            in: Capsule()
-                                        )
-                                        .overlay {
-                                            Capsule().strokeBorder(IOSPalette.hairline(for: scheme), lineWidth: 0.6)
-                                        }
+                                    HStack(spacing: 4) {
+                                        Text(fact.label)
+                                            .foregroundStyle(.white.opacity(0.52))
+                                        Text(fact.value)
+                                            .foregroundStyle(.white.opacity(0.90))
+                                            .fontWeight(.medium)
+                                    }
+                                    .font(.caption2)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 9.5)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        reduceTransparency ? Color(white: 0.16) : Color.white.opacity(0.085),
+                                        in: Capsule()
+                                    )
+                                    .overlay {
+                                        Capsule().strokeBorder(Color.white.opacity(0.13), lineWidth: 0.6)
+                                    }
                                 }
                             }
                         }
                         .scrollClipDisabled()
                     }
 
-                    Divider().opacity(scheme == .dark ? 0.28 : 0.40)
+                    Divider().opacity(0.22)
 
                     if paragraphs.isEmpty {
                         Text("暂无简介")
                             .font(.callout)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.white.opacity(0.56))
                     } else {
                         VStack(alignment: .leading, spacing: 14) {
                             IOSAIMetadataTranslatePill(
@@ -1286,9 +1753,10 @@ private struct IOSCreditBioSheet: View {
                                 sourceText: fullBioText,
                                 glossary: AITranslationGlossaryBuilder.forCredit(
                                     name: name,
-                                    originalName: nil,
+                                    originalName: originalName ?? name,
                                     works: works
                                 ),
+                                onDarkCinemaSurface: true,
                                 compactLabel: "AI 翻译档案"
                             )
 
@@ -1296,14 +1764,14 @@ private struct IOSCreditBioSheet: View {
                                 Text(paragraph)
                                     .font(.system(size: 15.5))
                                     .lineSpacing(6)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.white.opacity(0.84))
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                     }
 
                     if let bangumiURL {
-                        Divider().opacity(scheme == .dark ? 0.28 : 0.40)
+                        Divider().opacity(0.22)
                         Link(destination: bangumiURL) {
                             HStack(spacing: 6) {
                                 Image(systemName: "arrow.up.right.square")
@@ -1312,24 +1780,43 @@ private struct IOSCreditBioSheet: View {
                                     .font(.caption.weight(.semibold))
                                 Spacer(minLength: 0)
                             }
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.white.opacity(0.72))
                         }
-                        .tint(.secondary)
+                        .tint(.white.opacity(0.72))
                     }
                 }
                 .padding(20)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .background(IOSPalette.background(for: scheme).ignoresSafeArea())
-            .navigationTitle(roleLabel == "登场角色" ? "角色简介" : "人物简介")
+            .background {
+                Group {
+                    if pureBlack {
+                        Color.black
+                    } else {
+                        LinearGradient(
+                            stops: [
+                                .init(color: palette.heroMelt, location: 0.0),
+                                .init(color: palette.pageMid, location: 0.48),
+                                .init(color: palette.pageDeep, location: 1.0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
+                }
+                .ignoresSafeArea()
+            }
+            .navigationTitle(character ? "角色档案" : "影人档案")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                 }
             }
         }
-        .tint(Color.primary)
+        .environment(\.colorScheme, .dark)
+        .tint(.white)
     }
 }
 #endif

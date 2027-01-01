@@ -11,7 +11,7 @@ enum MacCreditCinemaLogic {
     /// switch automatically to the representative work's 16:9 widescreen still
     /// bokeh stage (with an editorial 3-frame fallback when no still exists).
     static func usesWideStillStage(workCount: Int) -> Bool {
-        workCount > 0 && workCount < 4
+        DokiCreditStagePolicy.usesWideStillStage(workCount: workCount)
     }
 
     static func stageHeight(for viewportWidth: CGFloat, wideStillMode: Bool) -> CGFloat {
@@ -331,7 +331,7 @@ struct MacCreditDetailView: View {
             )
         }
         .sheet(isPresented: $showPortraitViewer) {
-            MacCreditPortraitViewer(
+            DokiCreditPortraitViewer(
                 title: profileTitle,
                 roleLabel: profileRoleLabel,
                 remoteURL: model.usesFixtures ? nil : avatarURL,
@@ -1593,104 +1593,6 @@ private struct MacCreditScrollChromeModifier<StandaloneAI: View>: ViewModifier {
                 }
                 .sharedBackgroundVisibility(.hidden)
             }
-    }
-}
-
-// MARK: - High-Resolution Collector Portrait Viewer
-
-struct MacCreditPortraitViewer: View {
-    let title: String
-    let roleLabel: String
-    let remoteURL: URL?
-    var themeSubject: Subject? = nil
-
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        ZStack {
-            Color(dokiHex: "0B0C0E").ignoresSafeArea()
-
-            if let themeSubject {
-                DokiBlurredArtworkView(
-                    assetName: themeSubject.posterAsset,
-                    title: themeSubject.title,
-                    accentHex: themeSubject.accentHex,
-                    remoteURL: themeSubject.preferredHeroPosterURL ?? themeSubject.preferredCardPosterURL,
-                    pixelLimit: 180,
-                    blurRadius: 48
-                )
-                .scaleEffect(1.24)
-                .opacity(0.56)
-                .ignoresSafeArea()
-            }
-
-            LinearGradient(
-                stops: [
-                    .init(color: .black.opacity(0.32), location: 0),
-                    .init(color: .black.opacity(0.60), location: 0.55),
-                    .init(color: .black.opacity(0.86), location: 1)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea()
-
-            VStack(spacing: 18) {
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                        Text(roleLabel)
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.56))
-                            .lineLimit(1)
-                    }
-                    Spacer()
-                    Button("关闭") { dismiss() }
-                        .keyboardShortcut(.cancelAction)
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                }
-
-                GeometryReader { geo in
-                    let maxH = max(240, geo.size.height)
-                    let maxW = max(180, geo.size.width)
-                    let portraitH = min(maxH, maxW * 1.36)
-                    let portraitW = portraitH / 1.36
-                    let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-
-                    ZStack {
-                        Color(dokiHex: "191E28")
-                        DokiPersonAvatarView(
-                            title: title,
-                            remoteURL: remoteURL,
-                            minimumShortEdge: 720,
-                            pixelLimit: 1_280
-                        )
-                    }
-                    .frame(width: portraitW, height: portraitH)
-                    .clipShape(shape)
-                    .overlay {
-                        shape.strokeBorder(
-                            DokiCinemaSurfaces.specularRimGradient(hovering: true),
-                            lineWidth: 1.0
-                        )
-                    }
-                    .shadow(color: .black.opacity(0.60), radius: 34, y: 18)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-
-                Text("高清人物肖像赏析 · 按 Esc 关闭")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.46))
-            }
-            .padding(24)
-        }
-        .environment(\.colorScheme, .dark)
-        .frame(minWidth: 560, idealWidth: 680, minHeight: 540, idealHeight: 680)
-        .accessibilityIdentifier("credit-portrait-viewer")
     }
 }
 

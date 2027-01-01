@@ -1,6 +1,18 @@
 # 工作记录
 
-> 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-23）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
+> 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-24）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
+
+## 2027-01-01 · IOS-CREDIT-CINEMA-PARITY-001 · iPhone 人物/角色详情页影院专刊对齐与共享肖像赏析沉淀
+
+- 需求与确认：承接 `MAC-CREDIT-CINEMA-001`，排查 iPhone 端 [`IOSCreditDetailView`](../../App/iOS/Screens/IOSDiscoveryDestinations.swift) 存在的 8 项差异并经用户确认全部落地，同时把高清肖像赏析抽至共享 `DokiUI` 供 Mac / iPhone 共用。
+- 改动（[`CinemaTypographyComponents.swift`](../../Packages/DokiUI/Sources/DokiUI/CinemaTypographyComponents.swift)、[`DokiUIMotionAndLayoutTests.swift`](../../Packages/DokiUI/Tests/DokiUITests/DokiUIMotionAndLayoutTests.swift)、[`MacCreditDetailView.swift`](../../App/macOS/Screens/MacCreditDetailView.swift)、[`IOSDiscoveryDestinations.swift`](../../App/iOS/Screens/IOSDiscoveryDestinations.swift)、[`BrowseModelTests.swift`](../../App/iOSTests/BrowseModelTests.swift)）：
+  - **共享层沉淀**：在 `DokiUI` 新增 `DokiCreditStagePolicy.usesWideStillStage(workCount:)` 与 `DokiCreditPortraitViewer`（支持 macOS / iOS / tvOS 自适应文案与关闭钮），替换 `MacCreditDetailView` 局部实现（净删 100 行重复代码）。
+  - **iPhone 端 8 项对齐升级**：① 顶栏挂载 `IOSAIToolbarButton`（`.sharedBackgroundVisibility(.hidden)`）接入 `AIPageContext.credit`；② 少作角色（1–3 部作品）自动补入目录并调用 `prepareWideArtwork` 渲染 `IOSCreditWideStillStage` 16:9 宽屏柔焦剧照舞台（无剧照退回 3 帧错位展陈），多作横屏同步切至 `.wideFullBleedCentered`；③ 肖像补柔和径向环境光晕与 `DokiCinemaSurfaces.specularRimGradient` 镜面描边，点击弹出共享 `DokiCreditPortraitViewer`；④ 主页面新增 `ViewThatFits(in: .horizontal)` 自适应居中/横滑轻透暗玻档案微标行；⑤ 配音声优卡补 `›` 引导箭头与镜面描边，竖屏单声优居中呈现；⑥ `IOSCreditBioSheet` 升级为宝石深彩主题溶色底并补作品/已看芯片、统一「阅读完整档案」文案与 `originalName` 翻译词表参数；⑦ 右下角悬浮液态玻璃球角标补齐 `viewMode != .timeline` 并用 `@AppStorage` 持久化展示模式；⑧ 编年史卡片升级镜面描边与柔阴影，补齐 `IOSCreditDarkStatusBarHost` 与顶部状态栏柔光遮罩。
+- 验证：
+  - 主机共享包测试（`python3 scripts/acceptance.py test IOS-CREDIT-CINEMA-PARITY-001 --host`）：`DokiUI` **10/10** 全绿。
+  - iOS 模拟器单测与快照（`scripts/ios-lane.sh --task IOS-CREDIT-CINEMA-PARITY-001 verify --skip-opt-in -- -only-testing:DokiiOSTests/BrowseModelTests`）：**22/22** 全绿，复验并实看少作居中微标、单/多声优卡、多作横竖屏与 `DokiCreditPortraitViewer` 快照。
+  - macOS 定向回归（`scripts/mac-lane.sh --task IOS-CREDIT-CINEMA-PARITY-001 verify --skip-opt-in -- -only-testing:DokiMacTests/DetailAndStudioSnapshotTests/testMacCreditDetailEditorialTimelineRendersInWideAndNarrowWindows -only-testing:DokiMacTests/DetailAndStudioSnapshotTests/testMacCreditFewWorkCharacterCinemaStageAndAIContext`）：**2/2** 全绿。
+  - iPhone 模拟器真实联网实测（非 fixture）：实看 6 张终图（《学生会也有洞！》→ 陸奥こまろ 16:9 宽屏剧照舞台/居中档案微标/居中声优微胶囊、点击高清肖像赏析、宝石深彩「角色档案」Sheet、富田美憂 177 部作品全幅斜海报墙及点击顶栏头像球呼出的「当前影人 · 富田美憂」AI 半屏抽屉）全部符合预期。
 
 ## 2027-01-01 · MAC-CREDIT-CINEMA-001 · macOS 人物/角色详情页常驻宝石深彩影院专刊升级
 
@@ -866,126 +878,3 @@
   - `... -only-testing:DokiiOSUITests/AICompanionWalkthroughUITests`：**3/3**（`runs/xctest-1af1434174df.json`）；模拟器浅/深色走查实看设置页 top/mid/bottom 与记忆管理页截图。
   - `scripts/mac-lane.sh build-app`：**BUILD SUCCEEDED**（共享文件 macOS 编译通过）。
   - `acceptance.py check` / `check-docs.py` / `sync-opt-in-tests.py --check` / `git diff --check` 全绿。
-
-## 2026-12-24 · IOS-AI-MENU-TIDY-001 · iOS AI 聊天顶栏菜单文字排版整理
-
-- 需求与背景：用户截图聊天顶栏菜单（看板娘 / 创意看番玩法 / 切换模型）条目有的带图标有的不带导致文字左缘错位，条目冗长（电子榨菜私人片单、模糊记忆寻番侦探、思考模式：已开启、切换模型 · DeepSeek），菜单需要滚动且观感不整洁。
-- 核心改动（[`IOSAIChatView.swift`](../../App/iOS/Screens/IOSAIChatView.swift) 的 `headerPersonaAndModelMenu`）：
-  - 所有条目统一 `Label` 图标列：看板娘选中 `checkmark`、未选 `person.crop.circle`；模型选中 `checkmark`、未选 `cpu`；子菜单标题「双人茶话会」加 `person.2` 图标，消除文字左缘错位。
-  - 文案与分组精简：双角色茶话会 → 双人茶话会（子项：单人对话 / 伙伴名）；五个创意玩法（今日追更早报 / 月度宅力报告 / 电子榨菜片单 / 片荒猜番 / 记忆寻番）收进「创意玩法」子菜单；模型 section 改「模型 · DeepSeek」，条目去掉重复 provider 前缀（Flash (V4.1) / V4 Pro）；「深度思考 · 开/关」并入模型 section，去掉独立「推理模式」section；设置保持「模型与 API 设置…」。
-  - 回调、disabled 态与 `ios-ai-model-menu` accessibility id 不变。
-- 验证结果：
-  - `scripts/ios-lane.sh --task IOS-AI-MENU-TIDY-001 verify --skip-opt-in -- -only-testing:DokiiOSTests/AICompanionIOSTests -only-testing:DokiiOSUITests/AICompanionWalkthroughUITests`：**6/6**（`runs/xctest-43fe9e1920e0.json`）。
-  - 实机走查截图 `walkthrough-screens/16-ai-chat-header-menu.png` 实看：菜单明显更短、无需滚动，图标与文字左缘对齐，模型名单行。
-  - `acceptance.py check` / `check-docs.py` / `sync-opt-in-tests.py --check` / `git diff --check` 全绿。
-
-## 2026-12-24 · IOS-AI-PERSONA-GLASS-001 · iOS AI 伴侣「角色契约」sheet 玻璃化改造
-
-- 需求与背景：用户截图角色契约页仍为系统导航栏 + `.searchable` + insetGrouped 白卡；平沢唯等角色头像为居中裁切圆形只露出躯干，副标题单行截断，与聊天/历史页风格割裂。
-- 核心改动：
-  - [`IOSAIPersonaSheet.swift`](../../App/iOS/Screens/IOSAIPersonaSheet.swift) 去掉 `NavigationStack`，改用 `IOSAIGlassStage` 透明 sheet：自定义大标题头（角色契约 + 副标题 + 玻璃关闭/新增菜单按钮）、玻璃圆角搜索框（保留 320ms 防抖 `.task(id:)`、回车搜索与清除按钮）、Section 标题/说明统一排版。
-  - 角色行：`IOSAIAvatar` 48pt 圆角方形顶部对齐（不再裁脸）、两行副标题（作品/CV/剧透盾）、当前看板娘浅主题色底与粉勾、默认标记文字化、44pt 微调按钮；保留切换、编辑、新建、导入、左滑删除（非内置）与原生自适应行高。
-  - 搜索结果行：48pt 圆角顶部对齐角色头像 + 两行名称/副标题 + 契约/切换胶囊；加载/空/失败态统一霜面状态行；提示卡改双行图标 + 文案。
-  - [`IOSAIChatView.swift`](../../App/iOS/Screens/IOSAIChatView.swift) 中 `showPersonaSheet` 加 `.presentationBackground(.clear)`；[`IOSAIComponents.swift`](../../App/iOS/Screens/IOSAIComponents.swift) 抽出 `IOSAICardTone.row(...)` 共享历史与角色两页的霜面行底色；角色契约根视图用 `.accessibilityElement(children: .contain)` 保持子控件 identifier 独立（`ios-ai-persona-sheet` / close / add-menu 不变）。
-- 验证结果：
-  - `scripts/ios-lane.sh --task IOS-AI-PERSONA-GLASS-001 verify --skip-opt-in -- -only-testing:DokiiOSTests/AICompanionIOSTests`：**3/3**（`runs/xctest-7571972e4527.json`）。
-  - `scripts/ios-lane.sh --task IOS-AI-PERSONA-GLASS-001 verify --skip-opt-in -- -only-testing:DokiiOSUITests/AICompanionWalkthroughUITests`：**3/3**（`runs/xctest-591a52953322.json`）；模拟器浅/深色走查角色契约 sheet、新增菜单、编辑器打开/取消与关闭全部通过。
-  - `acceptance.py check` / `check-docs.py` / `sync-opt-in-tests.py --check` / `git diff --check` 全绿；快照实看浅/深色 `ai-persona-sheet-*`。
-
-## 2026-12-24 · IOS-AI-HISTORY-POLISH-001 · iOS AI 伴侣「历史对话」sheet 玻璃化排版精修
-
-- 需求与背景：用户截图显示历史对话仍为系统 `.insetGrouped` 白卡列表，单行标题过度截断，与聊天页玻璃风格割裂。
-- 核心改动（[`IOSAIChatView.swift`](../../App/iOS/Screens/IOSAIChatView.swift)）：
-  - `IOSAIConversationsSheet` 去掉 `NavigationStack` / `navigationTitle`，改为 `IOSAIGlassStage` 透明 sheet（调用侧 `.presentationBackground(.clear)`）：自定义大标题头（「历史对话」+ 计数副标题 + 关闭/新建玻璃圆钮）。
-  - 列表沿用原生 `List(.insetGrouped)` 保留左滑删除与自适应高度：行首 36pt 角色头像（`IOSAIAvatar`，无解析角色时回落圆角气泡图标）、标题最多两行、相对时间一行、当前对话浅主题色圆角高亮 + 勾选；卡片底改半透明霜面（减少透明度回退不透明 `IOSPalette.surface`），不再用撑满 sheet 的大玻璃面板；空态改粉晶气泡图标 + 文案；底部加「左滑可删除对话」提示。
-  - [`AICompanionIOSTests.swift`](../../App/iOSTests/AICompanionIOSTests.swift) 新增 4 张历史 sheet 快照（浅/深色含角色头像、accessibility 大字号、空态）。
-- 验证结果：
-  - `scripts/ios-lane.sh --task IOS-AI-HISTORY-POLISH-001 verify --skip-opt-in -- -only-testing:DokiiOSTests/AICompanionIOSTests`：**3/3**（`runs/xctest-dd14436ffba1.json`）。
-  - `scripts/ios-lane.sh --task IOS-AI-HISTORY-POLISH-001 verify --skip-opt-in -- -only-testing:DokiiOSUITests/AICompanionWalkthroughUITests`：**3/3**（`runs/xctest-4559598273ec.json`）；实机浅/深色走查 sheet 透底与空态终图实看。
-  - `acceptance.py check` / `check-docs.py` / `sync-opt-in-tests.py --check` / `git diff --check` 全绿。
-
-## 2026-12-24 · IOS-AI-CHAT-GLASS-001 · iOS AI 伴侣聊天页「玻璃浮岛」视觉重设计
-
-- 需求与背景：用户反馈 iOS AI 聊天页纯白无层次、顶栏/消息/角色头像被居中圆形裁切、横向富卡片第二张被切半且卡内双胶囊按钮廉价、整体布局噪声大。确定方案：聊天改为透出当前页面的玻璃浮层，一屏只一层全屏材质 + 一张分组玻璃面板；头像改圆角方形顶部对齐；富卡片改单一面板纵向可长高行；正文不玻璃化。
-- 核心改动：
-  - 新增 `App/iOS/Screens/IOSAIComponents.swift`：`IOSAIGlassStage`（环境色垫底 + `.thinMaterial` 全屏采样当前页 + 轻对比度罩，减少透明度/纯黑回退不透明）、`IOSAIAvatar`（30/28/84pt 圆角方形、`imageAlignment: .top` 防头像裁切）、`IOSAIPanel` / `IOSAIPanelHeader` / `IOSAIPanelDivider` 统一 iOS 26 Liquid Glass 面板规则。
-  - [`IOSAIChatView.swift`](../../App/iOS/Screens/IOSAIChatView.swift)：移除 NavigationStack 原生 toolbar 与不透明底；自定义玻璃顶栏（历史 / 32pt 头像 + 角色 + 模型身份块 / 新建 + 关闭）；上下文横幅改玻璃；空态 96pt 头像 + 单一快捷提问面板；消息行去掉重复模型名、思考/工具状态去胶囊改素文字、复制/重生成收敛 44pt 图标按钮、用户气泡改主题色染色薄玻璃；输入栏改两行式玻璃浮岛（思考标签 + 模型名 + 发送/停止），移除不透明渐变底。
-  - [`IOSAIRichCards.swift`](../../App/iOS/Screens/IOSAIRichCards.swift)：删除固定宽横滑 rail，按类型成组为单一全宽玻璃面板（相关番剧 / 动画厂牌 / 角色与影人）；行可随动态字体长高，番剧行 52×76 海报 + 评分/年份/话数一行 + 单一玻璃圆形播放键，详情/想看等收进整行长按菜单与详情页；角色/影人图改 54×72 顶部对齐圆角图；片源候选/片源医生/路线图/声优羁绊/短评草稿/宅力报告统一面板语法，去掉嵌套框、小药丸与多余主题色，每面板最多一个主题色主按钮。
-  - [`IOSRootView.swift`](../../App/iOS/IOSRootView.swift)：全屏 AI 聊天由 `.fullScreenCover` 改为根 `ZStack` 最上层浮层（底层 TabView 继续渲染供材质采样；`.accessibilityElement(children: .contain)` + `.isModal` 隔离读屏，子控件保持自己的 accessibilityIdentifier），关闭后经 `onChange` 复用原 `handleModalSheetDismissed` 状态机；半屏速问 `.presentationBackground(.clear)` + `.presentationBackgroundInteraction(.enabled(upThrough: .large))`，sheet 也透出放送/详情页。
-  - [`AICompanionIOSTests.swift`](../../App/iOSTests/AICompanionIOSTests.swift)：新增 4 张玻璃重设计快照（彩色假想背景浅/深色、减少透明度、大号动态字体），既有 25 张快照全部重拍；`xcodegen generate` 同步新文件。
-- 验证结果：
-  - `scripts/ios-lane.sh --task IOS-AI-CHAT-GLASS-001 verify --skip-opt-in -- -only-testing:DokiiOSTests/AICompanionIOSTests -only-testing:DokiiOSUITests/AICompanionWalkthroughUITests`：**6/6 全绿**（`runs/xctest-acca9df4693c.json`；3 单元 + 3 实机交互 walkthrough，含半屏速问、展开全屏、历史/角色菜单、键盘输入）。
-  - 真实模拟器（iPhone 17，iOS 27.3）浅/深色 `--demo-open-ai-chat --demo-ai-sample-messages` 实看全屏浮层采样 Discover 首页、真实角色头像顶部对齐不再裁脸；walkthrough 截图实看放送/详情页半屏速问与空态终图；快照实看彩色背景浅/深色、减少透明度与 accessibility 大字号。
-  - `DokiAI` / `DokiAppCore` 逻辑与接口未改。
-
-## 2026-12-24 · AI-PET-REMOVE-001 · 按用户决定彻底移除屏幕小人（桌宠）功能
-
-- 需求与背景：用户决定不再保留软件内屏幕小人/桌宠功能，要求全仓彻底清理，同时完整保留 AI 伴侣其余全部能力（多厂商对话、角色契约与茶话会、联网寻源与片源医生、资料日语翻译与缓存、播放器截帧识屏与陪看抽屉、羁绊记忆与创意玩法）。
-- 核心改动：
-  - 删除 `App/iOS/Pet/` 全部 5 个文件（`IOSPetImportEngine.swift`、`IOSPetManagerView.swift`、`IOSPetOverlayLayer.swift`、`IOSPetRenderers.swift`、`IOSPetZipExtractor.swift`）、`Packages/DokiAI/Sources/DokiAI/AIPetModels.swift`、`scripts/embed-personal-pets.py` 及 `.local/personal-pets/`。
-  - 清理 [`project.yml`](../../project.yml)、[`AICompanionModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AICompanionModel.swift)、[`SharedAISettingsView.swift`](../../App/AppleShared/Screens/SharedAISettingsView.swift)、[`IOSAIChatView.swift`](../../App/iOS/Screens/IOSAIChatView.swift)、[`IOSRootView.swift`](../../App/iOS/IOSRootView.swift) 与 4 份测试文件内全部桌宠状态、入口与用例，重新生成 `Doki.xcodeproj`。
-- 验证结果：全仓代码/脚本 `git grep` 确认零桌宠残留；`DokiAI` **15/15**、`DokiAppCore` **248/248**、iOS `AICompanionIOSTests` + `AICompanionWalkthroughUITests`、macOS `BrowseModelTests` **13/13** 及 `acceptance.py check` / `check-docs.py` / `sync-opt-in-tests.py --check` / `git diff --check` / `local-cleanup.sh --check` 全绿。
-
-## 2026-12-24 · AI-COMPANION-QA-001 · AI 伴侣 6 阶段全量代码审计与 40+ 项真实 Bug 集中修复
-
-- 需求与背景：用户要求先对 AI 伴侣全部功能做一次完整自测与排雷修复。通过四路对抗式源码审计与针对性回归用例编写，定位并修复覆盖协议层、持久化层、iOS 界面层、播放器陪看层与屏幕小人层的 40+ 项真实缺陷。
-- 核心修复：
-  1. **`DokiAI` 协议、安全与解析（[`AIProviderClient.swift`](../../Packages/DokiAI/Sources/DokiAI/AIProviderClient.swift)、[`AIMessageModels.swift`](../../Packages/DokiAI/Sources/DokiAI/AIMessageModels.swift)、[`AIProviderCatalog.swift`](../../Packages/DokiAI/Sources/DokiAI/AIProviderCatalog.swift)、[`AISSEParser.swift`](../../Packages/DokiAI/Sources/DokiAI/AISSEParser.swift)、[`AISourceDiscoveryService.swift`](../../Packages/DokiAI/Sources/DokiAI/AISourceDiscoveryService.swift)、[`AITranslationService.swift`](../../Packages/DokiAI/Sources/DokiAI/AITranslationService.swift)、`AIPetModels.swift` [已移除]）**：
-     - DeepSeek 思考模式多轮工具调用回传 `reasoning_content` 消除 HTTP 400；Anthropic 与 Gemini 并行工具结果合并为单条 `user` 消息并补齐 Gemini `thoughtSignature` 与 `"args": null` 防 ObjC 崩溃；全协议支持纯文本模型离线 OCR 兜底及按厂商关闭思考。
-     - SSE 解析器剥离 UTF-8 BOM、支持独立 `\r`、收到 `[DONE]`/`message_stop`/`response.completed` 即刻退出防长连接挂死 60s、识别 HTTP 200 流内报错、修复无 `index` 与重复 `function.name` 拼接损坏。
-     - 加固 `AISourceURLSanitizer` SSRF 拦截（`inet_aton`/`inet_pton` 覆盖八进制/十六进制/整数 IPv4、IPv4-mapped IPv6、`fe80::`/`fc00::`、末尾点与 `*.localhost`）、先安全校验再做 GitHub raw 归一化并保留非 ASCII 编码、剥离中文标点、禁止 `customOpenAI` 对公网走明文 HTTP；修复自定义模型 ID 能力被硬置 `false` 的死代码。
-     - `AITranslationLanguageDetector` 排除中文中点 `・`（`U+30FB`）误判日语；批量分集 JSON 解析剥离代码围栏、容错数字 ID 与旁白括号并支持分块回调；桌宠分类器改词元匹配防文件夹名误污染并过滤 `._*`；Live2D 清单支持 BOM/`./`/`../`/反斜杠且严防路径穿越。
-  2. **`DokiCore` / `DokiAppCore` 状态机、SQLite 与工具（[`DokiUserDB.swift`](../../Packages/DokiCore/Sources/DokiCore/DokiUserDB.swift)、[`AICompanionModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AICompanionModel.swift)、[`AICompanionTools.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AICompanionTools.swift)、[`AppModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AppModel.swift)、[`AccountModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AccountModel.swift)）**：
-     - `DokiUserDB` 新增 `deleteAIMessage`、`rowid` 次排序防乱序及同步 `clearAllAITranslations` 消除清空译文缓存异步写读竞态；`translationCache` 标为 `@ObservationIgnored` 根除 `View.body` 状态变更警告。
-     - `retryLastMessage()` 同步清理 SQLite 孤儿消息与茶话会全部尾随气泡；茶话会第二角色失败/取消只落到自身气泡不再污染已完成的主回复；多轮历史自动剔除失败残片、合并同角色并仅在当前轮附带 Base64 截图；账号切换实时通知 AI 刷新并清理茶话会/上下文；切厂商取消在途拉模型/测连防串写；片源医生校对 `sourceAuditKey` 防读错番剧，补齐隐私开关拦截与 `playSubjectFromAI` 异步补加载分集。
-  3. **iOS 界面、播放器陪看与屏幕小人（[`IOSRootView.swift`](../../App/iOS/IOSRootView.swift)、[`SharedAISettingsView.swift`](../../App/AppleShared/Screens/SharedAISettingsView.swift)、[`IOSAIChatView.swift`](../../App/iOS/Screens/IOSAIChatView.swift)、[`IOSAIRichCards.swift`](../../App/iOS/Screens/IOSAIRichCards.swift)、[`IOSAIPersonaSheet.swift`](../../App/iOS/Screens/IOSAIPersonaSheet.swift)、[`IOSAITranslationComponents.swift`](../../App/iOS/Screens/IOSAITranslationComponents.swift)、[`IOSSubjectDetailView.swift`](../../App/iOS/Screens/IOSSubjectDetailView.swift)、[`IOSStudioProfileView.swift`](../../App/iOS/Screens/IOSStudioProfileView.swift)、[`IOSDiscoveryDestinations.swift`](../../App/iOS/Screens/IOSDiscoveryDestinations.swift)、[`IOSBroadcastView.swift`](../../App/iOS/Screens/IOSBroadcastView.swift)、[`IOSPlayerFrameBridge.swift`](../../App/iOS/Player/IOSPlayerFrameBridge.swift)、[`IOSPlayerAICompanionDrawer.swift`](../../App/iOS/Player/IOSPlayerAICompanionDrawer.swift)、[`IOSPlayerScreen.swift`](../../App/iOS/Player/IOSPlayerScreen.swift)、`IOSPetZipExtractor.swift` / `IOSPetImportEngine.swift` / `IOSPetRenderers.swift` / `IOSPetOverlayLayer.swift` [已移除]）**：
-     - `IOSRootView` 改 `PendingRootModal` 状态机根治聊天跳设置/半屏扩全屏的 UIKit 弹窗死锁与播放永久卡死；修复 Subject 卡片追番态死代码、聊天流式防劫持手动上滑、订阅队列取消即停、短评回填重启补拉番剧、羁绊记忆可点编辑与显式删除、角色卡导入延迟防丢 Alert 与编辑实时更新导出 JSON、选集翻译与 TMDB 中文兼容及不挤压错误行。
-     - 播放器截帧支持 HLS `AVPlayerItemVideoOutput` 兜底 + 8-bit SDR 色域 + `preferredTransform` 且不再误删共享 `AVPlayerItemVideoOutput`；缓存聊天缩略图告别主线程每 token 解码；抽屉草稿提升至播放器防旋屏丢失、开抽屉防自动隐藏控制栏、修补续播页 `currentEpisodeItem` 与陪看气泡防竞态。
-     - 修复 Apple Vision 单图离线抠图死代码（归一化前按真实像素透明度判断）；修复 Live2D 点击回调死循环、切包刷新、CORS 响应头与 `reduceMotion`/`facingLeft`；ZIP 解压改为流式 `compression_stream_process` 支持 0 字节 deflate 与 Shift-JIS/GB18030 文件名；序列帧切包清缓存且后台降采样；小人浮层接入键盘高度避让防遮挡输入、修复横屏越界与 `@GestureState` 防手势取消卡死。
-  4. **iPhone 17 模拟器用户视角 40 步实机交互验收与 8 项实操缺陷修复（新增 [`AICompanionWalkthroughUITests.swift`](../../App/iOSUITests/AICompanionWalkthroughUITests.swift)）**：
-     - 实际在真网与演示播放器中逐项点击设置、保存密钥、添加记忆、开关屏幕小人、戳一戳/键盘输入/展开全屏/拖拽/长按、聊天页顶栏菜单/角色契约/新建角色/历史会话、放送与详情页半屏速问→全屏展开及横屏播放器截帧/陪看切换。
-     - 现场抓出并修复 8 项静态快照难以暴露的真实缺陷：① `IOSRootView` 将小人浮层移至 `TabView` 外层 `ZStack` 修复 iOS 26 无障碍树屏蔽与 `.tint(Color.primary)` 渗漏染黑弹窗开关；② 桌宠浮层 `onAppear` 重置 `lastInteractionAt` 防切回主界面首帧误半藏，且轻点半藏态一步唤醒并直开迷你快捷对话；③ 迷你快捷卡改高对比 `.regularMaterial` 叠底防叠首页深色海报发灰、补齐 `.accessibilityElement(children: .contain)` 并将默认称呼「你」修正为自然问候「你好呀，…」；④ 放送/详情半屏速问抽屉改紧凑空态避免第二张快捷提问卡被底部输入框切半；⑤ 横屏播放器陪看抽屉收紧操作胶囊并加 `fixedSize` 消除「微吐槽：开」右缘截断；⑥ 角色编辑器「基本设定」改原生 `LabeledContent` 补齐预填「前辈」的字段标签，同步精修菜单/搜索栏换行与截断文案。
-- 验证结果：
-  - 主机包全量测试：`DokiAI` **16/16**、`DokiCore` **556/556**、`DokiAppCore` **249/249** 全绿（含新增 4 组综合回归测试）。
-  - iOS 模拟器实操与单测：`AICompanionWalkthroughUITests` **3/3**（`runs/xctest-12f6da226d9e.json`，40 步浅/深色与横屏实操全过）+ `AICompanionIOSTests` **3/3** + 终轮复验 `runs/xctest-853c1079d5e9.json` **4/4** 全绿，30 张静态快照 + 40 张实机交互截屏全部人工实看确认。
-  - macOS 回归验收（`scripts/mac-lane.sh --task AI-COMPANION-QA-001 verify --skip-opt-in -- -only-testing:DokiMacTests/BrowseModelTests`）：**13/13** 全绿（`runs/xctest-30b21a858241.json`）。
-  - 门禁：`check-docs.py`、`sync-opt-in-tests.py --check`、`git diff --check` 与 `local-cleanup.sh --check`（2996 MB / 3072 MB）全绿；待用户在实体机真网（含真实 DeepSeek API 密钥与外部桌宠包）下做最终体验验收。
-
-## 2026-12-24 · AI-COMPANION-B6-001 · AI 伴侣 iOS 收官 Batch 6：软件内可开关桌宠（屏幕小人）与 4 大外部格式导入引擎
-
-- 需求与背景：用户放行收官 Batch 6，按方案落地「仅限 Doki 软件内部活动、带明确多入口开关、全屏看番自动隐藏避让、自带零版权原创默认小精灵并支持 4 大外部格式导入（单图自动抠图 / 透明动图 / 社区像素与 Shimeji 序列帧 ZIP / Live2D `.model3.json` ZIP）」的 iOS 屏幕小人系统。
-- 核心改动：
-  1. **纯 Swift 桌宠模型与社区清单解析（`AIPetModels.swift` [已移除]、[`AICompanionModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AICompanionModel.swift)、[`DokiAITests.swift`](../../Packages/DokiAI/Tests/DokiAITests/DokiAITests.swift)、[`AICompanionModelTests.swift`](../../Packages/DokiAppCore/Tests/DokiAppCoreTests/AICompanionModelTests.swift)）**：新增 `AIPetDockMode`（`.bottomWalk` / `.sideEdge`）、`AIPetSizePreset`（精巧 58pt / 标准 74pt / 大号 92pt）、`AIPetFormat`、`AIPetMotionState`、`AIPetSpriteManifest`（支持经典 Shimeji `shime1..46` 编号、语义文件名 `idle/walk/sit/sleep/drag/cling` 与通用帧回退）、`AIPetLive2DManifest.parse`（纯 Swift 解析 `.model3.json` 相对路径、贴图、`HitAreas`、`Motions` 与内嵌 JS 运行时）、`AIPetPackage`（含内置原创 `dokiLatticeDefault`）与 `AIPetSettings`（默认关闭 `isEnabled: false`）；`AICompanionModel` 持久化配置与自定义形象列表并保护默认形象不可删、删当前激活项自动回退默认形象。
-  2. **纯 Swift 零依赖 ZIP 解压与 4 大外部导入/渲染引擎（`IOSPetZipExtractor.swift` / `IOSPetImportEngine.swift` / `IOSPetRenderers.swift` [已移除]）**：基于 Apple `Compression` 实现防路径穿越且受条数/体积上限保护的纯 Swift ZIP 解压器；`IOSPetImportEngine` 将导入包存至本机 `Application Support/DokiPets/<petID>/`，按文件类型自动分流 ① `VNGenerateForegroundInstanceMaskRequest` 单图离线前景抠图（含原透明通道保留与降级回退）② `ImageIO` 多帧 GIF/APNG/WebP（上限 320px/60 帧）③ Shimeji/像素序列帧 ZIP（小尺寸像素图 `.interpolation(.none)` 锐利渲染）④ Live2D `.model3.json` ZIP；`IOSPetRenderers` 实现原创矢量「Doki 晶格小精灵」（呼吸/眨眼/漫步/坐下/打盹 `Zzz`/拖拽/戳一戳表情）及 4 引擎渲染（Live2D 使用按需创建、关闭即释放 0 MB 内存的离线透明 `WKWebView` + 自定义 `doki-pet://` `WKURLSchemeHandler`）。
-  3. **非拦截悬浮桌宠层、原生管理页与 3 处显隐开关（`IOSPetOverlayLayer.swift` / `IOSPetManagerView.swift` [已移除]、[`SharedAISettingsView.swift`](../../App/AppleShared/Screens/SharedAISettingsView.swift)、[`IOSAIChatView.swift`](../../App/iOS/Screens/IOSAIChatView.swift)、[`IOSRootView.swift`](../../App/iOS/IOSRootView.swift)、[`AICompanionIOSTests.swift`](../../App/iOSTests/AICompanionIOSTests.swift)）**：`IOSPetOverlayLayer` 挂载在 `IOSRootView` 根 `TabView` 之上，关闭或进入播放器/选源/AI 聊天/设置/账号时返回 `EmptyView()` 零开销避让；采用 `.offset` 精准命中边界保证底层页面滑动/点击 100% 穿透无卡顿；支持底部安全区漫步循环与左右侧边 5 秒闲置半隐藏吸附、拖拽换边/换轨、轻点戳一戳反应气泡与紧凑悬浮迷你快捷对话卡（可直发消息或一键展开全屏聊天），以及长按原生 `.contextMenu`（开关 3：切换停靠/换形象/管理导入/一键隐藏）；同步落地原生 `Form` 管理页 `IOSPetManagerView`（实时试戳预览舞台 + `PhotosPicker` + `.fileImporter` + 侧滑删除），并在设置页「屏幕小人（桌宠）」（开关 1）与 AI 聊天顶部菜单（开关 2）接通显隐开关；已通过 `xcodegen generate` 同步工程。
-- 验证结果：
-  - 主机与脚本单测（`acceptance.py test AI-COMPANION-B6-001 --host`）：`DokiAI` **14/14**、`DokiAppCore` **247/247**、`DokiCore` **556/556**、`DokiPlayback` **59/59**、`DokiDanmaku` **8/8**、`DokiUI` **102/102**，总计 **986/986** 全绿。
-  - iOS 模拟器验收（`scripts/ios-lane.sh --task AI-COMPANION-B6-001 verify --skip-opt-in -- -only-testing:DokiiOSTests/AICompanionIOSTests`）：通过（`runs/xctest-ef6fd864dc66.json`），导出 30 张 fixture 终图至 `.local/artifacts/AI-COMPANION-B6-001/screens/ios-b6/`，已逐张实看桌宠管理页浅/深色、底部漫步迷你快捷对话浅/深色与侧边吸附气泡深色终图，晶格小精灵、毛玻璃浮卡、按钮对比度与安全边距全部清晰无截断。
-  - macOS 兼容性核验（`scripts/mac-lane.sh --task AI-COMPANION-B6-001 verify --skip-opt-in -- -only-testing:DokiMacTests/BrowseModelTests`）：**13/13** 全绿（`runs/xctest-4e3a50c88546.json`）。
-  - 待用户实测项：真机开启屏幕小人体验底层滑动不拦截、底部漫步与侧边 5 秒半隐藏、拖拽/戳一戳迷你快捷对话、进播放器自动隐藏退出恢复，以及从相册/文件导入单图（Vision 自动抠图）、透明 GIF、Shimeji ZIP 或 Live2D ZIP。
-
-## 2026-12-24 · AI-COMPANION-B5-001 · AI 伴侣 iOS Batch 5：播放器截帧识屏陪看抽屉与全套二次元创意玩法
-
-- 需求与背景：用户放行 Batch 5，在零破坏播放器手势/防息屏/弹幕隔离的前提下，落地「播放器内截帧识屏问看板娘、零剧透前情、陪看微吐槽气泡」以及「系列入坑路线图、声优/Staff 羁绊探测、电子榨菜私人片单、模糊记忆寻番、本地羁绊记忆、≤380 字 Bangumi 短评润色回填、每日追更早报/月度宅力报告/片荒猜番小游戏/双角色茶话会」。
-- 核心改动：
-  1. **全协议多模态看图、自动路由与新富卡片（[`AIMessageModels.swift`](../../Packages/DokiAI/Sources/DokiAI/AIMessageModels.swift)、[`AIToolAndPersonaModels.swift`](../../Packages/DokiAI/Sources/DokiAI/AIToolAndPersonaModels.swift)、[`AIProviderClient.swift`](../../Packages/DokiAI/Sources/DokiAI/AIProviderClient.swift)、[`DokiAITests.swift`](../../Packages/DokiAI/Tests/DokiAITests/DokiAITests.swift)）**：新增 `AIImageAttachment`、`AIMemoryRecord`、`AIWatchAlongCue` 与 `AIPageContext.player`；`AIProviderClient` 全量打通 DeepSeek/OpenAI 兼容（`image_url` Base64 + `deepseek-v4-pro` 自动路由至 `deepseek-flash` + 纯文本模型自动回退 OCR 文本）、OpenAI Responses（`input_image`）、Claude 5（Base64 `image` 块）与 Gemini 4（`inlineData`）；新增 4 组富卡片模型（`seriesRoadmap` / `castOverlap` / `reviewDraft` / `watchReport`）。
-  2. **本地羁绊记忆、6 项创意工具、双角色茶话会与陪看微吐槽（[`DokiUserDB.swift`](../../Packages/DokiCore/Sources/DokiCore/DokiUserDB.swift)、[`AICompanionModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AICompanionModel.swift)、[`AICompanionTools.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AICompanionTools.swift)、[`AICompanionModelTests.swift`](../../Packages/DokiAppCore/Tests/DokiAppCoreTests/AICompanionModelTests.swift)）**：`DokiUserDB` 新增按账号隔离的 `ai_memories` WAL 表；`AICompanionModel` 落地记忆 CRUD 与提示词注入、多模态发图、双角色茶话会第二角色自动接话、零剧透前情提要与脱离弹幕的 3 节点陪看微吐槽生成；`AppModelAIToolExecutor` 新增 `get_series_roadmap`、`get_cast_overlap`（纯 Swift 本地已看台账交集零幻觉）、`get_taste_recommendations`（读 `InterestProfile`）、`save_user_memory`、`draft_bangumi_review`（硬性截断 ≤380 字）与 `get_watch_report`。
-  3. **iOS 播放器陪看抽屉、Vision OCR 桥接、创意卡片与记忆管理（[`IOSPlayerFrameBridge.swift`](../../App/iOS/Player/IOSPlayerFrameBridge.swift)、[`IOSPlayerAICompanionDrawer.swift`](../../App/iOS/Player/IOSPlayerAICompanionDrawer.swift)、[`IOSPlayerScreen.swift`](../../App/iOS/Player/IOSPlayerScreen.swift)、[`IOSAIRichCards.swift`](../../App/iOS/Screens/IOSAIRichCards.swift)、[`IOSAIChatView.swift`](../../App/iOS/Screens/IOSAIChatView.swift)、[`SharedSubjectDetailView.swift`](../../App/AppleShared/Screens/SharedSubjectDetailView.swift)、[`SharedAISettingsView.swift`](../../App/AppleShared/Screens/SharedAISettingsView.swift)、[`AICompanionIOSTests.swift`](../../App/iOSTests/AICompanionIOSTests.swift)）**：新增 `IOSPlayerFrameBridge`（无弹幕净帧抓取 + ≤1024px JPEG 压缩 + Apple Vision 日/中/英离线 OCR）；播放器顶栏加入 ✨ 唤出横屏右侧深色液态玻璃抽屉 / 竖屏半屏 Sheet（含截帧识屏及发送前预览条、零剧透前情、微吐槽开关）与顶部非遮挡 `IOSPlayerWatchAlongBubble`；聊天页新增 4 组创意富卡片、`SharedCollectionEditorSheet` 短评/评分/标签一键回填、「创意看番玩法」与「双角色茶话会」菜单，设置页新增 `SharedAIMemoriesManagerView`；通过 `xcodegen generate` 同步工程。
-- 验证结果：
-  - 主机与脚本单测（`acceptance.py test AI-COMPANION-B5-001 --host`）：`DokiAI` **13/13**、`DokiAppCore` **246/246**、`DokiCore` **556/556**、`DokiPlayback` **59/59**、`DokiDanmaku` **8/8**、`DokiUI` **102/102**，总计 **984/984** 全绿。
-  - iOS 模拟器验收（`scripts/ios-lane.sh --task AI-COMPANION-B5-001 verify --skip-opt-in -- -only-testing:DokiiOSTests/AICompanionIOSTests`）：通过（`runs/xctest-98da0a65d1b1.json`），导出 25 张 fixture 终图至 `.local/artifacts/AI-COMPANION-B5-001/screens/ios-b5/`，已逐张实看系列入坑路线图/声优羁绊/Bangumi 短评草稿/茶话会浅深色终图、播放器深色液态玻璃陪看抽屉与本地羁绊记忆管理页终图，排版与对比度全部清晰无遮挡。
-  - macOS 兼容性核验（`scripts/mac-lane.sh --task AI-COMPANION-B5-001 verify --skip-opt-in -- -only-testing:DokiMacTests/BrowseModelTests`）：**13/13** 全绿（`runs/xctest-d770790f385e.json`）。
-  - 待用户实测项：真机/模拟器实播视频时打开陪看抽屉测试截帧发给 `deepseek-flash` 看图识屏、零剧透前情、微吐槽气泡、路线图/声优羁绊/短评回填与双角色茶话会，确认无明显 Bug 后放行收官 Batch 6。
-
-## 2026-12-24 · AI-COMPANION-B4-001 · AI 伴侣 iOS Batch 4：全站资料文字日语 AI 翻译与永久本地译文缓存
-
-- 需求与背景：用户放行 Batch 4，按方案聚焦 4 大资料文字区域（番剧简介/标语、整季分集标题与单集简介、角色/声优/制作人员档案、厂商/厂牌导语与社史，严守不碰字幕/弹幕/画面翻译），实现原生中文页零视觉噪音、整季单次 JSON 批量极速低价翻译与本地 SQLite 永久 0ms 缓存。
-- 核心改动：
-  1. **语种自检与术语感知翻译引擎（[`AITranslationService.swift`](../../Packages/DokiAI/Sources/DokiAI/AITranslationService.swift)、[`DokiAITests.swift`](../../Packages/DokiAI/Tests/DokiAITests/DokiAITests.swift)）**：新增 `AITranslationLanguageDetector`（基于 Unicode 假名/外文占比检测与 SHA-256 内容哈希，原生中文及含少量英文短词的中文条目恒返回 `false` 零多余控件）；新增 `AITranslationService` 支持单段资料翻译与单次最多 24 集的整季 JSON 批量分集翻译，自动注入 Bangumi 作品/角色/厂牌专有名词对照表，并强制 `thinkingEnabled: false`（DeepSeek 显式发送 `thinking: {"type": "disabled"}` 极速低价返回）。
-  2. **永久本地译文缓存与子模型编排（[`DokiUserDB.swift`](../../Packages/DokiCore/Sources/DokiCore/DokiUserDB.swift)、[`AICompanionModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AICompanionModel.swift)、[`AICompanionModelTests.swift`](../../Packages/DokiAppCore/Tests/DokiAppCoreTests/AICompanionModelTests.swift)）**：`DokiUserDB` 新增设备级 `ai_translations(entity_type, entity_id, source_hash, translated_text, updated_at)` WAL 表（跨账号共享避免重复扣费）；`AICompanionModel` 落地 0ms 同步读缓存、原文/译文一键切换、整季分集批量翻译与单集复用、断网失败保留原文并透出就近错误、可选自动翻译偏好（默认关闭）及缓存条数/体积统计与一键清空。
-  3. **iOS 4 大资料页内联落地与设置管理（[`IOSAITranslationComponents.swift`](../../App/iOS/Screens/IOSAITranslationComponents.swift)、[`IOSSubjectDetailView.swift`](../../App/iOS/Screens/IOSSubjectDetailView.swift)、[`IOSDiscoveryDestinations.swift`](../../App/iOS/Screens/IOSDiscoveryDestinations.swift)、[`IOSStudioProfileView.swift`](../../App/iOS/Screens/IOSStudioProfileView.swift)、[`SharedAISettingsView.swift`](../../App/AppleShared/Screens/SharedAISettingsView.swift)、[`AICompanionIOSTests.swift`](../../App/iOSTests/AICompanionIOSTests.swift)）**：新增轻玻璃内联 `IOSAIMetadataTranslatePill` 与 `IOSAISeasonEpisodesTranslatePill` 并接入番剧详情与简介 Sheet、选集轨与全部选集 Sheet、角色/声优/制作人员详情与简介 Sheet、厂牌殿堂与社史 Bio Sheet；设置页新增「资料日语翻译」分区（自动翻译开关 + 缓存大小 + 清空确认）；通过 `xcodegen generate` 同步工程。
-- 验证结果：
-  - 主机与脚本单测（`acceptance.py test AI-COMPANION-B4-001 --host`）：`DokiAI` **12/12**、`DokiAppCore` **245/245**、`DokiCore` **556/556**、`DokiPlayback` **59/59**、`DokiDanmaku` **8/8**、`DokiUI` **102/102**，总计 **982/982** 全绿。
-  - iOS 模拟器验收（`scripts/ios-lane.sh --task AI-COMPANION-B4-001 verify --skip-opt-in -- -only-testing:DokiiOSTests/AICompanionIOSTests`）：通过（`runs/xctest-f669ee97eed9.json`），导出 21 张 fixture 终图至 `.local/artifacts/AI-COMPANION-B4-001/screens/ios-b4/`，已逐张实看浅/深色下已译切回原文胶囊、整季分集批量翻译胶囊、未译日文社史胶囊与断网报错保留原文+就近重试终图，全部排版清晰无重叠。
-  - macOS 兼容性核验（`scripts/mac-lane.sh --task AI-COMPANION-B4-001 verify --skip-opt-in -- -only-testing:DokiMacTests/BrowseModelTests`）：**13/13** 全绿（`runs/xctest-3d8815e69252.json`）。
-  - 待用户实测项：使用 DeepSeek 真网测试日文番剧简介、整季日文分集名、日文角色/声优/厂牌档案的翻译速度、专有名词准确度、重开 App 0ms 秒显缓存及断网重试行为，确认无明显 Bug 后再开启 Batch 5。

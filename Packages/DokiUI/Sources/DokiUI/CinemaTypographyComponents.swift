@@ -1048,3 +1048,201 @@ public struct DokiSubjectPosterViewer: View {
         #endif
     }
 }
+
+// MARK: - Shared Person / Character Stage Policy & Portrait Viewer
+
+public enum DokiCreditStagePolicy {
+    /// Few-work credits (typically anime characters with 1–3 appearances) look
+    /// repetitive as a 12-tile poster wall; route them to the representative
+    /// work's 16:9 widescreen still stage (with a 3-frame collector fallback).
+    public static func usesWideStillStage(workCount: Int) -> Bool {
+        workCount > 0 && workCount < 4
+    }
+}
+
+/// Shared high-resolution collector portrait artwork viewer for Person and
+/// Character monographs across macOS, iOS, and tvOS.
+public struct DokiCreditPortraitViewer: View {
+    public let title: String
+    public let roleLabel: String
+    public let remoteURL: URL?
+    public var themeSubject: Subject?
+
+    @Environment(\.dismiss) private var dismiss
+
+    public init(
+        title: String,
+        roleLabel: String,
+        remoteURL: URL?,
+        themeSubject: Subject? = nil
+    ) {
+        self.title = title
+        self.roleLabel = roleLabel
+        self.remoteURL = remoteURL
+        self.themeSubject = themeSubject
+    }
+
+    public var body: some View {
+        ZStack {
+            Color(dokiHex: "0B0C0E").ignoresSafeArea()
+
+            if let themeSubject {
+                DokiBlurredArtworkView(
+                    assetName: themeSubject.posterAsset,
+                    title: themeSubject.title,
+                    accentHex: themeSubject.accentHex,
+                    remoteURL: themeSubject.preferredHeroPosterURL ?? themeSubject.preferredCardPosterURL,
+                    pixelLimit: 180,
+                    blurRadius: 48
+                )
+                .scaleEffect(1.24)
+                .opacity(0.56)
+                .ignoresSafeArea()
+            }
+
+            LinearGradient(
+                stops: [
+                    .init(color: .black.opacity(0.32), location: 0),
+                    .init(color: .black.opacity(0.60), location: 0.55),
+                    .init(color: .black.opacity(0.86), location: 1)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+
+            VStack(spacing: 18) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .font(.system(size: headerTitleSize, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text(roleLabel)
+                            .font(headerSubtitleFont)
+                            .foregroundStyle(.white.opacity(0.56))
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    closeButton
+                }
+
+                GeometryReader { geo in
+                    let maxH = max(220, geo.size.height)
+                    let maxW = max(160, geo.size.width)
+                    let portraitH = min(maxH, maxW * 1.36)
+                    let portraitW = portraitH / 1.36
+                    let shape = RoundedRectangle(cornerRadius: portraitCornerRadius, style: .continuous)
+
+                    ZStack {
+                        Color(dokiHex: "191E28")
+                        DokiPersonAvatarView(
+                            title: title,
+                            remoteURL: remoteURL,
+                            minimumShortEdge: 720,
+                            pixelLimit: 1_280
+                        )
+                    }
+                    .frame(width: portraitW, height: portraitH)
+                    .clipShape(shape)
+                    .overlay {
+                        shape.strokeBorder(
+                            DokiCinemaSurfaces.specularRimGradient(hovering: true),
+                            lineWidth: 1.0
+                        )
+                    }
+                    .shadow(color: .black.opacity(0.60), radius: 34, y: 18)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+
+                Text(footerHint)
+                    .font(.system(size: footerFontSize, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.46))
+            }
+            .padding(outerPadding)
+        }
+        .environment(\.colorScheme, .dark)
+        #if os(macOS)
+        .frame(minWidth: 560, idealWidth: 680, minHeight: 540, idealHeight: 680)
+        #endif
+        .accessibilityIdentifier("credit-portrait-viewer")
+    }
+
+    private var headerTitleSize: CGFloat {
+        #if os(tvOS)
+        32
+        #else
+        16
+        #endif
+    }
+
+    private var headerSubtitleFont: Font {
+        #if os(tvOS)
+        .system(size: 20)
+        #else
+        .caption
+        #endif
+    }
+
+    private var portraitCornerRadius: CGFloat {
+        #if os(tvOS)
+        24
+        #else
+        20
+        #endif
+    }
+
+    private var footerFontSize: CGFloat {
+        #if os(tvOS)
+        18
+        #else
+        11
+        #endif
+    }
+
+    private var outerPadding: CGFloat {
+        #if os(tvOS)
+        48
+        #else
+        24
+        #endif
+    }
+
+    private var footerHint: String {
+        #if os(macOS)
+        "高清人物肖像赏析 · 按 Esc 关闭"
+        #elseif os(tvOS)
+        "高清人物肖像赏析 · 按返回键关闭"
+        #else
+        "高清人物肖像赏析 · 点击右上角或下滑关闭"
+        #endif
+    }
+
+    @ViewBuilder
+    private var closeButton: some View {
+        #if os(tvOS)
+        Button("关闭") {
+            dismiss()
+        }
+        .accessibilityLabel("关闭肖像赏析")
+        #else
+        Button {
+            dismiss()
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(.white.opacity(0.14), in: Circle())
+                .overlay {
+                    Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.6)
+                }
+        }
+        .buttonStyle(.plain)
+        #if os(macOS)
+        .keyboardShortcut(.cancelAction)
+        #endif
+        .accessibilityLabel("关闭肖像赏析")
+        #endif
+    }
+}
