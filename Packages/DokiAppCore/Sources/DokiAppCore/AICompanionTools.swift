@@ -3234,7 +3234,8 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             case .subject(_, let title, _, _, _, _, _, _, _),
                  .player(_, let title, _, _, _, _, _):
                 return "聊《\(title)》时记住"
-            case .studio(_, _, let name, _):
+            case .studio(_, _, let name, _),
+                 .credit(_, _, let name, _, _):
                 return "聊「\(name)」时记住"
             default:
                 return "聊天中记住"
@@ -4523,6 +4524,22 @@ public extension AppModel {
             personID: entity.bangumiID > 0 ? entity.bangumiID : nil,
             name: entity.displayName,
             workCount: 0
+        )
+    }
+
+    func aiPageContext(
+        forCreditID creditID: Int,
+        isCharacter: Bool,
+        name: String,
+        workCount: Int,
+        watchedCount: Int
+    ) -> AIPageContext {
+        .credit(
+            id: creditID,
+            isCharacter: isCharacter,
+            name: name,
+            workCount: workCount,
+            watchedCount: watchedCount
         )
     }
 

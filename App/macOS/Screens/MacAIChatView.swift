@@ -649,6 +649,7 @@ struct MacAIChatView: View {
             switch ctx {
             case .subject(_, let title, _, _, _, _, _, _, _): return title
             case .studio(_, _, let name, _): return name
+            case .credit(_, _, let name, _, _): return name
             case .broadcast(_, let dateLabel, _): return "\(dateLabel)放送日程"
             case .player(_, let subjectTitle, _, let episodeLabel, _, _, _):
                 return "\(subjectTitle) · \(episodeLabel)"
@@ -793,6 +794,7 @@ struct MacAIChatView: View {
         switch ctx {
         case .subject: "当前作品"
         case .studio: "当前厂牌"
+        case .credit(_, let isCharacter, _, _, _): isCharacter ? "当前角色" : "当前影人"
         case .broadcast: "当前放送"
         case .player: "正在播放"
         }
@@ -802,6 +804,7 @@ struct MacAIChatView: View {
         switch ctx {
         case .subject: "tv"
         case .studio: "building.2.fill"
+        case .credit(_, let isCharacter, _, _, _): isCharacter ? "sparkles.rectangle.stack.fill" : "person.crop.circle.fill"
         case .broadcast: "calendar.badge.clock"
         case .player: "play.rectangle.fill"
         }

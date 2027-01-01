@@ -2240,7 +2240,7 @@ public final class AICompanionModel {
             return (subjectID, episodeLabel, true)
         case .subject(let id, _, _, _, _, _, _, _, _):
             return (id, nil, false)
-        case .studio, .broadcast:
+        case .studio, .credit, .broadcast:
             return (nil, nil, false)
         }
     }
@@ -2254,6 +2254,8 @@ public final class AICompanionModel {
             return "关于《\(title)》"
         case .studio(_, _, let name, _):
             return "关于厂牌 · \(name)"
+        case .credit(_, let isCharacter, let name, _, _):
+            return "关于\(isCharacter ? "角色" : "影人") · \(name)"
         case .broadcast(_, let dateLabel, _):
             return "\(dateLabel)放送"
         }

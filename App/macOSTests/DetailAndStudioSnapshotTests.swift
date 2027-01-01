@@ -3,6 +3,7 @@ import SwiftUI
 import XCTest
 @testable import DokiMac
 import DokiCore
+import DokiAI
 import DokiUI
 import DokiAppCore
 
@@ -1917,7 +1918,7 @@ final class DetailAndStudioSnapshotTests: XCTestCase {
 
             let view = NSHostingView(
                 rootView: NavigationStack {
-                    MacCreditDetailView(model: model, creditID: 2064, character: false, seededData: seeded)
+                    MacCreditDetailView(model: model, creditID: 2064, character: false, seededData: seeded, overrideViewMode: .timeline)
                 }
                 .frame(width: size.width, height: size.height)
                 .tint(DokiTheme.accent)
@@ -1936,6 +1937,128 @@ final class DetailAndStudioSnapshotTests: XCTestCase {
             let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
             let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
             attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+
+    @MainActor
+    func testMacCreditFewWorkCharacterCinemaStageAndAIContext() async throws {
+        // 1. Pure layout & stage routing invariants
+        XCTAssertTrue(MacCreditCinemaLogic.usesWideStillStage(workCount: 1))
+        XCTAssertTrue(MacCreditCinemaLogic.usesWideStillStage(workCount: 2))
+        XCTAssertTrue(MacCreditCinemaLogic.usesWideStillStage(workCount: 3))
+        XCTAssertFalse(MacCreditCinemaLogic.usesWideStillStage(workCount: 4))
+        XCTAssertFalse(MacCreditCinemaLogic.usesWideStillStage(workCount: 0))
+
+        let wideH = MacCreditCinemaLogic.stageHeight(for: 1320, wideStillMode: true)
+        let collageH = MacCreditCinemaLogic.stageHeight(for: 1320, wideStillMode: false)
+        XCTAssertGreaterThanOrEqual(wideH, 310)
+        XCTAssertGreaterThanOrEqual(collageH, wideH)
+        XCTAssertGreaterThanOrEqual(MacCreditCinemaLogic.portraitTopPadding(for: wideH), 106)
+
+        let ctx = AIPageContext.credit(id: 12345, isCharacter: true, name: "陆奥こまろ", workCount: 2, watchedCount: 1)
+        XCTAssertEqual(ctx.badgeTitle, "角色 · 陆奥こまろ")
+        XCTAssertEqual(ctx.badgeSubtitle(allowingProgress: true), "登场 2 部作品 · 在追/已看 1 部")
+        XCTAssertEqual(ctx.badgeSubtitle(allowingProgress: false), "登场 2 部作品")
+        XCTAssertTrue(ctx.promptSummary(allowingProgress: true).contains("登场角色专刊「陆奥こまろ」"))
+        XCTAssertFalse(ctx.promptSummary(allowingProgress: false).contains("在追/已看"))
+
+        // 2. Render few-work character monograph (wide still bokeh stage + centered glass cast pill + chronicle)
+        let suiteName = "com.doki.mac.credit-character.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let model = AppModel(defaults: defaults)
+        model.usesFixtures = true
+
+        let pool = model.library.subjects
+        XCTAssertGreaterThanOrEqual(pool.count, 2)
+
+        let seeded = CreditDetailModel()
+        seeded.detail = CatalogPersonDetail(
+            id: 145678,
+            name: "陆奥こまろ",
+            summary: "学生会庶务。努力活着的女孩。拿手科目是数学，喜欢的食物是红豆面包，喜欢的花是蒲公英。很不会待人处世，几乎没有朋友。",
+            type: 1,
+            career: [],
+            infobox: [
+                CatalogPersonInfoBox(key: "生日", value: .string("11月18日")),
+                CatalogPersonInfoBox(key: "血型", value: .string("O")),
+                CatalogPersonInfoBox(key: "身高", value: .string("131cm"))
+            ]
+        )
+        seeded.hasCastMetadata = true
+        seeded.voiceActors = [
+            CharacterCastEntry(
+                credit: CatalogCredit(id: 24912, name: "富田美憂", relation: "声优")
+            )
+        ]
+
+        let dates = ["2026-04-05", "2024-09-20"]
+        let titles = ["学生会也有洞!", "学生会也有洞! 动画CM"]
+        for idx in 0..<2 {
+            let base = pool[idx % pool.count]
+            let sid = "mac-komaro-\(idx + 1)"
+            let s = Subject(
+                id: sid,
+                bgmSubjectId: 95000 + idx,
+                title: titles[idx],
+                originalTitle: base.originalTitle,
+                tagline: base.tagline,
+                synopsis: base.synopsis,
+                year: idx == 0 ? 2026 : 2024,
+                season: "2026年4月",
+                genres: ["日常", "喜剧"],
+                posterAsset: base.posterAsset,
+                backdropAsset: base.backdropAsset,
+                accentHex: "#D96A88",
+                rating: idx == 0 ? 7.8 : 6.7,
+                totalEpisodes: idx == 0 ? 12 : 1,
+                weekday: 6,
+                broadcastTime: "23:30",
+                followState: idx == 0 ? .watching : .planned,
+                updateState: .available,
+                isSeasonPick: false,
+                airDate: dates[idx]
+            )
+            seeded.works.append(s)
+            seeded.rolesBySubjectID[sid] = ["主角"]
+            if idx == 0 { model.followOverrides[sid] = .watching }
+        }
+
+        for (mode, suffix) in [(CreditWorksViewMode.timeline, "timeline"), (.grid, "grid")] {
+            let size = NSSize(width: 1360, height: 900)
+            let window = NSWindow(
+                contentRect: NSRect(origin: .zero, size: size),
+                styleMask: [.titled, .fullSizeContentView],
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.titlebarAppearsTransparent = true
+            window.titleVisibility = .hidden
+            window.appearance = NSAppearance(named: .darkAqua)
+
+            let view = NSHostingView(
+                rootView: NavigationStack {
+                    MacCreditDetailView(model: model, creditID: 145678, character: true, seededData: seeded, overrideViewMode: mode)
+                }
+                .frame(width: size.width, height: size.height)
+                .tint(DokiTheme.accent)
+            )
+            window.contentView = view
+            window.orderBack(nil)
+            defer { window.close() }
+
+            try await Task.sleep(for: .milliseconds(350))
+            view.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
+            attachment.name = "mac-credit-character-wide-stage-\(suffix)"
             attachment.lifetime = .keepAlways
             add(attachment)
         }

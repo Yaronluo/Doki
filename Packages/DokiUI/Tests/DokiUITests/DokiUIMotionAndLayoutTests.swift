@@ -58,7 +58,7 @@ struct DokiUIMotionAndLayoutTests {
         let spacing: CGFloat = 12
         let pitch = tileHeight + spacing
         let cycleHeight = pitch * CGFloat(DokiCreditCollageMotion.tilesPerCycle)
-        let styles: [DokiCreditCollageBackdrop.LayoutStyle] = [.fullBleedCentered, .wideRightFeathered]
+        let styles: [DokiCreditCollageBackdrop.LayoutStyle] = [.fullBleedCentered, .wideFullBleedCentered, .wideRightFeathered]
 
         for style in styles {
             for col in 0..<5 {

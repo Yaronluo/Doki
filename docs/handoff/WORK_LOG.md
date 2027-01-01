@@ -2,6 +2,18 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-23）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2027-01-01 · MAC-CREDIT-CINEMA-001 · macOS 人物/角色详情页常驻宝石深彩影院专刊升级
+
+- 需求与确认：用户对比映匣 macOS 端人物详情页反馈 Doki 现有版本过于普通（浅白底板脱离影院体系、右上角小块发灰斜海报墙、传统百科表单排布与大白框声优卡、正文中段粉色分段工具栏割裂）；双方确认方案与三项取舍：① 少作角色（1–3 部作品）自动切换代表作 16:9 宽屏剧照光学柔焦舞台，避免少作海报墙重复穿帮；② 视图/排序/筛选全部收进右下角 macOS 26 原生液态玻璃圆形菜单球；③ 一并补齐点击肖像高清赏析与顶栏看板娘 `⌘J` 人物/角色上下文。
+- 改动（[`CreditCollageBackdrop.swift`](../../Packages/DokiUI/Sources/DokiUI/CreditCollageBackdrop.swift)、[`DokiUIMotionAndLayoutTests.swift`](../../Packages/DokiUI/Tests/DokiUITests/DokiUIMotionAndLayoutTests.swift)、[`AIToolAndPersonaModels.swift`](../../Packages/DokiAI/Sources/DokiAI/AIToolAndPersonaModels.swift)、[`AICompanionModel.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AICompanionModel.swift)、[`AICompanionTools.swift`](../../Packages/DokiAppCore/Sources/DokiAppCore/AICompanionTools.swift)、[`MacCreditDetailView.swift`](../../App/macOS/Screens/MacCreditDetailView.swift)、[`MacSecondaryPages.swift`](../../App/macOS/Screens/MacSecondaryPages.swift)、[`MacRootView.swift`](../../App/macOS/MacRootView.swift)、[`MacAIChatView.swift`](../../App/macOS/Screens/MacAIChatView.swift)、[`MacAIContextPickerSheet.swift`](../../App/macOS/Screens/MacAIContextPickerSheet.swift)、[`IOSAIChatView.swift`](../../App/iOS/Screens/IOSAIChatView.swift)、[`IOSAIContextPickerSheet.swift`](../../App/iOS/Screens/IOSAIContextPickerSheet.swift)、[`DetailAndStudioSnapshotTests.swift`](../../App/macOSTests/DetailAndStudioSnapshotTests.swift)）：
+  - **共享层**：`DokiCreditCollageBackdrop` 新增 `.wideFullBleedCentered` 5–6 列宽屏全幅倾斜海报瀑布墙样式（纯 alpha 底部羽化、顶栏微暗遮罩与居中肖像径向光晕）；`AIPageContext` 新增 `.credit(id:isCharacter:name:workCount:watchedCount:)` 分支，打通角色/影人横幅、隐私进度开关、话题分隔条、定制快捷提问与 Mac/iOS 聊天横幅展示。
+  - **macOS 影人/角色专刊重构**：将 `MacCreditDetailView` 独立迁出至 `MacCreditDetailView.swift` 并纳入 `MacDetailPane.isShowingCinemaBackdrop` 白名单，实现常驻宝石深彩溶色与 macOS 26 侧栏透色；多作（≥ 4 部）呈递全幅倾斜动态海报瀑布墙，少作（1–3 部）自动写入目录并调用 `prepareWideArtwork` 经 `MacHeroBackdropRenderer` 渲染 16:9 宽屏光学柔焦剧照舞台（无剧照退回 3 帧错位展陈）；中轴肖像卡叠加柔和径向环境光晕消化白底二次元立绘，支持点击弹出 `MacCreditPortraitViewer` 高清赏析；居中轻透档案微标、680pt 舒适宽简介、居中暗玻声优微胶囊（`MacCreditActorGlassPill`）、黄金栏宽电影编年史（无框 BGM 口碑 + 在追/已看圆点）与少作自动居中洁净镜面海报墙；`MacCreditBioSheet` 同步升级暗彩典藏档案风；控件全部收进右下角 `.menuStyle(.button)` + `MacCinemaCircleGlassModifier` 48pt 液态玻璃圆球，顶栏挂载透明羽化 `MacCreditScrollChromeModifier` 与 `MacAIToolbarButton`（同步发布 `.dokiMacSetVisibleAIContext` 支持 `⌘J`）。
+- 验证：
+  - 主机共享包测试（`python3 scripts/acceptance.py test MAC-CREDIT-CINEMA-001 --host`）：`DokiAI` **41/41**、`DokiAppCore` **320/320**、`DokiUI` **9/9** 全绿。
+  - macOS 单元与双态快照（`scripts/mac-lane.sh --task MAC-CREDIT-CINEMA-001 verify --skip-opt-in ...`）：**29/29** 全绿（覆盖 `MacCreditCinemaLogic`、`AIPageContext.credit`、宽/窄窗多作编年史、少作角色宽屏剧照编年史/海报墙及暗彩简介 Sheet）。
+  - iOS 编译与定向单测（`scripts/ios-lane.sh --task MAC-CREDIT-CINEMA-001 verify --skip-opt-in -- -only-testing:DokiiOSTests/IOSDesignSystemTests`）：**26/26** 全绿。
+  - `cua-driver` 后台真实联网实测（Debug `Doki.app`，非 fixture，浅色系统外观）：实看少作角色页（《学生会也有洞！》→ 陸奥こまろ 宽屏剧照舞台/侧栏透色/居中声优微胶囊/高清肖像赏析）与多作声优页（富田美憂 177 部作品全幅倾斜海报瀑布墙/编年史与海报墙切换/右下角液态玻璃圆球/顶栏看板娘 `.credit` 影人上下文悬浮抽屉）5 张真实终图全部符合预期。
+
 ## 2027-01-01 · THREE-PLATFORM-CINEMA-PARITY-001 · 三端影院排印、视觉材质与交互能力共享沉淀与全量同步
 
 - 需求与诊断：用户对比 macOS 与 iPhone 首页截图反馈 Mac 端 Hero 元信息排印与口碑样式更新后 iPhone 端未同步，要求全面排查近期仅改动单端/两端的改动并将可共享的 10 项全部抽至共享层同步到 Mac / iPhone / Apple TV 三端。

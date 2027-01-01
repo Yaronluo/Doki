@@ -17,6 +17,8 @@ public enum DokiCreditCollageMotion {
         switch style {
         case .fullBleedCentered:
             speeds = [-10.5, 8.4, -9.6, 8.8]
+        case .wideFullBleedCentered:
+            speeds = [-9.4, 7.8, -8.8, 7.4, -8.2, 7.0]
         case .wideRightFeathered:
             speeds = [-9.2, 7.6, -8.5, 7.2, -8.0]
         }
@@ -30,6 +32,13 @@ public enum DokiCreditCollageMotion {
             case 0: return -34
             case 1: return 14
             default: return -58
+            }
+        case .wideFullBleedCentered:
+            switch abs(column) % 4 {
+            case 0: return -40
+            case 1: return 18
+            case 2: return -64
+            default: return 8
             }
         case .wideRightFeathered:
             return (column % 2 == 0) ? -28 : 26
@@ -67,6 +76,7 @@ public enum DokiCreditCollageMotion {
 public struct DokiCreditCollageBackdrop: View {
     public enum LayoutStyle: Sendable {
         case fullBleedCentered
+        case wideFullBleedCentered
         case wideRightFeathered
     }
 
@@ -156,6 +166,8 @@ public struct DokiCreditCollageBackdrop: View {
         switch style {
         case .fullBleedCentered:
             return (darkCanvas ? 0.94 : 0.72) * countScale
+        case .wideFullBleedCentered:
+            return (darkCanvas ? 0.94 : 0.74) * countScale
         case .wideRightFeathered:
             return (darkCanvas ? 0.80 : 0.56) * countScale
         }
@@ -171,6 +183,19 @@ public struct DokiCreditCollageBackdrop: View {
                     .init(color: .white.opacity(0.90), location: 0.42),
                     .init(color: .white.opacity(0.50), location: 0.64),
                     .init(color: .white.opacity(0.12), location: 0.82),
+                    .init(color: .clear, location: 0.96),
+                    .init(color: .clear, location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        case .wideFullBleedCentered:
+            LinearGradient(
+                stops: [
+                    .init(color: .white.opacity(0.96), location: 0.0),
+                    .init(color: .white.opacity(0.92), location: 0.46),
+                    .init(color: .white.opacity(0.60), location: 0.66),
+                    .init(color: .white.opacity(0.16), location: 0.84),
                     .init(color: .clear, location: 0.96),
                     .init(color: .clear, location: 1.0)
                 ],
@@ -237,6 +262,29 @@ public struct DokiCreditCollageBackdrop: View {
                     endRadius: min(width, height) * 0.48
                 )
             }
+        case .wideFullBleedCentered:
+            ZStack {
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.black.opacity(0.28), location: 0.0),
+                        .init(color: Color.black.opacity(0.08), location: 0.14),
+                        .init(color: .clear, location: 0.28)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+
+                RadialGradient(
+                    stops: [
+                        .init(color: baseColor.opacity(0.58), location: 0.0),
+                        .init(color: baseColor.opacity(0.28), location: 0.42),
+                        .init(color: .clear, location: 0.78)
+                    ],
+                    center: UnitPoint(x: 0.5, y: 0.76),
+                    startRadius: 24,
+                    endRadius: max(min(width, height) * 0.74, 240)
+                )
+            }
         case .wideRightFeathered:
             // Pure transparent fade on the left reading zone (no bottom opaque bar)
             EmptyView()
@@ -298,7 +346,11 @@ private struct DokiDriftingCollageTrack: View {
 
     @ViewBuilder
     private func columnsContent(elapsed: TimeInterval) -> some View {
-        let columnCount = style == .fullBleedCentered ? 4 : (width >= 1400 ? 5 : 4)
+        let columnCount: Int = switch style {
+        case .fullBleedCentered: 4
+        case .wideFullBleedCentered: width >= 1260 ? 6 : (width >= 900 ? 5 : 4)
+        case .wideRightFeathered: width >= 1400 ? 5 : 4
+        }
         let cycleCount = DokiCreditCollageMotion.tilesPerCycle
         let renderedRows = DokiCreditCollageMotion.renderedTilesPerColumn
         let spacing: CGFloat = style == .fullBleedCentered ? 11 : 14
@@ -306,6 +358,8 @@ private struct DokiDriftingCollageTrack: View {
             switch style {
             case .fullBleedCentered:
                 return max(124, width * 0.36)
+            case .wideFullBleedCentered:
+                return max(168, min(250, (width * 1.18) / CGFloat(columnCount)))
             case .wideRightFeathered:
                 return max(140, min(230, width * 0.165))
             }
@@ -345,8 +399,8 @@ private struct DokiDriftingCollageTrack: View {
         .frame(width: width, height: height, alignment: .top)
         .rotationEffect(.degrees(angle), anchor: .center)
         .offset(
-            x: style == .fullBleedCentered ? 0 : width * 0.28,
-            y: style == .fullBleedCentered ? -18 : -18
+            x: style == .wideRightFeathered ? width * 0.28 : 0,
+            y: style == .wideFullBleedCentered ? -24 : -18
         )
     }
 

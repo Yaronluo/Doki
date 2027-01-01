@@ -928,6 +928,7 @@ struct IOSAIContextPickerSheet: View {
         switch ctx {
         case .subject(_, let title, _, _, _, _, _, _, _): return title
         case .studio(_, _, let name, _): return name
+        case .credit(_, _, let name, _, _): return name
         case .broadcast(_, let dateLabel, _): return "\(dateLabel)放送日程"
         case .player(_, let subjectTitle, _, let episodeLabel, _, _, _):
             return "\(subjectTitle) · \(episodeLabel)"

@@ -527,6 +527,7 @@ public enum AIPageContext: Sendable, Equatable, Hashable {
         watchedEpisodeCount: Int? = nil
     )
     case studio(curatedID: String?, personID: Int?, name: String, workCount: Int)
+    case credit(id: Int, isCharacter: Bool, name: String, workCount: Int, watchedCount: Int = 0)
     case broadcast(weekday: Int, dateLabel: String, watchingCount: Int)
     case player(
         subjectID: String,
@@ -550,6 +551,8 @@ public enum AIPageContext: Sendable, Equatable, Hashable {
             return "对话关联《\(title)》"
         case .studio(_, _, let name, _):
             return "厂牌 · \(name)"
+        case .credit(_, let isCharacter, let name, _, _):
+            return "\(isCharacter ? "角色" : "影人") · \(name)"
         case .broadcast(_, let dateLabel, _):
             return "放送 · \(dateLabel)"
         case .player(_, let subjectTitle, _, let epLabel, _, _, _):
@@ -592,6 +595,18 @@ public enum AIPageContext: Sendable, Equatable, Hashable {
             return parts.joined(separator: " · ")
         case .studio(_, _, _, let count):
             return count > 0 ? "已关联厂牌 · 收录 \(count) 部作品" : "已关联当前动画厂牌"
+        case .credit(_, let isCharacter, _, let count, let watchedCount):
+            var parts: [String] = []
+            if count > 0 {
+                parts.append(isCharacter ? "登场 \(count) 部作品" : "参与 \(count) 部作品")
+            }
+            if allowingProgress, watchedCount > 0 {
+                parts.append("在追/已看 \(watchedCount) 部")
+            }
+            if parts.isEmpty {
+                return isCharacter ? "已关联当前登场角色" : "已关联当前声优/创作者"
+            }
+            return parts.joined(separator: " · ")
         case .broadcast(_, _, let watchingCount):
             if !allowingProgress {
                 return "已关联放送日程 · 已关闭进度读取"
@@ -631,6 +646,17 @@ public enum AIPageContext: Sendable, Equatable, Hashable {
             return [
                 "\(name) 最具代表性的必看神作有哪些？",
                 "聊聊 \(name) 的画风与演出特色吧"
+            ]
+        case .credit(_, let isCharacter, let name, _, _):
+            if isCharacter {
+                return [
+                    "聊聊角色「\(name)」的性格魅力与名场面吧",
+                    "「\(name)」的配音声优还有哪些代表角色？"
+                ]
+            }
+            return [
+                "\(name) 最具代表性的角色或动画作品有哪些？",
+                "结合我看过的番剧，盘点一下与 \(name) 的羁绊吧"
             ]
         case .broadcast(_, let dateLabel, _):
             return [
@@ -681,6 +707,12 @@ public enum AIPageContext: Sendable, Equatable, Hashable {
             return parts.joined()
         case .studio(let curatedID, let personID, let name, let workCount):
             return "用户当前正在浏览动画厂牌殿堂「\(name)」（收录 \(workCount) 部作品，curatedID: \(curatedID ?? "无")，personID: \(personID.map(String.init) ?? "无")）。"
+        case .credit(let id, let isCharacter, let name, let workCount, let watchedCount):
+            let kind = isCharacter ? "登场角色" : "声优/制作人员"
+            if allowingProgress && watchedCount > 0 {
+                return "用户当前正在浏览\(kind)专刊「\(name)」（Bangumi ID: \(id)，关联 \(workCount) 部动画，用户在追/已看 \(watchedCount) 部）。"
+            }
+            return "用户当前正在浏览\(kind)专刊「\(name)」（Bangumi ID: \(id)，关联 \(workCount) 部动画）。"
         case .broadcast(let weekday, let dateLabel, let watchingCount):
             if allowingProgress {
                 return "用户当前正在浏览放送页「\(dateLabel)」（星期 \(weekday)，用户在追当日更新 \(watchingCount) 部）。"

@@ -337,6 +337,7 @@
 		DA4372B15D982593D84D7A50 /* TVWallNavigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD6162831576E86705B91CD8 /* TVWallNavigation.swift */; };
 		DAA392255E766802655A078C /* MacProfileView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B67FC0768FBC5B4E4604043D /* MacProfileView.swift */; };
 		DADBFFF85F0736530315927F /* MacPlayerDanmakuDrawer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C871A095F5EBEB42F4FC452A /* MacPlayerDanmakuDrawer.swift */; };
+		DAFA3A0332FF54180F06232C /* MacCreditDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61F7A4271185A815FCA34A00 /* MacCreditDetailView.swift */; };
 		DB33DABDEE070B2A605B8342 /* DanmakuSmokeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23FF05E79CF763C28C679D00 /* DanmakuSmokeUITests.swift */; };
 		DBE4F315EE0144AC5DB84D81 /* TVDiscoverCurationCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82F704D3BC62E844B8533BBA /* TVDiscoverCurationCards.swift */; };
 		DD13206ACC7C568591785CCB /* MacPlaybackHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 273E9215251563C7B10D3E76 /* MacPlaybackHistoryView.swift */; };
@@ -601,6 +602,7 @@
 		6062A612554DE2E9493690CE /* SharedAIPlatformBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedAIPlatformBridge.swift; sourceTree = "<group>"; };
 		61356DFA471B95FE1FF9D56E /* BangumiAccessUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BangumiAccessUITests.swift; sourceTree = "<group>"; };
 		615F328287BA828990CDF096 /* MacPlayerSourceController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPlayerSourceController.swift; sourceTree = "<group>"; };
+		61F7A4271185A815FCA34A00 /* MacCreditDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacCreditDetailView.swift; sourceTree = "<group>"; };
 		630CCDCAA5D312D620EEF1BC /* SharedSubjectDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedSubjectDetailView.swift; sourceTree = "<group>"; };
 		63357B39498B8BC792FAC849 /* DokiAiringWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DokiAiringWidget.swift; sourceTree = "<group>"; };
 		63B0F85F911D2E7B2D1B2ABB /* DiscoveryUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiscoveryUITests.swift; sourceTree = "<group>"; };
@@ -1441,6 +1443,7 @@
 				0A1E6B5C0175277294915E80 /* MacCalendarView.swift */,
 				7B5CB386DB75A86DB4A00A62 /* MacCatalogInspector.swift */,
 				24DFCA501371510D05B5109B /* MacCatalogView.swift */,
+				61F7A4271185A815FCA34A00 /* MacCreditDetailView.swift */,
 				7911289A110C274AB55D0E60 /* MacDiscoverCards.swift */,
 				CB30D419181A21FF2D1969B4 /* MacDiscoverView.swift */,
 				273E9215251563C7B10D3E76 /* MacPlaybackHistoryView.swift */,
@@ -2111,6 +2114,7 @@
 				752BDACA3856889FD42C8CAE /* MacCalendarView.swift in Sources */,
 				1ADBCCA9679DAF71E1F6C36D /* MacCatalogInspector.swift in Sources */,
 				2F3ADDD75D5F886592F5B455 /* MacCatalogView.swift in Sources */,
+				DAFA3A0332FF54180F06232C /* MacCreditDetailView.swift in Sources */,
 				4BD9180D73F7EE65C0B078CA /* MacDanmakuOverlayView.swift in Sources */,
 				432F32A37AD60C42F2A47F55 /* MacDebugTour.swift in Sources */,
 				B4DFE53C2256DF57985A3138 /* MacDesignTokens.swift in Sources */,

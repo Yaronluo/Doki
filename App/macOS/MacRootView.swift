@@ -1114,6 +1114,9 @@ private struct MacDetailPane: View {
         if case .subject = activeTopRoute {
             return true
         }
+        if case .credit = activeTopRoute {
+            return true
+        }
         return false
     }
 
