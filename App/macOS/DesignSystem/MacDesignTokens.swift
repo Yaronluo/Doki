@@ -127,8 +127,12 @@ enum MacMotion {
     /// Pushed detail / secondary page entrance curve (remedies macOS NavigationStack instant swap).
     static let page: Animation = .timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.28)
 
-    /// Fast cross-fade when switching top-level sidebar tabs in `MacDetailPane`.
-    static let tabCrossfade: Animation = .easeOut(duration: 0.16)
+    /// Instant-response GPU cross-fade when switching top-level sidebar tabs in `MacDetailPane`.
+    static let tabCrossfadeDuration: Double = 0.16
+    static let tabCrossfade: Animation = .easeOut(duration: tabCrossfadeDuration)
+
+    /// Fluid cross-section sliding pill & SF Symbol transition inside `MacSidebarView`.
+    static let sidebarSelection: Animation = .spring(duration: 0.24, bounce: 0.04)
 
     static var isAutomatedCapture: Bool {
         #if DEBUG
@@ -852,11 +856,26 @@ extension View {
     }
 }
 
+private struct DokiMacTabActiveKey: EnvironmentKey {
+    static let defaultValue: Bool = true
+}
+
+extension EnvironmentValues {
+    /// Indicates whether a kept-alive top-level macOS sidebar tab is currently active.
+    /// Inactive tabs suppress window toolbar items, `.searchable`, keyboard shortcuts,
+    /// and `.backgroundExtensionEffect()` while preserving scroll position & view state.
+    var dokiMacTabActive: Bool {
+        get { self[DokiMacTabActiveKey.self] }
+        set { self[DokiMacTabActiveKey.self] = newValue }
+    }
+}
+
 private struct MacImmersiveScrollChromeModifier: ViewModifier {
     let title: String
     let threshold: CGFloat
     let onChange: ((Bool) -> Void)?
     @Environment(\.dokiReduceMotion) private var reduceMotion
+    @Environment(\.dokiMacTabActive) private var isTabActive
     @State private var isScrolledPastHeader = false
 
     func body(content: Content) -> some View {
@@ -878,10 +897,15 @@ private struct MacImmersiveScrollChromeModifier: ViewModifier {
                     onChange?(scrolled)
                 }
             }
-            .navigationTitle(isScrolledPastHeader ? title : "")
-            .toolbarBackground(isScrolledPastHeader ? .visible : .hidden, for: .windowToolbar)
             .scrollEdgeEffectStyle(.soft, for: .top)
             .scrollEdgeEffectHidden(!isScrolledPastHeader, for: .top)
+            .background {
+                if isTabActive {
+                    Color.clear
+                        .navigationTitle(isScrolledPastHeader ? title : "")
+                        .toolbarBackground(isScrolledPastHeader ? .visible : .hidden, for: .windowToolbar)
+                }
+            }
     }
 }
 

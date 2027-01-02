@@ -448,6 +448,8 @@ struct MacSidebarView: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
+    @Environment(\.dokiReduceMotion) private var reduceMotion
+    @Namespace private var selectionPillNamespace
 
     static func personaDisplayName(for persona: AIPersona) -> String {
         let trimmed = persona.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -458,63 +460,79 @@ struct MacSidebarView: View {
         Self.personaDisplayName(for: aiPersona)
     }
 
+    private var activeSelectionDestination: MacSidebarDestination {
+        MacSidebarDestination.resolve(selectedTab: selectedTab, isShowingMainChat: isAIChatSelected)
+    }
+
+    private func sectionHeader(_ title: String, topPadding: CGFloat = 14) -> some View {
+        Text(title)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 10)
+            .padding(.top, topPadding)
+            .padding(.bottom, 5)
+            .accessibilityAddTraits(.isHeader)
+    }
+
     var body: some View {
-        List {
-            Section("浏览") {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 2) {
+                sectionHeader("浏览", topPadding: 6)
                 ForEach(MacRootView.macBrowseTabs, id: \.self) { tab in
                     MacSidebarNavRow(
                         tab: tab,
                         isSelected: !isAIChatSelected && selectedTab == tab,
+                        selectionNamespace: selectionPillNamespace,
                         action: {
                             if isAIChatSelected || tab != selectedTab {
                                 onSelect(tab)
                             }
                         }
                     )
-                    .listRowInsets(EdgeInsets(top: 1.5, leading: 6, bottom: 1.5, trailing: 6))
-                    .listRowBackground(Color.clear)
                     .accessibilityIdentifier("mac-sidebar-\(tab.rawValue)")
                 }
-            }
-            if let onSelectAIChat {
-                Section("助手") {
+
+                if let onSelectAIChat {
+                    sectionHeader("助手")
                     MacSidebarAINavRow(
                         persona: aiPersona,
                         displayName: personaDisplayName,
                         isSelected: isAIChatSelected,
                         isStreaming: isAIStreaming,
+                        selectionNamespace: selectionPillNamespace,
                         action: onSelectAIChat
                     )
-                    .listRowInsets(EdgeInsets(top: 1.5, leading: 6, bottom: 1.5, trailing: 6))
-                    .listRowBackground(Color.clear)
                     .accessibilityIdentifier("mac-sidebar-ai")
                 }
-            }
-            Section("个人") {
+
+                sectionHeader("个人")
                 MacSidebarNavRow(
                     tab: .profile,
                     isSelected: !isAIChatSelected && selectedTab == .profile,
+                    selectionNamespace: selectionPillNamespace,
                     action: {
                         if isAIChatSelected || selectedTab != .profile {
                             onSelect(.profile)
                         }
                     }
                 )
-                .listRowInsets(EdgeInsets(top: 1.5, leading: 6, bottom: 1.5, trailing: 6))
-                .listRowBackground(Color.clear)
                 .accessibilityIdentifier("mac-sidebar-profile")
-            }
-            if let schedule, !schedule.items.isEmpty, let onOpenSubject {
-                Section(schedule.sectionTitle) {
-                    ForEach(schedule.items) { item in
-                        MacSidebarTonightRow(item: item) {
-                            onOpenSubject(item.id)
+
+                if let schedule, !schedule.items.isEmpty, let onOpenSubject {
+                    sectionHeader(schedule.sectionTitle, topPadding: 18)
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(schedule.items) { item in
+                            MacSidebarTonightRow(item: item) {
+                                onOpenSubject(item.id)
+                            }
                         }
                     }
                 }
             }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 12)
+            .animation(reduceMotion ? nil : MacMotion.sidebarSelection, value: activeSelectionDestination)
         }
-        .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let footer, let onTapAccount {
                 MacSidebarAccountCapsule(
@@ -541,12 +559,13 @@ private struct MacSidebarNavButtonStyle: ButtonStyle {
     }
 }
 
-/// Refined sidebar navigation row: neutral gray glass selection pill (never pink
-/// even when the window is focused), hierarchical SF Symbol depth, and tailored
-/// SF Symbol hover micro-animations that respect Reduce Motion.
+/// Refined sidebar navigation row: cross-section sliding neutral gray glass
+/// selection pill (`matchedGeometryEffect`), hierarchical SF Symbol depth, and
+/// tailored SF Symbol hover micro-animations that respect Reduce Motion.
 private struct MacSidebarNavRow: View {
     let tab: AppTab
     let isSelected: Bool
+    let selectionNamespace: Namespace.ID
     let action: () -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -562,19 +581,18 @@ private struct MacSidebarNavRow: View {
         MacRootView.macSidebarSystemImage(for: tab, selected: isSelected)
     }
 
-    private var pillFill: Color {
-        if isSelected {
-            return Color.primary.opacity(scheme == .dark ? 0.165 : 0.115)
-        }
-        if hovering {
-            return Color.primary.opacity(scheme == .dark ? 0.085 : 0.055)
-        }
-        return .clear
+    private var selectedPillFill: Color {
+        Color.primary.opacity(scheme == .dark ? 0.165 : 0.115)
     }
 
-    private var pillStroke: Color {
-        guard isSelected else { return .clear }
-        return scheme == .dark ? Color.white.opacity(0.13) : Color.primary.opacity(0.08)
+    private var selectedPillStroke: Color {
+        scheme == .dark ? Color.white.opacity(0.13) : Color.primary.opacity(0.08)
+    }
+
+    private var hoverPillFill: Color {
+        hovering && !isSelected
+            ? Color.primary.opacity(scheme == .dark ? 0.085 : 0.055)
+            : .clear
     }
 
     private var iconForeground: Color {
@@ -608,9 +626,21 @@ private struct MacSidebarNavRow: View {
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 6.5)
-            .background(pillFill, in: shape)
-            .overlay {
-                shape.strokeBorder(pillStroke, lineWidth: 0.6)
+            .background {
+                ZStack {
+                    shape.fill(hoverPillFill)
+                    if isSelected {
+                        shape
+                            .fill(selectedPillFill)
+                            .overlay {
+                                shape.strokeBorder(selectedPillStroke, lineWidth: 0.6)
+                            }
+                            .matchedGeometryEffect(
+                                id: "doki-mac-sidebar-selection-pill",
+                                in: selectionNamespace
+                            )
+                    }
+                }
             }
             .contentShape(shape)
         }
@@ -673,6 +703,7 @@ private struct MacSidebarAINavRow: View {
     let displayName: String
     let isSelected: Bool
     let isStreaming: Bool
+    let selectionNamespace: Namespace.ID
     let action: () -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -680,19 +711,18 @@ private struct MacSidebarAINavRow: View {
     @State private var hovering = false
     @State private var hoverTick = 0
 
-    private var pillFill: Color {
-        if isSelected {
-            return Color.primary.opacity(scheme == .dark ? 0.165 : 0.115)
-        }
-        if hovering {
-            return Color.primary.opacity(scheme == .dark ? 0.085 : 0.055)
-        }
-        return .clear
+    private var selectedPillFill: Color {
+        Color.primary.opacity(scheme == .dark ? 0.165 : 0.115)
     }
 
-    private var pillStroke: Color {
-        guard isSelected else { return .clear }
-        return scheme == .dark ? Color.white.opacity(0.13) : Color.primary.opacity(0.08)
+    private var selectedPillStroke: Color {
+        scheme == .dark ? Color.white.opacity(0.13) : Color.primary.opacity(0.08)
+    }
+
+    private var hoverPillFill: Color {
+        hovering && !isSelected
+            ? Color.primary.opacity(scheme == .dark ? 0.085 : 0.055)
+            : .clear
     }
 
     var body: some View {
@@ -721,8 +751,8 @@ private struct MacSidebarAINavRow: View {
                                         lineWidth: 0.75
                                     )
                             }
-                            .shadow(color: .black.opacity(hovering ? 0.20 : 0.08), radius: hovering ? 4 : 2, y: 1)
-                            .scaleEffect(hovering && !reduceMotion ? 1.10 : 1.0)
+                            .shadow(color: .black.opacity(hovering || isSelected ? 0.20 : 0.08), radius: hovering || isSelected ? 4 : 2, y: 1)
+                            .scaleEffect(reduceMotion ? 1.0 : (hovering ? 1.10 : (isSelected ? 1.04 : 1.0)))
                             .rotationEffect(.degrees(hovering && !reduceMotion ? -6 : 0))
                     }
                 }
@@ -743,9 +773,21 @@ private struct MacSidebarAINavRow: View {
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 6.5)
-            .background(pillFill, in: shape)
-            .overlay {
-                shape.strokeBorder(pillStroke, lineWidth: 0.6)
+            .background {
+                ZStack {
+                    shape.fill(hoverPillFill)
+                    if isSelected {
+                        shape
+                            .fill(selectedPillFill)
+                            .overlay {
+                                shape.strokeBorder(selectedPillStroke, lineWidth: 0.6)
+                            }
+                            .matchedGeometryEffect(
+                                id: "doki-mac-sidebar-selection-pill",
+                                in: selectionNamespace
+                            )
+                    }
+                }
             }
             .contentShape(shape)
         }
@@ -1055,6 +1097,260 @@ private struct MacLifecycleObserver: View {
     }
 }
 
+enum MacSidebarDestination: Equatable, Hashable, CaseIterable, Sendable {
+    case discover
+    case catalog
+    case calendar
+    case search
+    case profile
+    case aiChat
+
+    static func resolve(selectedTab: AppTab, isShowingMainChat: Bool) -> MacSidebarDestination {
+        if isShowingMainChat {
+            return .aiChat
+        }
+        switch selectedTab {
+        case .discover, .settings: return .discover
+        case .catalog: return .catalog
+        case .calendar: return .calendar
+        case .search: return .search
+        case .library, .profile: return .profile
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class MacTabCrossfadeState {
+    private(set) var displayedDestination: MacSidebarDestination
+    /// Lazily mounted destinations kept alive inside the single `NavigationStack`
+    /// so returning to any visited tab is instant with zero skeleton flash.
+    private(set) var visitedDestinations: Set<MacSidebarDestination>
+    private(set) var transitionSequence: Int = 0
+    private(set) var isCrossfading: Bool = false
+    /// Fallback fade-in opacity used when a live AppKit layer is unavailable.
+    var incomingOpacity: Double = 1.0
+
+    @ObservationIgnored private var fadeStartTask: Task<Void, Never>?
+    @ObservationIgnored private var cleanupTask: Task<Void, Never>?
+    @ObservationIgnored private let fadeDurationSeconds: Double
+
+    init(
+        initial: MacSidebarDestination,
+        fadeDurationSeconds: Double = MacMotion.tabCrossfadeDuration
+    ) {
+        self.displayedDestination = initial
+        self.visitedDestinations = [initial]
+        self.fadeDurationSeconds = fadeDurationSeconds
+    }
+
+    func transition(
+        to destination: MacSidebarDestination,
+        reduceMotion: Bool,
+        beginGPUCrossfade: (_ duration: Double) -> Bool,
+        clearTransition: @escaping @MainActor () -> Void
+    ) {
+        guard destination != displayedDestination else { return }
+
+        fadeStartTask?.cancel()
+        cleanupTask?.cancel()
+        fadeStartTask = nil
+        cleanupTask = nil
+        transitionSequence &+= 1
+        let sequence = transitionSequence
+        visitedDestinations.insert(destination)
+
+        var instantTransaction = Transaction()
+        instantTransaction.disablesAnimations = true
+
+        if reduceMotion {
+            clearTransition()
+            isCrossfading = false
+            incomingOpacity = 1.0
+            withTransaction(instantTransaction) {
+                displayedDestination = destination
+            }
+            return
+        }
+
+        let duration = fadeDurationSeconds
+        // Attach a zero-CPU-cost Core Animation `CATransition(.fade)` to the detail
+        // split container layer BEFORE swapping `displayedDestination`. WindowServer
+        // cross-dissolves the previous GPU texture directly into the kept-alive new
+        // page on the very next vsync frame (< 0.1ms main-thread overhead).
+        if beginGPUCrossfade(duration) {
+            isCrossfading = true
+            incomingOpacity = 1.0
+            withTransaction(instantTransaction) {
+                displayedDestination = destination
+            }
+
+            let cleanupDelayNanos = UInt64((duration + 0.04) * 1_000_000_000)
+            cleanupTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: cleanupDelayNanos)
+                guard let self, !Task.isCancelled, self.transitionSequence == sequence else { return }
+                self.finishTransition(sequence: sequence, clearTransition: clearTransition)
+            }
+        } else {
+            // Headless / offscreen fallback: fade the incoming page in cleanly.
+            clearTransition()
+            isCrossfading = true
+            incomingOpacity = 0.0
+            withTransaction(instantTransaction) {
+                displayedDestination = destination
+            }
+
+            fadeStartTask = Task { @MainActor [weak self] in
+                await Task.yield()
+                guard let self, !Task.isCancelled, self.transitionSequence == sequence else { return }
+                withAnimation(.easeOut(duration: duration)) {
+                    self.incomingOpacity = 1.0
+                }
+            }
+
+            let cleanupDelayNanos = UInt64((duration + 0.04) * 1_000_000_000)
+            cleanupTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: cleanupDelayNanos)
+                guard let self, !Task.isCancelled, self.transitionSequence == sequence else { return }
+                self.finishTransition(sequence: sequence, clearTransition: clearTransition)
+            }
+        }
+    }
+
+    func finishTransition(sequence: Int, clearTransition: @MainActor () -> Void) {
+        guard sequence == transitionSequence else { return }
+        clearTransition()
+        isCrossfading = false
+        incomingOpacity = 1.0
+        fadeStartTask = nil
+        cleanupTask = nil
+    }
+
+    func cancelAll(clearTransition: @MainActor () -> Void) {
+        fadeStartTask?.cancel()
+        cleanupTask?.cancel()
+        fadeStartTask = nil
+        cleanupTask = nil
+        clearTransition()
+        isCrossfading = false
+        incomingOpacity = 1.0
+    }
+}
+
+/// Zero-copy GPU `CATransition(.fade)` bridge for `MacDetailPane` crossfades.
+/// Attaches a compositor-thread dissolve directly to the `NSSplitView` detail
+/// container layer (keeping `NSToolbar` and sidebar rows untouched) with < 0.1ms
+/// main-thread cost and zero bitmap allocation.
+@MainActor
+final class MacTabCrossfadeOverlayController {
+    static let transitionKey = kCATransition
+
+    weak var hostView: MacTabCrossfadeHostNSView?
+    private weak var lastAnimatedLayer: CALayer?
+
+    var hasActiveTransition: Bool {
+        lastAnimatedLayer?.animation(forKey: Self.transitionKey) != nil
+    }
+
+    /// Only bind views attached to a live `NSWindow` so SwiftUI's unattached
+    /// `NavigationSplitView` measurement clones can never clobber the active
+    /// detail-pane anchor.
+    func register(_ view: MacTabCrossfadeHostNSView) {
+        if view.window != nil {
+            hostView = view
+        } else if hostView == nil {
+            hostView = view
+        }
+    }
+
+    func unregister(_ view: MacTabCrossfadeHostNSView) {
+        if hostView === view {
+            hostView = nil
+        }
+    }
+
+    @discardableResult
+    func beginGPUCrossfade(duration: Double) -> Bool {
+        guard let anchor = hostView,
+              anchor.window != nil,
+              let target = anchor.resolveCaptureTarget()
+        else {
+            return false
+        }
+        target.wantsLayer = true
+        guard let layer = target.layer else { return false }
+
+        let transition = CATransition()
+        transition.type = .fade
+        transition.duration = duration
+        transition.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        transition.isRemovedOnCompletion = true
+        layer.add(transition, forKey: Self.transitionKey)
+        lastAnimatedLayer = layer
+        return true
+    }
+
+    func clearTransition() {
+        lastAnimatedLayer?.removeAnimation(forKey: Self.transitionKey)
+        lastAnimatedLayer = nil
+    }
+}
+
+@MainActor
+final class MacTabCrossfadeHostNSView: NSView {
+    weak var controller: MacTabCrossfadeOverlayController?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            controller?.register(self)
+        } else {
+            controller?.unregister(self)
+        }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    func resolveCaptureTarget() -> NSView? {
+        var current: NSView? = self
+        while let view = current {
+            if view.superview is NSSplitView {
+                return view
+            }
+            current = view.superview
+        }
+        return window?.contentView ?? superview
+    }
+}
+
+private struct MacTabCrossfadeOverlay: NSViewRepresentable {
+    let controller: MacTabCrossfadeOverlayController
+
+    func makeNSView(context: Context) -> MacTabCrossfadeHostNSView {
+        let view = MacTabCrossfadeHostNSView(frame: .zero)
+        view.controller = controller
+        controller.register(view)
+        return view
+    }
+
+    func updateNSView(_ nsView: MacTabCrossfadeHostNSView, context: Context) {
+        nsView.controller = controller
+        controller.register(nsView)
+    }
+}
+
 private struct MacDetailPane: View {
     @Bindable var model: AppModel
     @Bindable var aiHost: MacAICompanionHostState
@@ -1066,6 +1362,33 @@ private struct MacDetailPane: View {
     @State private var detailSize: CGSize = CGSize(width: 1200, height: 780)
     @State private var hasMeasuredDetailSize = false
     @State private var detailSizeDebounceTask: Task<Void, Never>?
+    @State private var crossfade: MacTabCrossfadeState
+    @State private var crossfadeOverlay = MacTabCrossfadeOverlayController()
+
+    init(
+        model: AppModel,
+        aiHost: MacAICompanionHostState,
+        onToggleAIContext: @escaping @MainActor (AIPageContext) -> Void
+    ) {
+        self.model = model
+        self.aiHost = aiHost
+        self.onToggleAIContext = onToggleAIContext
+        self._crossfade = State(
+            initialValue: MacTabCrossfadeState(
+                initial: MacSidebarDestination.resolve(
+                    selectedTab: model.selectedTab,
+                    isShowingMainChat: aiHost.isShowingMainChat
+                )
+            )
+        )
+    }
+
+    private var targetDestination: MacSidebarDestination {
+        MacSidebarDestination.resolve(
+            selectedTab: model.selectedTab,
+            isShowingMainChat: aiHost.isShowingMainChat
+        )
+    }
 
     private var activeTab: AppTab {
         switch model.selectedTab {
@@ -1101,26 +1424,23 @@ private struct MacDetailPane: View {
         }
     }
 
-    private var activeTopRoute: AppRoute? {
-        if aiHost.isShowingMainChat {
-            return aiHost.mainChatPath.last
-        }
-        switch activeTab {
+    private var displayedTopRoute: AppRoute? {
+        switch crossfade.displayedDestination {
+        case .aiChat: return aiHost.mainChatPath.last
         case .discover: return model.discoverPath.last
         case .catalog: return model.catalogPath.last
         case .calendar: return model.calendarPath.last
         case .search: return model.searchPath.last
-        case .library, .profile: return model.profilePath.last
-        case .settings: return nil
+        case .profile: return model.profilePath.last
         }
     }
 
     private var isShowingCinemaBackdrop: Bool {
-        if !aiHost.isShowingMainChat && activeTab == .discover && model.discoverPath.isEmpty {
+        if crossfade.displayedDestination == .discover && model.discoverPath.isEmpty {
             return true
         }
-        guard let activeTopRoute else { return false }
-        switch activeTopRoute {
+        guard let displayedTopRoute else { return false }
+        switch displayedTopRoute {
         case .subject, .credit, .discoveryStudio, .studioPerson:
             return true
         default:
@@ -1128,53 +1448,106 @@ private struct MacDetailPane: View {
         }
     }
 
-    var body: some View {
-        Group {
-            if aiHost.isShowingMainChat {
-                NavigationStack(path: $aiHost.mainChatPath) {
-                    MacAIChatView(
-                        model: model,
-                        isContextDrawer: false,
-                        onNavigateRoute: routeFromMainAI
-                    )
-                    .navigationTitle("")
-                    .sharedBrowseDestinations(model: model)
+    private var activePathBinding: Binding<[AppRoute]> {
+        Binding(
+            get: {
+                switch crossfade.displayedDestination {
+                case .aiChat: aiHost.mainChatPath
+                case .discover: model.discoverPath
+                case .catalog: model.catalogPath
+                case .calendar: model.calendarPath
+                case .search: model.searchPath
+                case .profile: model.profilePath
                 }
-            } else {
-                switch activeTab {
-                case .discover:
-                    NavigationStack(path: $model.discoverPath) {
-                        MacDiscoverView(model: model, viewportSize: detailSize)
-                            .sharedBrowseDestinations(model: model)
-                    }
-                case .catalog:
-                    NavigationStack(path: $model.catalogPath) {
-                        MacCatalogView(model: model, viewportSize: detailSize)
-                            .sharedBrowseDestinations(model: model)
-                    }
-                case .calendar:
-                    NavigationStack(path: $model.calendarPath) {
-                        MacCalendarView(model: model, viewportSize: detailSize)
-                            .sharedBrowseDestinations(model: model)
-                    }
-                case .search:
-                    NavigationStack(path: $model.searchPath) {
-                        MacSearchView(model: model, viewportSize: detailSize)
-                            .sharedBrowseDestinations(model: model)
-                    }
-                case .library, .profile:
-                    NavigationStack(path: $model.profilePath) {
-                        MacProfileView(model: model, viewportSize: detailSize)
-                            .sharedBrowseDestinations(model: model)
-                    }
-                case .settings:
-                    Color.clear
+            },
+            set: { newValue in
+                switch crossfade.displayedDestination {
+                case .aiChat: aiHost.mainChatPath = newValue
+                case .discover: model.discoverPath = newValue
+                case .catalog: model.catalogPath = newValue
+                case .calendar: model.calendarPath = newValue
+                case .search: model.searchPath = newValue
+                case .profile: model.profilePath = newValue
                 }
             }
+        )
+    }
+
+    @ViewBuilder
+    private func keptAliveTabSlot<Content: View>(
+        for destination: MacSidebarDestination,
+        displayed: MacSidebarDestination,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let isActive = displayed == destination
+        content()
+            .environment(\.dokiMacTabActive, isActive)
+            .opacity(isActive ? crossfade.incomingOpacity : 0)
+            .allowsHitTesting(isActive)
+            .accessibilityHidden(!isActive)
+            .zIndex(isActive ? 1 : 0)
+    }
+
+    var body: some View {
+        let visited = crossfade.visitedDestinations
+        let displayed = crossfade.displayedDestination
+        NavigationStack(path: activePathBinding) {
+            // Explicit static `if` branches (NOT `ForEach(allCases)`) so SwiftUI's
+            // `@Observable` tracking always mounts newly visited tabs under Swift 6 `-O`.
+            ZStack {
+                if visited.contains(.discover) {
+                    keptAliveTabSlot(for: .discover, displayed: displayed) {
+                        MacDiscoverView(model: model, viewportSize: detailSize)
+                    }
+                }
+                if visited.contains(.catalog) {
+                    keptAliveTabSlot(for: .catalog, displayed: displayed) {
+                        MacCatalogView(model: model, viewportSize: detailSize)
+                    }
+                }
+                if visited.contains(.calendar) {
+                    keptAliveTabSlot(for: .calendar, displayed: displayed) {
+                        MacCalendarView(model: model, viewportSize: detailSize)
+                    }
+                }
+                if visited.contains(.search) {
+                    keptAliveTabSlot(for: .search, displayed: displayed) {
+                        MacSearchView(model: model, viewportSize: detailSize)
+                    }
+                }
+                if visited.contains(.profile) {
+                    keptAliveTabSlot(for: .profile, displayed: displayed) {
+                        MacProfileView(model: model, viewportSize: detailSize)
+                    }
+                }
+                if visited.contains(.aiChat) {
+                    keptAliveTabSlot(for: .aiChat, displayed: displayed) {
+                        MacAIChatView(
+                            model: model,
+                            isContextDrawer: false,
+                            onNavigateRoute: routeFromMainAI
+                        )
+                        .navigationTitle("")
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .navigationTitle("")
+            .sharedBrowseDestinations(model: model)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.dokiOpenAIContext) { @MainActor context in
             onToggleAIContext(context)
+        }
+        .onChange(of: targetDestination) { _, newDestination in
+            crossfade.transition(
+                to: newDestination,
+                reduceMotion: reduceMotion || MacMotion.isAutomatedCapture,
+                beginGPUCrossfade: { duration in
+                    crossfadeOverlay.beginGPUCrossfade(duration: duration)
+                },
+                clearTransition: { crossfadeOverlay.clearTransition() }
+            )
         }
         .onChange(of: model.selectedTab) { _, newTab in
             guard newTab == .settings else { return }
@@ -1193,6 +1566,11 @@ private struct MacDetailPane: View {
                 ? Color.clear
                 : Color(nsColor: .windowBackgroundColor)
         )
+        .overlay {
+            MacTabCrossfadeOverlay(controller: crossfadeOverlay)
+                .ignoresSafeArea(.container, edges: .top)
+                .allowsHitTesting(false)
+        }
         .onGeometryChange(for: CGSize.self) { proxy in
             CGSize(
                 width: proxy.size.width,
@@ -1218,6 +1596,7 @@ private struct MacDetailPane: View {
         .onDisappear {
             detailSizeDebounceTask?.cancel()
             detailSizeDebounceTask = nil
+            crossfade.cancelAll { crossfadeOverlay.clearTransition() }
         }
     }
 }

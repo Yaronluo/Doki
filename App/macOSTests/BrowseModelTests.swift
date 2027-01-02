@@ -904,4 +904,158 @@ final class BrowseModelTests: XCTestCase {
         )
         XCTAssertEqual(model.displaySynopsis(for: movie), chineseOverview)
     }
+
+    @MainActor
+    func testMacSidebarDestinationResolutionNormalizesLibrarySettingsAndAIChat() {
+        XCTAssertEqual(MacSidebarDestination.resolve(selectedTab: .discover, isShowingMainChat: false), .discover)
+        XCTAssertEqual(MacSidebarDestination.resolve(selectedTab: .catalog, isShowingMainChat: false), .catalog)
+        XCTAssertEqual(MacSidebarDestination.resolve(selectedTab: .calendar, isShowingMainChat: false), .calendar)
+        XCTAssertEqual(MacSidebarDestination.resolve(selectedTab: .search, isShowingMainChat: false), .search)
+        XCTAssertEqual(MacSidebarDestination.resolve(selectedTab: .profile, isShowingMainChat: false), .profile)
+        XCTAssertEqual(MacSidebarDestination.resolve(selectedTab: .library, isShowingMainChat: false), .profile)
+        XCTAssertEqual(MacSidebarDestination.resolve(selectedTab: .settings, isShowingMainChat: false), .discover)
+        XCTAssertEqual(MacSidebarDestination.resolve(selectedTab: .discover, isShowingMainChat: true), .aiChat)
+        XCTAssertEqual(MacSidebarDestination.resolve(selectedTab: .profile, isShowingMainChat: true), .aiChat)
+    }
+
+    @MainActor
+    func testMacTabCrossfadeStateTriggersGPUFadeBeforeSwapHandlesInterruptAndReduceMotion() async throws {
+        let state = MacTabCrossfadeState(
+            initial: .discover,
+            fadeDurationSeconds: 0.06
+        )
+        XCTAssertEqual(state.visitedDestinations, [.discover])
+
+        var beganWhileOn: [MacSidebarDestination] = []
+        var clearedCount = 0
+
+        // 1. Same-destination switch is a strict no-op.
+        state.transition(
+            to: .discover,
+            reduceMotion: false,
+            beginGPUCrossfade: { _ in
+                beganWhileOn.append(state.displayedDestination)
+                return true
+            },
+            clearTransition: { clearedCount += 1 }
+        )
+        XCTAssertEqual(state.transitionSequence, 0)
+        XCTAssertTrue(beganWhileOn.isEmpty)
+        XCTAssertFalse(state.isCrossfading)
+
+        // 2. Discover -> Catalog attaches GPU CATransition while displayedDestination is still .discover.
+        state.transition(
+            to: .catalog,
+            reduceMotion: false,
+            beginGPUCrossfade: { _ in
+                beganWhileOn.append(state.displayedDestination)
+                return true
+            },
+            clearTransition: { clearedCount += 1 }
+        )
+        XCTAssertEqual(beganWhileOn, [.discover])
+        XCTAssertEqual(state.displayedDestination, .catalog)
+        XCTAssertEqual(state.visitedDestinations, [.discover, .catalog])
+        XCTAssertTrue(state.isCrossfading)
+        XCTAssertEqual(state.incomingOpacity, 1.0)
+        let firstSeq = state.transitionSequence
+
+        // 3. Rapid interrupt Catalog -> Calendar before seq 1 completes.
+        state.transition(
+            to: .calendar,
+            reduceMotion: false,
+            beginGPUCrossfade: { _ in
+                beganWhileOn.append(state.displayedDestination)
+                return true
+            },
+            clearTransition: { clearedCount += 1 }
+        )
+        XCTAssertEqual(beganWhileOn, [.discover, .catalog])
+        XCTAssertEqual(state.displayedDestination, .calendar)
+        XCTAssertEqual(state.visitedDestinations, [.discover, .catalog, .calendar])
+        let secondSeq = state.transitionSequence
+        XCTAssertEqual(secondSeq, firstSeq + 1)
+
+        // Stale finishTransition for seq 1 must be ignored.
+        state.finishTransition(sequence: firstSeq) { clearedCount += 1 }
+        XCTAssertTrue(state.isCrossfading)
+        XCTAssertEqual(clearedCount, 0)
+
+        // Wait for seq 2 cleanup to complete.
+        try await Task.sleep(for: .milliseconds(160))
+        XCTAssertFalse(state.isCrossfading)
+        XCTAssertGreaterThanOrEqual(clearedCount, 1)
+
+        // 4. Headless fallback when GPU layer is unavailable fades incomingOpacity 0 -> 1.
+        state.transition(
+            to: .search,
+            reduceMotion: false,
+            beginGPUCrossfade: { _ in false },
+            clearTransition: { clearedCount += 1 }
+        )
+        XCTAssertEqual(state.displayedDestination, .search)
+        XCTAssertEqual(state.incomingOpacity, 0.0)
+        try await Task.sleep(for: .milliseconds(160))
+        XCTAssertEqual(state.incomingOpacity, 1.0)
+        XCTAssertFalse(state.isCrossfading)
+
+        // 5. Reduce Motion bypasses GPU transition and swaps instantaneously.
+        let clearedBeforeRM = clearedCount
+        state.transition(
+            to: .aiChat,
+            reduceMotion: true,
+            beginGPUCrossfade: { _ in
+                XCTFail("Reduce Motion must not start GPU crossfade")
+                return true
+            },
+            clearTransition: { clearedCount += 1 }
+        )
+        XCTAssertEqual(state.displayedDestination, .aiChat)
+        XCTAssertFalse(state.isCrossfading)
+        XCTAssertEqual(state.incomingOpacity, 1.0)
+        XCTAssertEqual(clearedCount, clearedBeforeRM + 1)
+    }
+
+    @MainActor
+    func testMacTabCrossfadeHostViewPassesThroughHitTestsAndAttachesGPUTransition() throws {
+        let size = NSSize(width: 320, height: 220)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let container = NSView(frame: NSRect(origin: .zero, size: size))
+        container.wantsLayer = true
+        container.layer?.backgroundColor = NSColor.systemIndigo.cgColor
+
+        let overlay = MacTabCrossfadeHostNSView(frame: container.bounds)
+        overlay.autoresizingMask = [.width, .height]
+        let controller = MacTabCrossfadeOverlayController()
+        overlay.controller = controller
+        container.addSubview(overlay)
+        window.contentView = container
+        window.orderBack(nil)
+        defer { window.close() }
+        container.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+
+        // An unattached measurement clone must never clobber the live window-attached host view.
+        let unattachedClone = MacTabCrossfadeHostNSView(frame: .zero)
+        controller.register(unattachedClone)
+        XCTAssertTrue(controller.hostView === overlay)
+
+        XCTAssertNil(overlay.hitTest(NSPoint(x: 160, y: 110)))
+
+        XCTAssertTrue(controller.beginGPUCrossfade(duration: 0.18))
+        XCTAssertTrue(controller.hasActiveTransition)
+
+        // Detaching the inner anchor view mid-transition must NOT cancel the GPU animation.
+        overlay.removeFromSuperview()
+        XCTAssertTrue(controller.hasActiveTransition)
+
+        controller.clearTransition()
+        XCTAssertFalse(controller.hasActiveTransition)
+    }
 }

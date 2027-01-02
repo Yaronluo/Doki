@@ -2,6 +2,17 @@
 
 > 仅保留近期活跃批次；更早历史（2026-10 至 2026-12-24）已归档至 [WORK_LOG-archive.md](../archive/WORK_LOG-archive.md)。
 
+## 2027-01-02 · MAC-SIDEBAR-TAB-CROSSFADE-001 · macOS 侧栏切页懒加载保活、0.16s 零延迟 GPU 淡入淡出与跨区滑行胶囊
+
+- 需求与确认：用户反馈 macOS 侧栏切页硬切生硬，要求旧页淡出 + 新页淡入并顺滑化侧栏选中态；实测初版同步 `cacheDisplay` 耗时 ~360ms 后升级为零拷贝纯 GPU `CATransition(type: .fade)`（`< 0.1ms`），进一步对比映匣 macOS 端后确认追加两项收口升级：① 6 个顶层页懒加载保活（去切回骨架闪屏与视图重建开销，叠化收紧至 `0.16s`）；② 侧栏选中灰玻胶囊跨分组顺滑滑行（同时保留 Doki 原生 SF Symbols `.replace.offUp` 与悬停微动效）。
+- 改动（[`MacRootView.swift`](../../App/macOS/MacRootView.swift)、[`MacDesignTokens.swift`](../../App/macOS/DesignSystem/MacDesignTokens.swift)、[`MacDiscoverView.swift`](../../App/macOS/Screens/MacDiscoverView.swift)、[`MacCatalogView.swift`](../../App/macOS/Screens/MacCatalogView.swift)、[`MacCalendarView.swift`](../../App/macOS/Screens/MacCalendarView.swift)、[`MacSearchView.swift`](../../App/macOS/Screens/MacSearchView.swift)、[`MacProfileView.swift`](../../App/macOS/Screens/MacProfileView.swift)、[`MacAIChatView.swift`](../../App/macOS/Screens/MacAIChatView.swift)、[`BrowseModelTests.swift`](../../App/macOSTests/BrowseModelTests.swift)）：
+  - **动效曲线与环境隔离**：在 `MacDesignTokens.swift` 将 `MacMotion.tabCrossfadeDuration` 收紧至 `0.16s`（`.easeOut`）、`MacMotion.sidebarSelection` 调为 `.spring(duration: 0.24, bounce: 0.04)`；新增 `@Environment(\.dokiMacTabActive)`（默认 `true`），并改造 `MacImmersiveScrollChromeModifier` 在保持内容结构标识不变的前提下按 `isTabActive` 隔离窗口标题与顶栏背景。
+  - **单 `NavigationStack` + 懒加载保活 + 零拷贝 GPU 叠化**：在 `MacDetailPane` 将 6 个顶层页（`MacSidebarDestination: CaseIterable`）收归单一 `NavigationStack(path: activePathBinding)` 内的懒加载 `ZStack`（`visitedDestinations` 按访问保活，切换时以禁用隐式动画事务瞬切路径避免与 `0.16s` GPU `CATransition(.fade)` 打架，彻底避免多栈返回按钮与二级页工具栏泄漏）；在 6 个顶层页分别按 `dokiMacTabActive` 隔离 `.toolbar`、搜索页 `.searchable(placement: .toolbar)`、发现页 `.backgroundExtensionEffect()`、放送页键盘快捷键与可见 AI 上下文发布及番剧库 `browser.resume()/pause()`。
+  - **跨区滑行选中胶囊**：将 `MacSidebarView` 从裁切单行的 `List().listStyle(.sidebar)` 升级为 `NavigationSplitView` 原生液态玻璃侧栏列内的 `ScrollView + VStack`，以 `@Namespace` + `.matchedGeometryEffect(id: "doki-mac-sidebar-selection-pill")` 驱动灰玻选中胶囊在「浏览 / 助手 / 个人」三组间平滑滑行，同时完整保留 Doki 的 SF Symbols `.replace.offUp` 变形、悬停微动效、账号胶囊与 `Reduce Motion` 瞬切。
+- 验证：
+  - macOS 单元测试与侧栏快照（`scripts/mac-lane.sh --task MAC-SIDEBAR-TAB-CROSSFADE-001 verify --skip-opt-in -- -only-testing:DokiMacTests/BrowseModelTests -only-testing:DokiMacTests/AICompanionMacTests -only-testing:DokiMacTests/BrowseRenderingSnapshotTests/testMacSidebarIconsAccentColorAndRendering -only-testing:DokiMacTests/BrowseRenderingSnapshotTests/testMacSidebarScheduleDynamicTitlesSubtitlesAndRendering`）：**32/32** 全绿（`BrowseModelTests` 19/19、`AICompanionMacTests` 11/11、侧栏浅/深色快照 2/2）。
+  - `cua-driver` 后台真实联网高频抽帧实看（非 fixture）：实看预热后「我的 → 发现」「发现 → 番剧库」「番剧库 → 搜索」「搜索 → 平泽唯」逐帧图，确认：① 侧栏灰玻胶囊跨分组顺滑滑行且无裁切；② 切回发现页 Hero 与番剧库海报首帧即全量就位、零骨架闪屏（亮度曲线严格单调过渡）；③ 搜索框与各页工具栏按钮严格按当前页隔离无泄漏；已编译并覆盖安装最新 `Personal` 版至 `~/Applications/Doki.app`。证据位于 `.local/artifacts/MAC-SIDEBAR-TAB-CROSSFADE-001/`。
+
 ## 2027-01-01 · DISCOVER-AI-CONTEXT-FIX-001 · macOS 发现页 AI 解除 Hero 自动关联
 
 - 需求与确认：用户反馈发现页打开看板娘时，右侧抽屉默认把轮播 Hero 番剧写成「当前作品」，但发现页是编辑推荐浏览页，Hero 并非用户正在查看的对象；确认这是上下文入口 bug，发现页应以空关联打开同一抽屉，只有详情、厂牌、影人、放送选中项、播放器及用户手动选择才应提供上下文。

@@ -174,6 +174,7 @@ struct MacDiscoverView: View {
     @Environment(\.dokiPureBlackDark) private var pureBlack
     @Environment(\.dokiReduceMotion) private var reduceMotion
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
+    @Environment(\.dokiMacTabActive) private var isTabActive
 
     @State private var ownedHeroStage = MacHeroStageState()
     @State private var hasAppeared = false
@@ -337,7 +338,7 @@ struct MacDiscoverView: View {
         .dokiScrollActivity()
         .background {
             MacDiscoverThemeBackdrop(stage: heroStage, subjects: heroSubjects, model: model)
-                .modifier(MacDiscoverBackgroundExtensionModifier())
+                .modifier(MacDiscoverBackgroundExtensionModifier(isActive: isTabActive))
         }
         .overlay(alignment: .top) {
             MacDiscoverScrolledTopFade(stage: heroStage, subjects: heroSubjects)
@@ -349,42 +350,51 @@ struct MacDiscoverView: View {
         })
         .environment(\.colorScheme, .dark)
         .toolbar {
-            ToolbarSpacer(.flexible)
-            ToolbarItem(placement: .primaryAction) {
-                MacAIToolbarButton(
-                    persona: model.ai.activePersona,
-                    isStreaming: model.ai.isStreaming,
-                    helpText: "和 \(model.ai.activePersona.name) 聊聊首页新番 (⌘J)",
-                    accessibilityIdentifier: "discover-ask-ai",
-                    action: openAIForDiscover
-                )
-            }
-            .sharedBackgroundVisibility(.hidden)
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    randomBoxPick = model.pickDiscoveryRandomBox()
-                    showRandomBox = true
-                } label: {
-                    Image(systemName: "dice")
-                        .symbolEffect(.bounce, value: showRandomBox)
+            if isTabActive {
+                ToolbarSpacer(.flexible)
+                ToolbarItem(placement: .primaryAction) {
+                    MacAIToolbarButton(
+                        persona: model.ai.activePersona,
+                        isStreaming: model.ai.isStreaming,
+                        helpText: "和 \(model.ai.activePersona.name) 聊聊首页新番 (⌘J)",
+                        accessibilityIdentifier: "discover-ask-ai",
+                        action: openAIForDiscover
+                    )
                 }
-                .help("手气不错 · 随机盲盒")
-                .accessibilityLabel("手气不错 · 随机盲盒")
-                .accessibilityIdentifier("discover-random-button")
+                .sharedBackgroundVisibility(.hidden)
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button {
+                        randomBoxPick = model.pickDiscoveryRandomBox()
+                        showRandomBox = true
+                    } label: {
+                        Image(systemName: "dice")
+                            .symbolEffect(.bounce, value: showRandomBox)
+                    }
+                    .help("手气不错 · 随机盲盒")
+                    .accessibilityLabel("手气不错 · 随机盲盒")
+                    .accessibilityIdentifier("discover-random-button")
 
-                Button {
-                    showLayoutEditor = true
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
+                    Button {
+                        showLayoutEditor = true
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                    }
+                    .help("自定义首页栏目")
+                    .accessibilityLabel("自定义首页栏目")
+                    .accessibilityIdentifier("discover-header-layout-button")
                 }
-                .help("自定义首页栏目")
-                .accessibilityLabel("自定义首页栏目")
-                .accessibilityIdentifier("discover-header-layout-button")
             }
         }
         .accessibilityIdentifier("discover-root")
         .onAppear {
-            NotificationCenter.default.post(name: .dokiMacSetVisibleAIContext, object: nil)
+            if isTabActive {
+                NotificationCenter.default.post(name: .dokiMacSetVisibleAIContext, object: nil)
+            }
+        }
+        .onChange(of: isTabActive) { _, active in
+            if active {
+                NotificationCenter.default.post(name: .dokiMacSetVisibleAIContext, object: nil)
+            }
         }
         .onDisappear {
             NotificationCenter.default.post(name: .dokiMacSetVisibleAIContext, object: nil)
@@ -838,8 +848,10 @@ struct MacDiscoverView: View {
 }
 
 private struct MacDiscoverBackgroundExtensionModifier: ViewModifier {
+    let isActive: Bool
+
     func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), isActive {
             content.backgroundExtensionEffect()
         } else {
             content
@@ -853,7 +865,8 @@ private struct MacDiscoverBackgroundExtensionModifier: ViewModifier {
 private struct MacCinemaDiscoverScrollChromeModifier: ViewModifier {
     let threshold: CGFloat
     let onChange: (Bool) -> Void
-    @State private var isScrolledPastHero = false
+    @Environment(\.dokiMacTabActive) private var isTabActive
+    @State private var isScrolledPastHeader = false
 
     func body(content: Content) -> some View {
         content
@@ -861,17 +874,22 @@ private struct MacCinemaDiscoverScrollChromeModifier: ViewModifier {
             .onScrollGeometryChange(for: Bool.self) { geo in
                 (geo.contentOffset.y + geo.contentInsets.top) > threshold
             } action: { _, scrolled in
-                guard isScrolledPastHero != scrolled else { return }
+                guard isScrolledPastHeader != scrolled else { return }
                 DispatchQueue.main.async {
-                    guard isScrolledPastHero != scrolled else { return }
-                    isScrolledPastHero = scrolled
+                    guard isScrolledPastHeader != scrolled else { return }
+                    isScrolledPastHeader = scrolled
                     onChange(scrolled)
                 }
             }
-            .navigationTitle("")
-            .toolbarBackground(.hidden, for: .windowToolbar)
             .scrollEdgeEffectStyle(.soft, for: .top)
-            .scrollEdgeEffectHidden(!isScrolledPastHero, for: .top)
+            .scrollEdgeEffectHidden(!isScrolledPastHeader, for: .top)
+            .background {
+                if isTabActive {
+                    Color.clear
+                        .navigationTitle("")
+                        .toolbarBackground(.hidden, for: .windowToolbar)
+                }
+            }
     }
 }
 
@@ -1044,6 +1062,7 @@ private struct MacHeroPageIndicator: View {
 
     @Environment(\.dokiReduceMotion) private var reduceMotion
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
+    @Environment(\.dokiMacTabActive) private var isTabActive
     @State private var hoveredIndex: Int?
     @State private var peekIndex: Int?
     @State private var peekTask: Task<Void, Never>?
@@ -1450,6 +1469,7 @@ private struct MacHeroCopyContent: View {
 
     @Environment(\.dokiReduceMotion) private var reduceMotion
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
+    @Environment(\.dokiMacTabActive) private var isTabActive
     @Environment(\.dokiPureBlackDark) private var pureBlack
     @State private var extractor = SubjectPosterColorExtractor.shared
     @State private var revealed: Bool
@@ -1896,6 +1916,7 @@ private struct MacHeroArtworkStage: View {
     @Environment(\.dokiPureBlackDark) private var pureBlack
     @Environment(\.dokiReduceMotion) private var reduceMotion
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
+    @Environment(\.dokiMacTabActive) private var isTabActive
     @State private var extractor = SubjectPosterColorExtractor.shared
     @State private var bitmaps: [String: PlatformImage] = [:]
     @State private var bitmapSources: [String: String] = [:]

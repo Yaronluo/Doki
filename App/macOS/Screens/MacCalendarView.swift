@@ -155,6 +155,7 @@ struct MacCalendarView: View {
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @Environment(\.dokiReduceMotion) private var reduceMotion
     @Environment(\.dokiOpenAIContext) private var openAIContext
+    @Environment(\.dokiMacTabActive) private var isTabActive
 
     @State private var filter: MacBroadcastFilter = .all
     @State private var measuredWidth: CGFloat?
@@ -363,17 +364,21 @@ struct MacCalendarView: View {
             )
         )
         .onKeyPress(.leftArrow) {
-            stepSelectedDay(by: -1)
+            guard isTabActive else { return .ignored }
+            return stepSelectedDay(by: -1)
         }
         .onKeyPress(.rightArrow) {
-            stepSelectedDay(by: 1)
+            guard isTabActive else { return .ignored }
+            return stepSelectedDay(by: 1)
         }
         .onKeyPress(characters: CharacterSet(charactersIn: "tT")) { _ in
+            guard isTabActive else { return .ignored }
             selectDay(referenceToday)
             return .handled
         }
         .onKeyPress(characters: CharacterSet(charactersIn: "1234567")) { press in
-            guard press.modifiers.contains(.command),
+            guard isTabActive,
+                  press.modifiers.contains(.command),
                   let digit = Int(press.characters),
                   model.calendarWindow.indices.contains(digit - 1) else {
                 return .ignored
@@ -384,14 +389,27 @@ struct MacCalendarView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("calendar-root")
         .onAppear {
-            postVisibleBroadcastAIContext()
+            if isTabActive {
+                postVisibleBroadcastAIContext()
+            }
+        }
+        .onChange(of: isTabActive) { _, active in
+            if active {
+                postVisibleBroadcastAIContext()
+            } else {
+                NotificationCenter.default.post(name: .dokiMacSetVisibleAIContext, object: nil)
+            }
         }
         .onChange(of: selectedDay) { _, _ in
             activeMonitorSubjectID = nil
-            postVisibleBroadcastAIContext()
+            if isTabActive {
+                postVisibleBroadcastAIContext()
+            }
         }
         .onChange(of: allDaySubjects.count) { _, _ in
-            postVisibleBroadcastAIContext()
+            if isTabActive {
+                postVisibleBroadcastAIContext()
+            }
         }
         .onDisappear {
             NotificationCenter.default.post(name: .dokiMacSetVisibleAIContext, object: nil)
@@ -822,46 +840,49 @@ private struct MacCalendarToolbarChromeModifier<ModePicker: View, MoreMenu: View
     let onAskAI: () -> Void
     @ViewBuilder let viewModePicker: () -> ModePicker
     @ViewBuilder let moreMenu: () -> MoreMenu
+    @Environment(\.dokiMacTabActive) private var isTabActive
 
     func body(content: Content) -> some View {
         content
             .toolbar {
-                ToolbarSpacer(.flexible)
-                ToolbarItemGroup(placement: .primaryAction) {
-                    if !isSelectedToday {
-                        Button(action: onBackToday) {
-                            Label("回到今天", systemImage: "arrow.uturn.backward")
+                if isTabActive {
+                    ToolbarSpacer(.flexible)
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        if !isSelectedToday {
+                            Button(action: onBackToday) {
+                                Label("回到今天", systemImage: "arrow.uturn.backward")
+                            }
+                            .help("回到今天 (T)")
+                            .accessibilityIdentifier("calendar-back-today")
                         }
-                        .help("回到今天 (T)")
-                        .accessibilityIdentifier("calendar-back-today")
-                    }
 
-                    Button(action: onToggleFollowed) {
-                        Label {
-                            Text("只看在追")
-                        } icon: {
-                            Image(systemName: isFollowedFilter ? "heart.fill" : "heart")
-                                .contentTransition(.symbolEffect(.replace))
+                        Button(action: onToggleFollowed) {
+                            Label {
+                                Text("只看在追")
+                            } icon: {
+                                Image(systemName: isFollowedFilter ? "heart.fill" : "heart")
+                                    .contentTransition(.symbolEffect(.replace))
+                            }
+                            .foregroundStyle(isFollowedFilter ? DokiTheme.accent : .primary)
                         }
-                        .foregroundStyle(isFollowedFilter ? DokiTheme.accent : .primary)
-                    }
-                    .help(isFollowedFilter ? "显示当日全部放送" : "只看我在追的番剧")
-                    .accessibilityIdentifier("calendar-followed-only")
+                        .help(isFollowedFilter ? "显示当日全部放送" : "只看我在追的番剧")
+                        .accessibilityIdentifier("calendar-followed-only")
 
-                    viewModePicker()
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    MacAIToolbarButton(
-                        persona: persona,
-                        isStreaming: isAIStreaming,
-                        helpText: "结合当前放送日程向 \(persona.name) 提问 (⌘J)",
-                        accessibilityIdentifier: "calendar-ask-ai",
-                        action: onAskAI
-                    )
-                }
-                .sharedBackgroundVisibility(.hidden)
-                ToolbarItemGroup(placement: .primaryAction) {
-                    moreMenu()
+                        viewModePicker()
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        MacAIToolbarButton(
+                            persona: persona,
+                            isStreaming: isAIStreaming,
+                            helpText: "结合当前放送日程向 \(persona.name) 提问 (⌘J)",
+                            accessibilityIdentifier: "calendar-ask-ai",
+                            action: onAskAI
+                        )
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        moreMenu()
+                    }
                 }
             }
     }

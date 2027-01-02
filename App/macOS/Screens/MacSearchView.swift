@@ -247,6 +247,7 @@ struct MacSearchView: View {
     @Environment(\.dokiPureBlackDark) private var pureBlack
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @Environment(\.dokiReduceMotion) private var reduceMotion
+    @Environment(\.dokiMacTabActive) private var isTabActive
 
     @Environment(\.openSettings) private var openSettings
     @State private var submission = 0
@@ -465,21 +466,28 @@ struct MacSearchView: View {
             MacCatalogAmbientBackdrop(subject: spotlightSubject)
         }
         .macImmersiveScrollChrome(title: "搜索")
-        .searchable(
-            text: $model.searchQuery,
-            placement: .toolbar,
-            prompt: model.ai.aiSearchEnabled ? SearchScope.aiSearchPrompt : SearchScope.searchPrompt
-        )
+        .background {
+            if isTabActive {
+                Color.clear
+                    .searchable(
+                        text: $model.searchQuery,
+                        placement: .toolbar,
+                        prompt: model.ai.aiSearchEnabled ? SearchScope.aiSearchPrompt : SearchScope.searchPrompt
+                    )
+            }
+        }
         .toolbar {
-            if !trimmedQuery.isEmpty {
-                ToolbarItem(placement: .primaryAction) {
-                    viewModePicker
+            if isTabActive {
+                if !trimmedQuery.isEmpty {
+                    ToolbarItem(placement: .primaryAction) {
+                        viewModePicker
+                    }
                 }
+                ToolbarItem(placement: .primaryAction) {
+                    aiSearchToggleButton
+                }
+                .sharedBackgroundVisibility(.hidden)
             }
-            ToolbarItem(placement: .primaryAction) {
-                aiSearchToggleButton
-            }
-            .sharedBackgroundVisibility(.hidden)
         }
         .accessibilityIdentifier("search-root")
         .task {

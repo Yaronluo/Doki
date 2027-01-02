@@ -37,6 +37,7 @@ struct MacAIChatView: View {
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @Environment(\.dokiReduceMotion) private var reduceMotion
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.dokiMacTabActive) private var isTabActive
 
     @State private var inputText = ""
     @State private var showSearchOverlay = false
@@ -230,7 +231,7 @@ struct MacAIChatView: View {
         .scrollEdgeEffectHidden(true, for: .top)
         .modifier(
             MacAIMainChatToolbarModifier(
-                enabled: !isContextDrawer,
+                enabled: !isContextDrawer && isTabActive,
                 hasSubstantiveMessages: ai.hasSubstantiveMessages,
                 onSearch: toggleSearchOverlay,
                 onNewTopic: { _ = ai.startNewTopic(context: nil) },
@@ -2344,10 +2345,15 @@ private struct MacAIMainChatToolbarModifier: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if enabled {
-            content
-                .toolbarBackground(.hidden, for: .windowToolbar)
-                .toolbar {
+        content
+            .background {
+                if enabled {
+                    Color.clear
+                        .toolbarBackground(.hidden, for: .windowToolbar)
+                }
+            }
+            .toolbar {
+                if enabled {
                     ToolbarSpacer(.flexible)
                     ToolbarItemGroup(placement: .primaryAction) {
                         if hasSubstantiveMessages {
@@ -2377,9 +2383,7 @@ private struct MacAIMainChatToolbarModifier: ViewModifier {
                         .accessibilityIdentifier("mac-ai-open-settings")
                     }
                 }
-        } else {
-            content
-        }
+            }
     }
 }
 

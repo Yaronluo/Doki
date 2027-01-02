@@ -81,6 +81,7 @@ struct MacProfileView: View {
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @Environment(\.dokiReduceMotion) private var reduceMotion
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.dokiMacTabActive) private var isTabActive
 
     @State private var measuredWidth: CGFloat?
     @State private var didApplyInitialFilter = false
@@ -153,10 +154,12 @@ struct MacProfileView: View {
         }
         .macImmersiveScrollChrome(title: "我的")
         .toolbar {
-            ToolbarSpacer(.flexible)
-            ToolbarItemGroup(placement: .primaryAction) {
-                viewModePicker
-                moreMenu
+            if isTabActive {
+                ToolbarSpacer(.flexible)
+                ToolbarItemGroup(placement: .primaryAction) {
+                    viewModePicker
+                    moreMenu
+                }
             }
         }
         .accessibilityIdentifier("profile-root")

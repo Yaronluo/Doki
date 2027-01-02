@@ -165,6 +165,7 @@ struct MacCatalogView: View {
     @Environment(\.dokiPureBlackDark) private var pureBlack
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @Environment(\.dokiReduceMotion) private var reduceMotion
+    @Environment(\.dokiMacTabActive) private var isTabActive
 
     @State private var measuredWidth: CGFloat?
 
@@ -254,16 +255,28 @@ struct MacCatalogView: View {
         }
         .macImmersiveScrollChrome(title: "番剧库")
         .toolbar {
-            ToolbarSpacer(.flexible)
-            ToolbarItemGroup(placement: .primaryAction) {
-                viewModePicker
-                moreMenu
+            if isTabActive {
+                ToolbarSpacer(.flexible)
+                ToolbarItemGroup(placement: .primaryAction) {
+                    viewModePicker
+                    moreMenu
+                }
             }
         }
         .accessibilityIdentifier("catalog-root")
         .onAppear {
             browser.setColumns(activeGridColumns)
-            browser.resume()
+            if isTabActive {
+                browser.resume()
+            }
+        }
+        .onChange(of: isTabActive) { _, active in
+            if active {
+                browser.setColumns(activeGridColumns)
+                browser.resume()
+            } else {
+                browser.pause()
+            }
         }
         .onDisappear {
             browser.pause()
@@ -909,6 +922,7 @@ struct MacCatalogRichCard: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @Environment(\.dokiReduceMotion) private var reduceMotion
+    @Environment(\.dokiMacTabActive) private var isTabActive
     @State private var hovering = false
 
     private var cardSurface: Color {
