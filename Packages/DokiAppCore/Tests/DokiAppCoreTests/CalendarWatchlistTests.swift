@@ -175,21 +175,27 @@ struct CalendarWatchlistTests {
         let todayAppleWeekday = cal.component(.weekday, from: now)
         let todayStart = cal.startOfDay(for: now)
 
-        // Same-day airing at 23:30 Asia/Shanghai and post-midnight next-day airing at 01:00 Asia/Shanghai.
+        // Same-day airing at 23:30, early-morning today at 01:00 (from Bangumi yesterday),
+        // and tomorrow's post-midnight 01:00 (from Bangumi today -> re-bucketed to tomorrow under natural-day 00:00 rule).
+        let yesterdayAppleWeekday = ((todayAppleWeekday + 5) % 7) + 1
         let sameDayAnchor = try #require(cal.date(byAdding: .minute, value: 23 * 60 + 30, to: todayStart))
-        let postMidnightAnchor = try #require(cal.date(byAdding: .minute, value: 25 * 60, to: todayStart))
+        let earlyTodayAnchor = try #require(cal.date(byAdding: .minute, value: 1 * 60, to: todayStart))
+        let tomorrowAnchor = try #require(cal.date(byAdding: .minute, value: 25 * 60, to: todayStart))
 
         let sameDayShow = makeSubject(id: 401, title: "当晚新番", weekday: todayAppleWeekday, broadcastTime: "时间未公布")
-        let midnightShow = makeSubject(id: 402, title: "跨午夜新番", weekday: todayAppleWeekday, broadcastTime: "时间未公布")
+        let earlyTodayShow = makeSubject(id: 402, title: "今日凌晨新番", weekday: yesterdayAppleWeekday, broadcastTime: "时间未公布")
+        let tomorrowShow = makeSubject(id: 404, title: "明日凌晨新番", weekday: todayAppleWeekday, broadcastTime: "时间未公布")
         let untimedShow = makeSubject(id: 403, title: "长篇年番", weekday: todayAppleWeekday, broadcastTime: "时间未公布")
 
-        for subject in [sameDayShow, midnightShow, untimedShow] {
+        for subject in [sameDayShow, earlyTodayShow, tomorrowShow, untimedShow] {
             model.catalogSubjects[subject.id] = subject
         }
-        model.catalogDays[todayAppleWeekday] = [sameDayShow.id, midnightShow.id, untimedShow.id]
+        model.catalogDays[todayAppleWeekday] = [sameDayShow.id, tomorrowShow.id, untimedShow.id]
+        model.catalogDays[yesterdayAppleWeekday] = [earlyTodayShow.id]
         model.calendarAirings = [
             401: BgmlistAiring(anchor: sameDayAnchor, timeZone: DiscoveryPolicy.calendar.timeZone),
-            402: BgmlistAiring(anchor: postMidnightAnchor, timeZone: DiscoveryPolicy.calendar.timeZone),
+            402: BgmlistAiring(anchor: earlyTodayAnchor, timeZone: DiscoveryPolicy.calendar.timeZone),
+            404: BgmlistAiring(anchor: tomorrowAnchor, timeZone: DiscoveryPolicy.calendar.timeZone),
         ]
 
         let schedule = model.discoverSchedule
@@ -200,11 +206,15 @@ struct CalendarWatchlistTests {
         #expect(sameDayItem.timeLabel == "23:30")
         #expect(sameDayItem.hasDistinctTimeBadge)
 
-        let midnightItem = try #require(schedule.items.first { $0.subject.id == midnightShow.id })
-        // Post-midnight slot keeps weekday prefix and stays upcoming (sortMinutes = 1500 > nowMinutes).
-        #expect(midnightItem.timeLabel.hasSuffix("01:00"))
-        #expect(midnightItem.hasDistinctTimeBadge)
-        #expect(midnightItem.statusLabel == "下一部将播" || midnightItem.statusLabel == "今晚待播")
+        let earlyTodayItem = try #require(schedule.items.first { $0.subject.id == earlyTodayShow.id })
+        // Early-morning Beijing slot re-buckets from yesterday onto today with pure "01:00" clock.
+        #expect(earlyTodayItem.timeLabel == "01:00")
+        #expect(earlyTodayItem.hasDistinctTimeBadge)
+
+        // Tomorrow's 01:00 show moves off today onto tomorrow under natural-day 00:00 bucketing.
+        #expect(schedule.items.first { $0.subject.id == tomorrowShow.id } == nil)
+        let tomorrow = try #require(cal.date(byAdding: .day, value: 1, to: todayStart))
+        #expect(model.calendarSubjects(on: tomorrow, calendar: cal).contains { $0.id == tomorrowShow.id })
 
         let untimedItem = try #require(schedule.items.first { $0.subject.id == untimedShow.id })
         #expect(untimedItem.timeLabel.isEmpty)
@@ -698,5 +708,234 @@ struct CalendarWatchlistTests {
         } else {
             Issue.record("Expected cross-day chronicle entry")
         }
+    }
+
+    @Test func naturalDayRebucketingPremiereFilteringAniListHiatusAndUpcomingPremieres() throws {
+        var bj = Calendar(identifier: .gregorian)
+        bj.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let iso = ISO8601DateFormatter()
+
+        // Reference: Saturday 2027-01-02 12:00 Beijing
+        let satJan2 = try #require(iso.date(from: "2027-01-02T04:00:00Z"))
+        let friJan1 = try #require(iso.date(from: "2027-01-01T04:00:00Z"))
+        let sunJan3 = try #require(iso.date(from: "2027-01-03T04:00:00Z"))
+        let satJan9 = try #require(iso.date(from: "2027-01-09T04:00:00Z"))
+        let sunJan10 = try #require(iso.date(from: "2027-01-10T04:00:00Z"))
+
+        let suite = "com.doki.tests.schedule-accuracy.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(defaults: defaults, environment: .testing(credentials: InMemoryCredentialStore()))
+        model.usesFixtures = false
+
+        // 1. Stale Bangumi Friday show whose bgmlist clock is actually Sunday 17:00 (already premiered Dec 27)
+        let spiritCircle = makeSubject(id: 718_694, title: "魂环", weekday: 6, broadcastTime: "时间未公布", rating: 7.3) // Apple weekday 6 = Fri
+        // 2. Midnight show (Bangumi Friday -> Beijing Saturday 00:00, premiering Sat Jan 2)
+        let midnightShow = makeSubject(id: 478_555, title: "末世孤雄", weekday: 6, broadcastTime: "时间未公布", rating: 6.1)
+        // 3. Not-yet-premiered seasonal show (Bangumi Saturday -> premieres Sat Jan 9 23:30)
+        let futureShow = makeSubject(id: 662_388, title: "落语朱音 第二季", weekday: 7, broadcastTime: "时间未公布", rating: 8.0)
+        // 4. AniList-tracked show on hiatus Jan 3 (airs ep 5 on Jan 10 21:00 Beijing)
+        let hiatusShow = Subject(
+            id: "bgm-700099",
+            bgmSubjectId: 700_099,
+            title: "停播测试番",
+            originalTitle: "ハイエイタスアニメ",
+            tagline: "",
+            synopsis: "",
+            year: 2027,
+            season: "2027 冬",
+            genres: [],
+            posterAsset: "p",
+            backdropAsset: "b",
+            accentHex: "#ffffff",
+            rating: 8.4,
+            totalEpisodes: 12,
+            weekday: 7,
+            broadcastTime: "时间未公布",
+            followState: .planned,
+            updateState: .scheduled,
+            isSeasonPick: false
+        )
+
+        model.catalogSubjects = [
+            spiritCircle.id: spiritCircle,
+            midnightShow.id: midnightShow,
+            futureShow.id: futureShow,
+            hiatusShow.id: hiatusShow,
+        ]
+        // Bangumi's raw /calendar days (Apple weekday: 1=Sun, 6=Fri, 7=Sat)
+        model.catalogDays = [
+            6: [spiritCircle.id, midnightShow.id],
+            7: [futureShow.id],
+            1: [hiatusShow.id],
+        ]
+
+        let dec27Sun1700 = try #require(iso.date(from: "2026-12-27T09:00:00Z")) // Sun 17:00 BJ
+        let jan2Sat0000 = try #require(iso.date(from: "2027-01-01T16:00:00Z"))  // Sat 00:00 BJ
+        let jan9Sat2330 = try #require(iso.date(from: "2027-01-09T15:30:00Z"))  // Sat 23:30 BJ
+        let jan10Sun2100 = try #require(iso.date(from: "2027-01-10T13:00:00Z")) // Sun 21:00 BJ
+
+        model.calendarAirings = [
+            718_694: BgmlistAiring(anchor: dec27Sun1700, begin: dec27Sun1700),
+            478_555: BgmlistAiring(anchor: jan2Sat0000, begin: jan2Sat0000),
+            662_388: BgmlistAiring(anchor: jan9Sat2330, begin: jan9Sat2330),
+        ]
+        model.calendarBgmlistBeginDates = [
+            718_694: dec27Sun1700,
+            478_555: jan2Sat0000,
+            662_388: jan9Sat2330,
+        ]
+        model.calendarAniListSnapshot = AniListScheduleSnapshot(
+            windowStart: try #require(iso.date(from: "2027-01-01T00:00:00Z")),
+            windowEnd: try #require(iso.date(from: "2027-01-15T00:00:00Z")),
+            episodes: [
+                AniListAiringEpisode(
+                    mediaID: 99001,
+                    episode: 5,
+                    airingAt: jan10Sun2100,
+                    titleNative: "ハイエイタスアニメ"
+                ),
+                // Simulate AniList early pre-airing conflict for futureShow (Jan 2 20:30 vs bgmlist Jan 9 23:30):
+                // bgmlist must win so Broadcast matches Detail's official JP TV schedule!
+                AniListAiringEpisode(
+                    mediaID: 99002,
+                    episode: 1,
+                    airingAt: try #require(iso.date(from: "2027-01-02T12:30:00Z")),
+                    titleNative: "落语朱音 第二季"
+                ),
+            ]
+        )
+
+        // Friday Jan 1: neither Spirit Circle (Sun) nor Midnight Show (Sat) belongs here!
+        #expect(model.calendarSubjects(on: friJan1, calendar: bj).isEmpty)
+
+        // Saturday Jan 2: Midnight Show airs at 00:00 (premiere ep 1); Future Show (Jan 9) is strictly excluded!
+        let satEntries = model.calendarSortedDayEntries(on: satJan2, calendar: bj)
+        #expect(satEntries.map(\.subject.id) == [midnightShow.id])
+        #expect(satEntries[0].airingDisplay?.shortLabel.hasSuffix("00:00") == true)
+        #expect(satEntries[0].isPremiere == true)
+        #expect(satEntries[0].episodeNumber == 1)
+
+        // Sunday Jan 3: Spirit Circle re-bucketed from stale Friday -> Sunday 17:00; Hiatus Show skipped!
+        let sunEntries = model.calendarSortedDayEntries(on: sunJan3, calendar: bj)
+        #expect(sunEntries.map(\.subject.id) == [spiritCircle.id])
+        #expect(sunEntries[0].airingDisplay?.shortLabel == "17:00")
+
+        // Saturday Jan 9: Future Show premieres with exact clock & premiere flag!
+        let jan9Entries = model.calendarSortedDayEntries(on: satJan9, calendar: bj)
+        #expect(jan9Entries.map(\.subject.id) == [midnightShow.id, futureShow.id])
+        let futureEntry = try #require(jan9Entries.first { $0.subject.id == futureShow.id })
+        #expect(futureEntry.airingDisplay?.shortLabel == "23:30")
+        #expect(futureEntry.isPremiere == true)
+        #expect(futureEntry.episodeNumber == 1)
+
+        // Sunday Jan 10: Hiatus Show returns with exact AniList episode 5 at 21:00!
+        let jan10Entries = model.calendarSortedDayEntries(on: sunJan10, calendar: bj)
+        let returnedEntry = try #require(jan10Entries.first { $0.subject.id == hiatusShow.id })
+        #expect(returnedEntry.airingDisplay?.shortLabel == "21:00")
+        #expect(returnedEntry.episodeNumber == 5)
+        #expect(returnedEntry.isPremiere == false)
+
+        // Upcoming Premieres after Sat Jan 2 lists Future Show with exact date & clock!
+        let upcoming = model.calendarUpcomingPremieres(after: satJan2, referenceToday: satJan2)
+        #expect(upcoming.map(\.subject.id) == [futureShow.id])
+        #expect(upcoming[0].clockText == "23:30")
+        #expect(upcoming[0].daysUntil == 7)
+        #expect(upcoming[0].scheduleBadgeText == "1月9日 周六 23:30 首播")
+    }
+
+    @Test("Detail upcoming watchAction aligns Japan 25:05 midnight rollover to Beijing next-day bgmlist date and relative upcoming labels stay anchored to real today")
+    func detailUpcomingWatchActionAlignsMidnightRolloverWithBroadcast() throws {
+        var bj = Calendar(identifier: .gregorian)
+        bj.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let satJan3 = try #require(DateComponents(calendar: bj, timeZone: bj.timeZone, year: 2099, month: 1, day: 3, hour: 12).date)
+        let sunJan4 = try #require(DateComponents(calendar: bj, timeZone: bj.timeZone, year: 2099, month: 1, day: 4, hour: 12).date)
+        let monJan5At0005 = try #require(DateComponents(calendar: bj, timeZone: bj.timeZone, year: 2099, month: 1, day: 5, hour: 0, minute: 5).date)
+        let monJan12At0005 = try #require(DateComponents(calendar: bj, timeZone: bj.timeZone, year: 2099, month: 1, day: 12, hour: 0, minute: 5).date)
+
+        let suite = "com.doki.tests.detail-rollover.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(defaults: defaults, environment: .testing(credentials: InMemoryCredentialStore()))
+        model.usesFixtures = false
+
+        // Show airs Sunday 25:05 JST = Monday Jan 5 00:05 Beijing.
+        // Bangumi records Japan's 30-hour broadcast dates (2099-01-04 / 2099-01-11).
+        let swordMaster = Subject(
+            id: "bgm-5001", bgmSubjectId: 5001, title: "和我同居的剑圣女师父实在太可爱", originalTitle: "Sword Master",
+            tagline: "", synopsis: "", year: 2099, season: "2099冬", genres: [],
+            posterAsset: nil, backdropAsset: nil, accentHex: "#3C5E8C", rating: 7.0,
+            totalEpisodes: 12, weekday: 7, broadcastTime: "",
+            followState: .planned, updateState: .scheduled, isSeasonPick: false,
+            airDate: "2099-01-04"
+        )
+        let ep1 = CatalogEpisode(id: 50011, sort: 1, airdate: "2099-01-04").episode(subjectID: swordMaster.id)
+        let ep2 = CatalogEpisode(id: 50012, sort: 2, airdate: "2099-01-11").episode(subjectID: swordMaster.id)
+
+        model.catalogSubjects[swordMaster.id] = swordMaster
+        model.catalogDays[1] = [swordMaster.id]
+        model.catalogEpisodes[swordMaster.id] = [ep1, ep2]
+        model.calendarAirings[5001] = BgmlistAiring(anchor: monJan5At0005, begin: monJan5At0005)
+        model.calendarBgmlistBeginDates[5001] = monJan5At0005
+
+        // 1. Episode 1 & Episode 2 effective air dates shift cleanly to Monday 00:05 Beijing.
+        #expect(model.effectiveEpisodeAirDate(ep1, for: swordMaster) == monJan5At0005)
+        #expect(model.effectiveEpisodeAirDate(ep2, for: swordMaster) == monJan12At0005)
+
+        // 2. Detail primary watchAction formats Beijing Monday Jan 5 (matching Detail's "周一 00:05 更新" and Broadcast's "1月5日 00:05 首播").
+        let action = model.subjectWatchAction(for: swordMaster)
+        #expect(action == .upcoming(monJan5At0005))
+        #expect(action.title == "预计 1月5日 放送")
+
+        // 3. Viewing Tomorrow (Jan 4) when real today is Sat Jan 3 must label Jan 5 as "后天 · 1月5日" (2天后), NOT "明天 · 1月5日" (1天后).
+        let upcomingFromTomorrow = model.calendarUpcomingPremieres(after: sunJan4, referenceToday: satJan3)
+        #expect(upcomingFromTomorrow.map(\.subject.id) == [swordMaster.id])
+        #expect(upcomingFromTomorrow[0].daysUntil == 2)
+        #expect(upcomingFromTomorrow[0].dateLabel == "后天 · 1月5日")
+        #expect(upcomingFromTomorrow[0].scheduleBadgeText == "后天 · 1月5日 00:05 首播")
+
+        // 4. Unified Detail header/archive air date string aligns Japan 30h "2099-01-04" -> Beijing "2099-01-05".
+        #expect(model.effectiveAirDateString(for: swordMaster) == "2099-01-05")
+        #expect(model.broadcastCalendar.timeZone.identifier == "Asia/Shanghai")
+
+        // 5. Reminder slot prevents early weekly misfire before premiere and supports AniList-only fallback.
+        let prePremiereSlot = try #require(model.resolvedReminderSlot(for: swordMaster, now: satJan3))
+        #expect(prePremiereSlot.clockTime == "00:05")
+        #expect(prePremiereSlot.isoWeekday == 1)
+        #expect(prePremiereSlot.oneShotPremiereFireDate(after: satJan3) == monJan5At0005)
+        #expect(prePremiereSlot.oneShotPremiereFireDate(after: monJan5At0005) == nil)
+
+        // AniList-only show (no bgmlist slot) still produces a valid reminder slot.
+        let aniOnlyShow = Subject(
+            id: "bgm-5002", bgmSubjectId: 5002, title: "仅 AniList 番剧", originalTitle: "AniList Only Show",
+            tagline: "", synopsis: "", year: 2099, season: "2099冬", genres: [],
+            posterAsset: nil, backdropAsset: nil, accentHex: "#3C5E8C", rating: 7.5,
+            totalEpisodes: 12, weekday: 2, broadcastTime: "",
+            followState: .planned, updateState: .scheduled, isSeasonPick: false,
+            airDate: nil
+        )
+        model.catalogSubjects[aniOnlyShow.id] = aniOnlyShow
+        model.catalogDays[3] = [aniOnlyShow.id]
+        let tueJan6At2130 = try #require(DateComponents(calendar: bj, timeZone: bj.timeZone, year: 2099, month: 1, day: 6, hour: 21, minute: 30).date)
+        model.calendarAniListSnapshot = AniListScheduleSnapshot(
+            windowStart: satJan3,
+            windowEnd: monJan12At0005,
+            episodes: [
+                AniListAiringEpisode(
+                    mediaID: 88001,
+                    episode: 1,
+                    airingAt: tueJan6At2130,
+                    titleNative: "AniList Only Show",
+                    titleRomaji: "AniList Only Show",
+                    titleEnglish: nil,
+                    synonyms: []
+                )
+            ]
+        )
+        model.calendarAniListIndexCache = nil
+        let aniSlot = try #require(model.resolvedReminderSlot(for: aniOnlyShow, now: satJan3))
+        #expect(aniSlot.isoWeekday == 2)
+        #expect(aniSlot.clockTime == "21:30")
+        #expect(aniSlot.oneShotPremiereFireDate(after: satJan3) == tueJan6At2130)
     }
 }

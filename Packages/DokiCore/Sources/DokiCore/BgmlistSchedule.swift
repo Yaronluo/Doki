@@ -47,6 +47,13 @@ public struct BgmlistSchedule: Codable, Sendable {
         self.items = items
     }
 
+    /// Merges two schedules (e.g. `onair` + seasonal `archive/{YYYYqN}`).
+    /// Downstream `airings()`, `beginDates()`, and `endDates()` resolve duplicates
+    /// per Bangumi subject ID by picking the newest anchor.
+    public func merged(with other: BgmlistSchedule) -> BgmlistSchedule {
+        BgmlistSchedule(items: items + other.items)
+    }
+
     /// Complete on-air entries parsed from bgmlist so the broadcast calendar can
     /// render independently when Bangumi `/calendar` is unreachable.
     public func onAirEntries(
@@ -103,7 +110,12 @@ public struct BgmlistSchedule: Codable, Sendable {
             }
             let airDate = item.begin.flatMap(Self.parseDate).map { dayFormatter.string(from: $0) }
                 ?? dayFormatter.string(from: anchor)
-            let airing = BgmlistAiring(anchor: anchor, end: item.end.flatMap(Self.parseDate), timeZone: timeZone)
+            let airing = BgmlistAiring(
+                anchor: anchor,
+                begin: item.begin.flatMap(Self.parseDate),
+                end: item.end.flatMap(Self.parseDate),
+                timeZone: timeZone
+            )
             let key = bgmID.map { "bgm-\($0)" } ?? "bgmlist-\(rawOriginal.isEmpty ? displayTitle : rawOriginal)"
             let entry = BgmlistOnAirEntry(
                 bgmSubjectID: bgmID,
@@ -146,11 +158,39 @@ public struct BgmlistSchedule: Codable, Sendable {
                 guard let id = Int(site.id), id > 0 else { continue }
                 if let previous = result[id], previous.anchor > anchor { continue }
                 result[id] = BgmlistAiring(anchor: anchor,
+                                           begin: item.begin.flatMap(Self.parseDate),
                                            end: item.end.flatMap(Self.parseDate),
                                            timeZone: timeZone)
             }
         }
         return result
+    }
+
+    /// Bangumi subject ID -> explicit `begin` premiere timestamp reported by bgmlist.
+    /// Useful for filtering not-yet-premiered seasonal shows and showing upcoming premieres.
+    public func beginDates() -> [Int: Date] {
+        var latestByID: [Int: (anchor: Date, begin: Date?)] = [:]
+        for item in items {
+            let parsedBegin = item.begin.flatMap(Self.parseDate)
+            let anchor: Date
+            if let broadcast = item.broadcast {
+                let parts = broadcast.split(separator: "/", omittingEmptySubsequences: false)
+                if parts.count == 3, parts[0] == "R", parts[2] == "P7D",
+                   let parsed = Self.parseDate(String(parts[1])) {
+                    anchor = parsed
+                } else {
+                    anchor = parsedBegin ?? .distantPast
+                }
+            } else {
+                anchor = parsedBegin ?? .distantPast
+            }
+            for site in item.sites ?? [] where site.site == "bangumi" {
+                guard let id = Int(site.id), id > 0 else { continue }
+                if let previous = latestByID[id], previous.anchor > anchor { continue }
+                latestByID[id] = (anchor, parsedBegin)
+            }
+        }
+        return latestByID.compactMapValues(\.begin)
     }
 
     /// Bangumi subject ID -> explicit `end` timestamp reported by bgmlist.
@@ -231,13 +271,16 @@ public struct BgmlistOnAirEntry: Equatable, Sendable {
 /// `weekday` is 1=Monday ... 7=Sunday.
 public struct BgmlistAiring: Equatable, Sendable {
     public let anchor: Date
+    public let begin: Date?
     public let end: Date?
     public let timeZone: TimeZone
 
     public init(anchor: Date,
+                begin: Date? = nil,
                 end: Date? = nil,
                 timeZone: TimeZone = TimeZone(identifier: "Asia/Shanghai")!) {
         self.anchor = anchor
+        self.begin = begin
         self.end = end
         self.timeZone = timeZone
     }
@@ -302,8 +345,94 @@ public struct DirectBgmlistClient: Sendable {
         self.http = http
     }
 
+    /// Returns the `(year, quarter)` (1..4) in Beijing time for `date`.
+    public static func seasonCode(
+        for date: Date,
+        timeZone: TimeZone = TimeZone(identifier: "Asia/Shanghai")!
+    ) -> (year: Int, quarter: Int) {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
+        let comps = cal.dateComponents([.year, .month], from: date)
+        let year = comps.year ?? 2026
+        let month = comps.month ?? 1
+        let quarter = ((max(1, min(12, month)) - 1) / 3) + 1
+        return (year, quarter)
+    }
+
+    public static func archiveEndpoint(year: Int, quarter: Int) -> URL {
+        URL(string: "https://bgmlist.com/api/v1/bangumi/archive/\(year)q\(quarter)")!
+    }
+
+    /// Archive endpoints relevant around `date`: always the current quarter,
+    /// plus the next quarter during the final 18 days of a quarter (for upcoming
+    /// season premieres) and the previous quarter during the first 14 days (for
+    /// carryover cour-2 shows).
+    public static func relevantArchiveEndpoints(
+        for date: Date,
+        timeZone: TimeZone = TimeZone(identifier: "Asia/Shanghai")!
+    ) -> [URL] {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
+        let comps = cal.dateComponents([.year, .month, .day], from: date)
+        let year = comps.year ?? 2026
+        let month = comps.month ?? 1
+        let day = comps.day ?? 1
+        let quarter = ((max(1, min(12, month)) - 1) / 3) + 1
+
+        var urls: [URL] = [archiveEndpoint(year: year, quarter: quarter)]
+        let quarterStartMonth = (quarter - 1) * 3 + 1
+        let quarterEndMonth = quarterStartMonth + 2
+
+        if month == quarterStartMonth && day <= 14 {
+            let prevQ = quarter == 1 ? 4 : quarter - 1
+            let prevY = quarter == 1 ? year - 1 : year
+            urls.append(archiveEndpoint(year: prevY, quarter: prevQ))
+        }
+        if month == quarterEndMonth && day >= 13 {
+            let nextQ = quarter == 4 ? 1 : quarter + 1
+            let nextY = quarter == 4 ? year + 1 : year
+            urls.append(archiveEndpoint(year: nextY, quarter: nextQ))
+        }
+        return urls
+    }
+
     public func schedule() async throws -> BgmlistSchedule {
         let data = try await http.get(Self.endpoint, maxBytes: 2 * 1024 * 1024)
         return try JSONDecoder().decode(BgmlistSchedule.self, from: data)
+    }
+
+    /// Fetches the live `onair` feed together with the current (and adjacent
+    /// transition-window) seasonal archives so newly announced / upcoming
+    /// seasonal shows get full broadcast clocks and premiere timestamps even
+    /// before their first episode airs.
+    public func fullSchedule(asOf date: Date = .now) async throws -> BgmlistSchedule {
+        let endpoints = [Self.endpoint] + Self.relevantArchiveEndpoints(for: date)
+        let http = self.http
+        let results: [(index: Int, schedule: BgmlistSchedule?, error: (any Error)?)] = await withTaskGroup(
+            of: (Int, BgmlistSchedule?, (any Error)?).self
+        ) { group in
+            for (index, url) in endpoints.enumerated() {
+                group.addTask {
+                    do {
+                        let data = try await http.get(url, maxBytes: 4 * 1024 * 1024)
+                        let decoded = try JSONDecoder().decode(BgmlistSchedule.self, from: data)
+                        return (index, decoded, nil)
+                    } catch {
+                        return (index, nil, error)
+                    }
+                }
+            }
+            var collected: [(Int, BgmlistSchedule?, (any Error)?)] = []
+            for await item in group {
+                collected.append(item)
+            }
+            return collected.sorted { $0.0 < $1.0 }
+        }
+
+        let schedules = results.compactMap(\.schedule)
+        if let first = schedules.first {
+            return schedules.dropFirst().reduce(first) { $0.merged(with: $1) }
+        }
+        throw results.compactMap(\.error).first ?? DirectServiceError("无法获取放送时刻表。")
     }
 }

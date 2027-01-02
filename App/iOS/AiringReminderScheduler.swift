@@ -27,31 +27,38 @@ final class AiringReminderScheduler {
         var beijingCalendar = Calendar(identifier: .gregorian)
         beijingCalendar.timeZone = beijingTZ
 
+        let now = Date.now
         for subject in targets {
-            guard let airing = model.activeCalendarAiring(for: subject) else { continue }
-            // airing.weekday is ISO 1 (Mon) .. 7 (Sun); Calendar.weekday is 1 (Sun) .. 7 (Sat).
-            let rawMinutes = max(0, airing.sortMinutes(for: airing.weekday))
-            let dayShift = rawMinutes / (24 * 60)
-            let minuteOfDay = rawMinutes % (24 * 60)
-            let shiftedISOWeekday = ((airing.weekday - 1 + dayShift) % 7) + 1
-            let appleWeekday = (shiftedISOWeekday % 7) + 1
-
-            var components = DateComponents()
-            components.calendar = beijingCalendar
-            components.timeZone = beijingTZ
-            components.weekday = appleWeekday
-            components.hour = minuteOfDay / 60
-            components.minute = minuteOfDay % 60
+            guard let slot = model.resolvedReminderSlot(for: subject, now: now) else { continue }
 
             let content = UNMutableNotificationContent()
             content.title = "开播提醒"
-            content.body = "《\(subject.title)》即将播出（\(airing.clockTime)）"
+            content.body = "《\(subject.title)》即将播出（\(slot.clockTime)）"
             content.sound = .default
             content.userInfo = ["subjectID": subject.id, "bgmSubjectID": subject.bgmSubjectId]
 
-            let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: true)
+            let trigger: UNCalendarNotificationTrigger
+            let identifier: String
+            if let premiereFire = slot.oneShotPremiereFireDate(after: now) {
+                // Not yet premiered: fire once on the exact Beijing premiere date/time
+                // so weekly repeating triggers never misfire on earlier weeks before Ep 1 airs.
+                var comps = beijingCalendar.dateComponents([.year, .month, .day, .hour, .minute], from: premiereFire)
+                comps.calendar = beijingCalendar
+                comps.timeZone = beijingTZ
+                trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+                identifier = "airing-\(subject.bgmSubjectId)-premiere"
+            } else {
+                var components = DateComponents()
+                components.calendar = beijingCalendar
+                components.timeZone = beijingTZ
+                components.weekday = slot.appleWeekday
+                components.hour = slot.hour
+                components.minute = slot.minute
+                trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: true)
+                identifier = "airing-\(subject.bgmSubjectId)-weekly"
+            }
             let request = UNNotificationRequest(
-                identifier: "airing-\(subject.bgmSubjectId)-weekly",
+                identifier: identifier,
                 content: content,
                 trigger: trigger
             )

@@ -867,8 +867,14 @@ struct IOSHeroArtworkBackground: View {
         let key = keys[selected]
         let existing = posters[key.id]
         // While the TMDB portrait is still resolving, wait in the Cel stage
-        // instead of painting the printed-title Bangumi cover first.
-        if key.portrait == nil && awaitingPortraitIDs.contains(key.id) { return }
+        // instead of painting the printed-title Bangumi cover first. Also
+        // proactively trigger portrait resolution here so any host view
+        // (Discover, Broadcast, etc.) can never deadlock waiting on
+        // `discoveryPortraitAttemptedIDs`.
+        if key.portrait == nil && awaitingPortraitIDs.contains(key.id) {
+            await model.prepareDiscoveryPortrait(key.id)
+            return
+        }
         failedIDs.remove(key.id)
         let neighbors = Set([(selected + keys.count - 1) % keys.count, (selected + 1) % keys.count])
             .subtracting([selected]).sorted().map { keys[$0] }

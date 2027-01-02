@@ -15,14 +15,31 @@ public enum SubjectWatchAction: Equatable {
         }
     }
 
+    private static let beijingCalendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? TimeZone(secondsFromGMT: 8 * 3600)!
+        return calendar
+    }()
+
     public var title: String {
         switch self {
         case let .resume(episode, seconds):
-            "继续第 \(episode.sort.formatted()) 话 · \(PlaybackProgressPolicy.displayTime(seconds))"
-        case let .play(episode): "播放第 \(episode.sort.formatted()) 话"
-        case let .upcoming(date): date.map { "预计 \($0.formatted(.dateTime.month().day())) 放送" } ?? "下一话尚未更新"
-        case .completed: "已看完 · 选择重看"
-        case .unavailable: "暂无可播分集"
+            return "继续第 \(episode.sort.formatted()) 话 · \(PlaybackProgressPolicy.displayTime(seconds))"
+        case let .play(episode):
+            return "播放第 \(episode.sort.formatted()) 话"
+        case let .upcoming(date):
+            if let date {
+                let comps = Self.beijingCalendar.dateComponents([.month, .day], from: date)
+                if let month = comps.month, let day = comps.day {
+                    return "预计 \(month)月\(day)日 放送"
+                }
+                return "预计 \(date.formatted(.dateTime.month().day())) 放送"
+            }
+            return "下一话尚未更新"
+        case .completed:
+            return "已看完 · 选择重看"
+        case .unavailable:
+            return "暂无可播分集"
         }
     }
 }
@@ -327,7 +344,11 @@ public extension AppModel {
 
     private func hasAired(_ episode: Episode, for subject: Subject, at now: Date) -> Bool {
         if !subject.isRealCatalog { return episode.availability == .available }
-        guard let airDate = episode.airDate else { return episode.availability == .available }
+        let resolved = effectiveEpisodeAirDateResolution(episode, for: subject)
+        guard let airDate = resolved.date else { return episode.availability == .available }
+        if resolved.hasExactClock {
+            return airDate <= now
+        }
         let calendar = DiscoveryPolicy.calendar
         let airDay = calendar.startOfDay(for: airDate)
         let today = calendar.startOfDay(for: now)
@@ -426,7 +447,7 @@ public extension AppModel {
         if let future = chapters.first(where: { episode in
             !watchedForContinuity(episode) && !hasAired(episode, for: subject, at: now)
                 && (episode.airDate != nil || episode.availability == .scheduled)
-        }) { return .upcoming(future.airDate) }
+        }) { return .upcoming(effectiveEpisodeAirDate(future, for: subject)) }
         let latest = latestMeaningfulPosition(for: subject.id) ?? latestPosition(for: subject.id)
         if !eligible.isEmpty && eligible.allSatisfy({ watchedForContinuity($0) })
             && (subject.totalEpisodes <= 0 || eligible.count >= subject.totalEpisodes) {

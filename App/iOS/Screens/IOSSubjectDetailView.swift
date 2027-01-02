@@ -1707,7 +1707,7 @@ struct IOSSubjectDetailView: View {
         if !subject.originalTitle.isEmpty && subject.originalTitle != subject.title {
             items.append(("原名", subject.originalTitle))
         }
-        if let airDate = subject.airDate, !airDate.isEmpty {
+        if let airDate = model.effectiveAirDateString(for: subject), !airDate.isEmpty {
             items.append(("首播日期", airDate))
         } else if subject.year > 0 {
             items.append(("年份", String(subject.year)))

@@ -86,13 +86,15 @@ enum MacSubjectDetailLogic {
 
     static func metadataFacts(
         for subject: Subject,
-        danmakuTitle: String?
+        danmakuTitle: String?,
+        effectiveAirDate: String? = nil
     ) -> [(label: String, value: String, interactiveDanmaku: Bool)] {
         var items: [(label: String, value: String, interactiveDanmaku: Bool)] = []
         if !subject.originalTitle.isEmpty && subject.originalTitle != subject.title {
             items.append(("原名", subject.originalTitle, false))
         }
-        if let airDate = subject.airDate, !airDate.isEmpty {
+        let resolvedAirDate = effectiveAirDate ?? subject.airDate
+        if let airDate = resolvedAirDate, !airDate.isEmpty {
             items.append(("首播", airDate, false))
         } else if subject.year > 0 {
             items.append(("年份", String(subject.year), false))

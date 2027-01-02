@@ -17,6 +17,7 @@ struct DetailReadingSheet: View {
     var taglineOverride: String? = nil
     var episodeTitleOverride: String? = nil
     var episodeSynopsisOverride: String? = nil
+    var airDateOverride: String? = nil
     var characters: [CatalogCredit] = []
     var ai: AICompanionModel? = nil
     @Environment(\.dismiss) private var dismiss
@@ -138,7 +139,7 @@ struct DetailReadingSheet: View {
                     if let count = stats.wish { Text("想看 \(count.formatted())") }
                 }.font(DokiType.body)
             }
-            Text([subject.airDate, subject.season].compactMap { $0 }.joined(separator: " · ")).font(DokiType.body)
+            Text([airDateOverride ?? subject.airDate, subject.season].compactMap { $0 }.joined(separator: " · ")).font(DokiType.body)
         }
     }
 }

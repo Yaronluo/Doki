@@ -178,12 +178,26 @@ public final class AppModel {
     public var calendarAirings: [Int: BgmlistAiring] = [:] {
         didSet { derivedStateVersion &+= 1 }
     }
+    /// Explicit bgmlist `begin` premiere timestamps keyed by Bangumi subject id
+    /// so not-yet-premiered seasonal shows stay out of earlier dates and appear
+    /// cleanly in the upcoming premieres section.
+    public var calendarBgmlistBeginDates: [Int: Date] = [:] {
+        didSet { derivedStateVersion &+= 1 }
+    }
     /// Explicit bgmlist `end` timestamps keyed by Bangumi subject id so ended
     /// shows can be hidden from weekly calendar views even when Bangumi `/calendar`
     /// still lists them.
     public var calendarBgmlistEndDates: [Int: Date] = [:] {
         didSet { derivedStateVersion &+= 1 }
     }
+    /// Cached raw bgmlist items (for multilingual title cross-matching with AniList).
+    @ObservationIgnored public var calendarBgmlistItems: [BgmlistSchedule.Item] = []
+    /// Per-episode exact airing timestamps & episode numbers from AniList GraphQL.
+    public var calendarAniListSnapshot: AniListScheduleSnapshot? {
+        didSet { derivedStateVersion &+= 1 }
+    }
+    @ObservationIgnored public var cachedAniListScheduleClient: DirectAniListScheduleClient?
+    @ObservationIgnored public var calendarAniListIndexCache: (version: Int, map: [String: [AniListAiringEpisode]])?
     /// Bumped whenever `episodeStillRecords` gains or changes a `TMDBAiring`
     /// snapshot so calendar views re-evaluate completion without observing stills.
     public var calendarCompletionRevision: Int = 0 {
@@ -1505,7 +1519,11 @@ public final class AppModel {
             defaults.removeObject(forKey: "doki.discovery.snapshot.v1")
             catalogDays = [:]
             calendarAirings = [:]
+            calendarBgmlistBeginDates = [:]
             calendarBgmlistEndDates = [:]
+            calendarBgmlistItems = []
+            calendarAniListSnapshot = nil
+            calendarAniListIndexCache = nil
             calendarCompletionVerifiedAt = [:]
             for task in calendarCompletionTasks.values { task.cancel() }
             calendarCompletionTasks = [:]

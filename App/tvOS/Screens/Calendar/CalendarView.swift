@@ -40,11 +40,11 @@ struct CalendarView: View {
     }
 
     private var today: Date {
-        Calendar.current.startOfDay(for: referenceNow)
+        model.broadcastCalendar.startOfDay(for: referenceNow)
     }
 
     private var isSelectedToday: Bool {
-        Calendar.current.isDate(selectedDate, inSameDayAs: today)
+        model.broadcastCalendar.isDate(selectedDate, inSameDayAs: today)
     }
 
     private var timeStatus: (text: String, isError: Bool) {
@@ -54,7 +54,7 @@ struct CalendarView: View {
     }
 
     private func headerSubtitle(dayCount: Int) -> String {
-        let weekday = DokiDate.weekdayName(Calendar.current.component(.weekday, from: selectedDate))
+        let weekday = DokiDate.weekdayName(model.broadcastCalendar.component(.weekday, from: selectedDate))
         let relative = model.calendarRelativePrefix(for: selectedDate)
         let prefix = relative == weekday ? "" : "\(relative) · "
         return "\(prefix)\(DokiDate.shortDate(selectedDate)) \(weekday) · \(dayCount) 部放送"
@@ -112,13 +112,15 @@ struct CalendarView: View {
     }
 
     var body: some View {
-        let todayHeroLineup = model.broadcastHeroLineup(limit: 5, preferWidescreen: true)
-        let entries = model.calendarSortedDayEntries(on: selectedDate)
+        let cal = model.broadcastCalendar
+        let todayHeroLineup = model.broadcastHeroLineup(limit: 5, preferWidescreen: true, calendar: cal)
+        let entries = model.calendarSortedDayEntries(on: selectedDate, calendar: cal)
         let snapshot = BroadcastChronicleBuilder.snapshot(
             entries: entries,
             filter: followedOnly ? .followed : .all,
             isSelectedToday: isSelectedToday,
-            now: referenceNow
+            now: referenceNow,
+            calendar: cal
         )
         let resolvedStage = resolveStage(heroLineup: todayHeroLineup, snapshot: snapshot)
         let stageSubject = resolvedStage?.subject
@@ -473,6 +475,35 @@ struct CalendarView: View {
             )
         }
 
+        let upcomingPremieres = model.calendarUpcomingPremieres(after: selectedDate, limit: 18)
+        if !upcomingPremieres.isEmpty {
+            result.append(
+                TVWallSection(
+                    id: "calendar-upcoming-premieres",
+                    header: AnyView(
+                        HStack(spacing: 12) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(DokiTheme.accent)
+                            Text("本季即将开播")
+                                .font(.system(size: 24, weight: .bold))
+                                .foregroundStyle(.white)
+                            DokiShelfBadgePill(text: "\(upcomingPremieres.count) 部")
+                            Spacer()
+                        }
+                        .padding(.horizontal, DokiTheme.pagePadding)
+                    ),
+                    headerRevision: "upcoming-\(upcomingPremieres.count)",
+                    headerHeight: Layout.heroSectionHeaderHeight,
+                    size: CGSize(width: Layout.cardWidth, height: Layout.cardHeight),
+                    gap: Layout.columnGap,
+                    spacing: 24,
+                    revealsWholeRow: true,
+                    items: upcomingPremieres.map(upcomingPremiereItem)
+                )
+            )
+        }
+
         return result
     }
 
@@ -548,25 +579,63 @@ struct CalendarView: View {
         )
     }
 
+    private func upcomingPremiereItem(_ item: BroadcastUpcomingPremiere) -> TVWallItem {
+        let subject = item.subject
+        let badge = DokiBadge(item.isFollowed ? "在追" : "首播", tone: .accent)
+        return TVWallItem(
+            id: "calendar-upcoming-\(subject.id)",
+            label: "\(subject.title)，\(item.scheduleBadgeText)",
+            poster: true,
+            previewSubjectID: subject.id,
+            menu: quickMenu(for: subject),
+            revision: "\(subject.id)|\(item.scheduleBadgeText)|\(item.isFollowed)",
+            content: { _ in
+                AnyView(DokiPosterTile(
+                    subject: subject,
+                    badge: badge,
+                    width: Layout.cardWidth,
+                    timeLabel: item.scheduleBadgeText
+                ))
+            },
+            select: {
+                model.calendarFocusID = "calendar-upcoming-\(subject.id)"
+                model.transitionSourceID = nil
+                model.selectPoster(subject, in: .calendar)
+            }
+        )
+    }
+
     private func posterItem(_ entry: BroadcastChronicleEntry) -> TVWallItem {
         let subject = entry.subject
         let display = entry.airingDisplay
         let followed = entry.isFollowed
-        let badge: DokiBadge? = followed ? DokiBadge("追", tone: .accent) : nil
-        let label = "\(subject.title)，\(display?.label ?? "时间未公布")"
+        let badge: DokiBadge? = {
+            if entry.isPremiere { return DokiBadge("首播", tone: .accent) }
+            if followed { return DokiBadge("追", tone: .accent) }
+            return nil
+        }()
+        let label = "\(subject.title)，\(display?.label ?? "时间未公布")\(entry.episodeBadgeText.map { "，\($0)" } ?? "")"
+        let tileTimeLabel: String? = {
+            switch (display?.shortLabel, entry.episodeBadgeText) {
+            case let (clock?, ep?): return "\(clock) · \(ep)"
+            case let (clock?, nil): return clock
+            case let (nil, ep?): return ep
+            case (nil, nil): return nil
+            }
+        }()
         return TVWallItem(
             id: Self.posterID(for: subject),
             label: label,
             poster: true,
             previewSubjectID: subject.id,
             menu: quickMenu(for: subject),
-            revision: "\(subject.id)|\(subject.title)|\(subject.preferredCardPosterURL?.absoluteString ?? "")|\(display?.label ?? "")|\(followed)",
+            revision: "\(subject.id)|\(subject.title)|\(subject.preferredCardPosterURL?.absoluteString ?? "")|\(tileTimeLabel ?? "")|\(followed)",
             content: { _ in
                 AnyView(DokiPosterTile(
                     subject: subject,
                     badge: badge,
                     width: Layout.cardWidth,
-                    timeLabel: display?.shortLabel
+                    timeLabel: tileTimeLabel
                 ))
             },
             select: {

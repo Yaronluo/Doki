@@ -1654,8 +1654,13 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             : []
         let weekdayNames = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
         let now = Date.now
-        let todayISO = Self.isoWeekday(for: now)
-        let todayDateStr = Self.localDayString(for: now)
+        let cal = model.broadcastCalendar
+        let todayISO = Self.isoWeekday(for: now, calendar: cal)
+        let todayDateStr = Self.localDayString(for: now, calendar: cal)
+
+        if !model.usesFixtures {
+            await model.loadCalendarTimes(force: false)
+        }
 
         if rawScope == "week" {
             if model.calendarSubjects(for: now).isEmpty && !model.usesFixtures {
@@ -1665,7 +1670,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             var cards: [AIRichCard] = []
             var totalShows = 0
             for day in 1...7 {
-                let d = Self.dateForWeekday(day, relativeTo: now)
+                let d = Self.dateForWeekday(day, relativeTo: now, calendar: cal)
                 var daySubjects = model.calendarSubjects(for: d)
                 if watchingOnly {
                     daySubjects = daySubjects.filter { watchingSet.contains($0.id) }
@@ -1723,7 +1728,7 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
             )
         }
 
-        let targetDate = Self.dateForWeekday(requestedWeekday, relativeTo: now)
+        let targetDate = Self.dateForWeekday(requestedWeekday, relativeTo: now, calendar: cal)
         var subjects = model.calendarSubjects(for: targetDate)
         if subjects.isEmpty, !model.usesFixtures {
             await model.refreshCalendar(revalidate: false)
@@ -4191,23 +4196,21 @@ public final class AppModelAIToolExecutor: AICompanionToolExecuting {
         )
     }
 
-    private static func isoWeekday(for date: Date) -> Int {
-        let cal = Calendar.current
-        let sysWeekday = cal.component(.weekday, from: date)
+    private static func isoWeekday(for date: Date, calendar: Calendar = .current) -> Int {
+        let sysWeekday = calendar.component(.weekday, from: date)
         return sysWeekday == 1 ? 7 : sysWeekday - 1
     }
 
-    private static func localDayString(for date: Date) -> String {
-        let comps = Calendar.current.dateComponents([.year, .month, .day], from: date)
+    private static func localDayString(for date: Date, calendar: Calendar = .current) -> String {
+        let comps = calendar.dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d-%02d-%02d", comps.year ?? 2026, comps.month ?? 1, comps.day ?? 1)
     }
 
-    private static func dateForWeekday(_ weekday: Int?, relativeTo reference: Date = .now) -> Date {
+    private static func dateForWeekday(_ weekday: Int?, relativeTo reference: Date = .now, calendar: Calendar = .current) -> Date {
         guard let weekday, (1...7).contains(weekday) else { return reference }
-        let cal = Calendar.current
-        let isoToday = isoWeekday(for: reference)
+        let isoToday = isoWeekday(for: reference, calendar: calendar)
         let delta = weekday - isoToday
-        return cal.date(byAdding: .day, value: delta, to: reference) ?? reference
+        return calendar.date(byAdding: .day, value: delta, to: reference) ?? reference
     }
 
     private static func invertedRelationLabel(_ label: String) -> String {

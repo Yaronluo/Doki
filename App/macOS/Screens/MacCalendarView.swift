@@ -161,6 +161,7 @@ struct MacCalendarView: View {
     @State private var dayContentOffsetY: CGFloat = 0
     @State private var dayTransitionSequence: Int = 0
     @State private var dayTransitionTask: Task<Void, Never>?
+    @State private var showAllUpcomingPremieres = false
     @State private var extractor = SubjectPosterColorExtractor.shared
     @Namespace private var dayRailNamespace
 
@@ -184,12 +185,12 @@ struct MacCalendarView: View {
     }
 
     private var referenceToday: Date {
-        let calendar = Calendar.current
+        let calendar = model.broadcastCalendar
         return calendar.startOfDay(for: model.usesFixtures ? model.library.referenceDate : Date.now)
     }
 
     private var isSelectedToday: Bool {
-        Calendar.current.isDate(selectedDay, inSameDayAs: referenceToday)
+        model.broadcastCalendar.isDate(selectedDay, inSameDayAs: referenceToday)
     }
 
     private var weekMatrixColumns: [MacBroadcastMatrixColumn] {
@@ -205,27 +206,30 @@ struct MacCalendarView: View {
     }
 
     var body: some View {
+        let cal = model.broadcastCalendar
         let now = model.usesFixtures ? model.library.referenceDate : Date.now
         let days = model.calendarWindow
-        let todayHeroLineup = model.broadcastHeroLineup(limit: 5, preferWidescreen: true)
+        let todayHeroLineup = model.broadcastHeroLineup(limit: 5, preferWidescreen: true, calendar: cal)
         let activeHeroSubject: Subject? = {
             guard !todayHeroLineup.items.isEmpty else { return nil }
             let idx = min(max(heroSelectedIndex, 0), todayHeroLineup.items.count - 1)
             return todayHeroLineup.items[idx].subject
         }()
-        let entries = model.calendarSortedDayEntries(on: selectedDay)
+        let entries = model.calendarSortedDayEntries(on: selectedDay, calendar: cal)
         let snapshot = BroadcastChronicleBuilder.snapshot(
             entries: entries,
             filter: filter.sharedFilter,
             isSelectedToday: isSelectedToday,
-            now: now
+            now: now,
+            calendar: cal
         )
         let daySummaries = viewMode == .desk
             ? model.broadcastDaySummaries(
                 days: days,
                 selectedDay: selectedDay,
                 referenceToday: referenceToday,
-                selectedSnapshot: snapshot
+                selectedSnapshot: snapshot,
+                calendar: cal
             )
             : []
         let activeHeroWideURL = activeHeroSubject.flatMap { model.wideArtworkState(for: $0).previewURL }
@@ -300,6 +304,21 @@ struct MacCalendarView: View {
 
                             // 3. Flattened Lazy Chronicle Timeline (direct LazyVStack children!)
                             chronicleContentArea(snapshot: snapshot)
+
+                            // 4. Upcoming Seasonal Premieres Preview (strictly after selectedDay)
+                            let upcomingPremieres = model.calendarUpcomingPremieres(after: selectedDay, limit: 24)
+                            if !upcomingPremieres.isEmpty {
+                                MacBroadcastUpcomingPremieresSection(
+                                    premieres: upcomingPremieres,
+                                    model: model,
+                                    expanded: $showAllUpcomingPremieres
+                                )
+                                .frame(maxWidth: MacBroadcastDeskLogic.chronicleMaxWidth, alignment: .leading)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.horizontal, MacDesignTokens.horizontalInset)
+                                .padding(.top, 26)
+                                .opacity(dayContentOpacity)
+                            }
                         } else {
                             // Alternative panoramic 7-day board in matching dark-glass cinema style
                             VStack(alignment: .leading, spacing: 14) {

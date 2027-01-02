@@ -126,9 +126,7 @@ public extension AppModel {
     }
     var todayCatalog: [Subject] { calendarSubjects(on: .now) }
     func calendarSubjects(on day: Date, calendar: Calendar = .current) -> [Subject] {
-        (catalogDays[calendar.component(.weekday, from: day)] ?? [])
-            .compactMap { catalogSubjects[$0] }
-            .filter { !isCalendarSubjectEnded($0, on: day, calendar: calendar) }
+        resolvedCalendarSubjects(on: day, calendar: calendar)
     }
     func restoreCatalog() {
         if let choices = defaults.data(forKey: "doki.artwork.choices.v1"), let decoded = try? JSONDecoder().decode([String: ArtworkCandidate].self, from: choices) { artworkChoices = decoded }

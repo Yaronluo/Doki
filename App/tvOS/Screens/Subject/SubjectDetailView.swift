@@ -218,6 +218,7 @@ struct SubjectDetailView: View {
                     taglineOverride: model.displayTagline(for: subject),
                     episodeTitleOverride: targetEpisode.map { model.displayEpisodeTitle(for: $0, subjectID: subject.id) },
                     episodeSynopsisOverride: targetEpisode.map { model.displayEpisodeSynopsis(for: $0, subjectID: subject.id) },
+                    airDateOverride: model.effectiveAirDateString(for: subject),
                     characters: model.characterCredits[subject.id] ?? [],
                     ai: model.ai
                 )

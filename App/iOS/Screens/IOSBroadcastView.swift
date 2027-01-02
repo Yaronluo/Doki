@@ -9,20 +9,21 @@ import DokiAppCore
 private final class IOSBroadcastScrollState {
     var showScrollEdge = false
 
-    func update(_ offset: CGFloat) {
-        let next = offset > (showScrollEdge ? 196 : 220)
+    func update(_ offset: CGFloat, weekBoardMode: Bool) {
+        let onThreshold: CGFloat = weekBoardMode ? 18 : 220
+        let offThreshold: CGFloat = weekBoardMode ? 6 : 196
+        let next = offset > (showScrollEdge ? offThreshold : onThreshold)
         if showScrollEdge != next { showScrollEdge = next }
     }
 }
 
 private struct IOSBroadcastTopScrollEdgeModifier: ViewModifier {
     let scroll: IOSBroadcastScrollState
-    let forceVisible: Bool
 
     func body(content: Content) -> some View {
         content
             .scrollEdgeEffectStyle(.soft, for: .top)
-            .scrollEdgeEffectHidden(!(forceVisible || scroll.showScrollEdge), for: .top)
+            .scrollEdgeEffectHidden(!scroll.showScrollEdge, for: .top)
     }
 }
 
@@ -57,6 +58,7 @@ struct IOSBroadcastView: View {
     @State private var dayContentOffsetY: CGFloat = 0
     @State private var dayTransitionSequence: Int = 0
     @State private var dayTransitionTask: Task<Void, Never>?
+    @State private var showAllUpcomingPremieres = false
 
     private var selectedDay: Date {
         model.selectedCalendarDate
@@ -67,7 +69,7 @@ struct IOSBroadcastView: View {
     }
 
     private var isSelectedToday: Bool {
-        Calendar.current.isDate(selectedDay, inSameDayAs: referenceToday)
+        model.broadcastCalendar.isDate(selectedDay, inSameDayAs: referenceToday)
     }
 
     private var visibleDays: [Date] {
@@ -91,21 +93,24 @@ struct IOSBroadcastView: View {
     }
 
     var body: some View {
+        let cal = model.broadcastCalendar
         let now = referenceToday
-        let todayHeroLineup = model.broadcastHeroLineup(limit: 5, preferWidescreen: false)
+        let todayHeroLineup = model.broadcastHeroLineup(limit: 5, preferWidescreen: false, calendar: cal)
         let heroSubjects = todayHeroLineup.items.map(\.subject)
-        let entries = model.calendarSortedDayEntries(on: selectedDay)
+        let entries = model.calendarSortedDayEntries(on: selectedDay, calendar: cal)
         let snapshot = BroadcastChronicleBuilder.snapshot(
             entries: entries,
             filter: sharedFilter,
             isSelectedToday: isSelectedToday,
-            now: now
+            now: now,
+            calendar: cal
         )
         let daySummaries = model.broadcastDaySummaries(
             days: visibleDays,
             selectedDay: selectedDay,
-            referenceToday: Calendar.current.startOfDay(for: now),
-            selectedSnapshot: snapshot
+            referenceToday: cal.startOfDay(for: now),
+            selectedSnapshot: snapshot,
+            calendar: cal
         )
 
         GeometryReader { geometry in
@@ -124,7 +129,7 @@ struct IOSBroadcastView: View {
                                     heroStageHeight: heroStageHeight
                                 )
                             } else {
-                                Color.clear.frame(height: 108)
+                                Color.clear.frame(height: 126)
                             }
 
                             if let error = model.calendarTimesError {
@@ -210,15 +215,28 @@ struct IOSBroadcastView: View {
                                 }
                                 .accessibilityIdentifier("calendar-grid")
                             }
+
+                            if !weekBoardMode {
+                                let upcomingPremieres = model.calendarUpcomingPremieres(after: selectedDay, limit: 24)
+                                if !upcomingPremieres.isEmpty {
+                                    upcomingPremieresSection(upcomingPremieres)
+                                        .padding(.horizontal, IOSMetrics.horizontalPadding)
+                                        .padding(.top, 22)
+                                        .opacity(dayContentOpacity)
+                                }
+                            }
                         }
                         .padding(.bottom, 108)
                     }
                     .ignoresSafeArea(edges: .top)
-                    .modifier(IOSBroadcastTopScrollEdgeModifier(scroll: scrollState, forceVisible: weekBoardMode))
+                    .modifier(IOSBroadcastTopScrollEdgeModifier(scroll: scrollState))
                     .onScrollGeometryChange(for: CGFloat.self) { geo in
                         geo.contentOffset.y + geo.contentInsets.top
                     } action: { _, offset in
-                        scrollState.update(offset)
+                        scrollState.update(offset, weekBoardMode: weekBoardMode)
+                    }
+                    .onChange(of: weekBoardMode) { _, _ in
+                        scrollState.showScrollEdge = false
                     }
                     .scrollIndicators(.hidden)
                     .refreshable {
@@ -339,16 +357,6 @@ struct IOSBroadcastView: View {
             guard !Task.isCancelled else { return }
             await model.verifyCalendarDayCompletion(on: selectedDay)
         }
-        .task(id: "\(heroSubjects.map(\.id).joined(separator: ","))|\(weekBoardMode)|\(reduceMotion)") {
-            guard heroSubjects.count > 1, !weekBoardMode, !reduceMotion else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(7))
-                guard !Task.isCancelled, heroPager.scrollPosition == nil else { continue }
-                let idx = heroPager.activeIndex(in: heroSubjects)
-                let nextIdx = (idx + 1) % heroSubjects.count
-                heroPager.activeHeroID = heroSubjects[nextIdx].id
-            }
-        }
     }
 
     // MARK: - 1. Fixed Today Vertical Portrait Hero Carousel
@@ -362,10 +370,11 @@ struct IOSBroadcastView: View {
         let subjects = lineup.items.map(\.subject)
         let current = heroPager.activeSubject(in: subjects) ?? subjects[0]
         let pages = lineup.items.map { item in
-            IOSHeroPage(
+            let parts = [item.statusLabel, item.episodeBadgeText, item.isFollowed ? "在追" : nil].compactMap { $0 }
+            return IOSHeroPage(
                 subject: item.subject,
                 synopsis: model.displaySynopsis(for: item.subject),
-                badge: item.isFollowed ? "\(item.statusLabel) · 在追" : item.statusLabel,
+                badge: parts.joined(separator: " · "),
                 isSynopsisLoading: model.isSynopsisResolving(for: item.subject),
                 hasCollection: model.hasCollection(for: item.subject),
                 followState: model.resolvedFollowState(for: item.subject.id)
@@ -407,6 +416,31 @@ struct IOSBroadcastView: View {
         .frame(height: heroStageHeight)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("calendar-today-hero")
+        .task(id: current.id) {
+            async let artwork: Void = model.prepareDiscoveryArtwork(current.id)
+            await model.prepareDiscoveryPortrait(current.id)
+            await artwork
+            if let logo = (model.subject(id: current.id) ?? current).titleLogoURL {
+                try? await DokiArtworkView.prefetchTitleLogo(logo)
+            }
+            guard !Task.isCancelled, subjects.count > 1 else { return }
+            let idx = heroPager.activeIndex(in: subjects)
+            let neighborIndices = [
+                (idx + 1) % subjects.count,
+                (idx - 1 + subjects.count) % subjects.count
+            ]
+            var seen: Set<String> = [current.id]
+            for neighborIndex in neighborIndices {
+                guard !Task.isCancelled, subjects.indices.contains(neighborIndex) else { continue }
+                let neighbor = subjects[neighborIndex]
+                guard seen.insert(neighbor.id).inserted else { continue }
+                await model.prepareDiscoveryArtwork(neighbor.id)
+                await model.prepareDiscoveryPortrait(neighbor.id)
+                if let logo = (model.subject(id: neighbor.id) ?? neighbor).titleLogoURL {
+                    try? await DokiArtworkView.prefetchTitleLogo(logo)
+                }
+            }
+        }
         .task(id: "\(current.id)|\(model.tmdbLanguage)") {
             guard model.needsChineseSynopsis(for: current) else { return }
             try? await Task.sleep(for: .milliseconds(160))
@@ -447,7 +481,7 @@ struct IOSBroadcastView: View {
                             }
                         }
 
-                        Text(IOSBroadcastLogic.compactDayNumber(from: summary.day))
+                        Text(IOSBroadcastLogic.compactDayNumber(from: summary.day, calendar: model.broadcastCalendar))
                             .font(.system(size: 15.5, weight: .bold, design: .rounded).monospacedDigit())
                             .foregroundStyle(selected ? Color(white: 0.08) : .white)
                             .lineLimit(1)
@@ -740,8 +774,22 @@ struct IOSBroadcastView: View {
 
                             Spacer(minLength: 2)
 
-                            if subject.rating != nil || trackedFollow != nil {
+                            if subject.rating != nil || trackedFollow != nil || entry.episodeBadgeText != nil {
                                 HStack(spacing: 8) {
+                                    if let epBadge = entry.episodeBadgeText {
+                                        Text(epBadge)
+                                            .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                            .foregroundStyle(entry.isPremiere ? .white : .white.opacity(0.88))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(
+                                                entry.isPremiere
+                                                    ? IOSPalette.accent.opacity(0.86)
+                                                    : Color.white.opacity(0.14),
+                                                in: Capsule()
+                                            )
+                                    }
+
                                     if let rating = subject.rating, rating > 0 {
                                         HStack(spacing: 4) {
                                             Text("BGM")
@@ -832,6 +880,119 @@ struct IOSBroadcastView: View {
         }
     }
 
+    @ViewBuilder
+    private func upcomingPremieresSection(_ premieres: [BroadcastUpcomingPremiere]) -> some View {
+        let visible = showAllUpcomingPremieres ? premieres : Array(premieres.prefix(6))
+        let cardShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let posterShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(IOSPalette.accent)
+                Text("本季即将开播")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
+                Text("\(premieres.count) 部")
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.74))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.white.opacity(0.12), in: Capsule())
+
+                Spacer(minLength: 4)
+
+                if premieres.count > 6 {
+                    Button {
+                        if reduceMotion {
+                            showAllUpcomingPremieres.toggle()
+                        } else {
+                            withAnimation(.snappy(duration: 0.24)) {
+                                showAllUpcomingPremieres.toggle()
+                            }
+                        }
+                    } label: {
+                        Text(showAllUpcomingPremieres ? "收起" : "查看全部")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.78))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            VStack(spacing: 10) {
+                ForEach(visible) { item in
+                    let sourceID = "calupcoming-\(item.subject.id)"
+                    HStack(spacing: 10) {
+                        NavigationLink(value: AppRoute.subject(item.subject.id)) {
+                            HStack(spacing: 11) {
+                                DokiArtworkView(
+                                    assetName: item.subject.posterAsset,
+                                    title: item.subject.title,
+                                    accentHex: item.subject.accentHex,
+                                    contentMode: .fill,
+                                    remoteURL: model.usesFixtures ? nil : item.subject.preferredCardPosterURL,
+                                    retainWhileLoading: true,
+                                    pixelLimit: 240,
+                                    animateTransition: false
+                                )
+                                .frame(width: 48, height: 68)
+                                .clipShape(posterShape)
+                                .overlay(posterShape.strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
+                                .modifier(OptionalZoomSourceModifier(sourceID: sourceID, namespace: zoomNamespace))
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(item.subject.title)
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+
+                                    HStack(spacing: 6) {
+                                        Text(item.scheduleBadgeText)
+                                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                            .foregroundStyle(IOSPalette.accent)
+                                            .lineLimit(1)
+                                        Text("\(item.daysUntil)天后")
+                                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                                            .foregroundStyle(.white.opacity(0.56))
+                                            .padding(.horizontal, 5.5)
+                                            .padding(.vertical, 1.5)
+                                            .background(Color.white.opacity(0.09), in: Capsule())
+                                    }
+
+                                    if let rating = item.subject.rating, rating > 0 {
+                                        Text(String(format: "BGM %.1f", rating))
+                                            .font(.system(size: 11, weight: .bold).monospacedDigit())
+                                            .foregroundStyle(IOSPalette.ratingGold)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .simultaneousGesture(
+                            TapGesture().onEnded {
+                                zoomCoordinator.register(sourceID: sourceID, for: item.subject.id)
+                            }
+                        )
+
+                        reminderCircleButton(subject: item.subject)
+                    }
+                    .padding(10)
+                    .background(cardSurfaceColor, in: cardShape)
+                    .overlay(cardShape.strokeBorder(Color.white.opacity(0.12), lineWidth: 0.55))
+                    .contextMenu {
+                        subjectContextMenu(item.subject)
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("calendar-upcoming-premieres")
+    }
+
     // MARK: - Day Selection, Filter & GPU Content Transition
 
     private func selectDay(_ day: Date) {
@@ -877,7 +1038,8 @@ struct IOSBroadcastView: View {
     }
 
     private func stepCalendarDay(by delta: Int) {
-        guard let currentIndex = visibleDays.firstIndex(where: { Calendar.current.isDate($0, inSameDayAs: selectedDay) }) else {
+        let cal = model.broadcastCalendar
+        guard let currentIndex = visibleDays.firstIndex(where: { cal.isDate($0, inSameDayAs: selectedDay) }) else {
             return
         }
         let nextIndex = currentIndex + delta
@@ -893,7 +1055,7 @@ struct IOSBroadcastView: View {
         let next = !previous
         let clock = IOSBroadcastLogic.gridBadgeText(
             for: model.calendarAiringDisplay(for: subject, on: selectedDay)
-        )
+        ) ?? model.resolvedReminderSlot(for: subject)?.clockTime
         Task { @MainActor in
             if next {
                 let granted = await AiringReminderScheduler.shared.requestAuthorizationIfNeeded()

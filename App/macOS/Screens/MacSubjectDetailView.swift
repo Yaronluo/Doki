@@ -521,6 +521,7 @@ struct MacSubjectDetailView: View {
             scale: .regular,
             maxGenres: 3,
             preferFullAirDate: true,
+            airDateOverride: model.effectiveAirDateString(for: subject),
             showOngoingFallback: true
         ) {
             if let primaryStudio {

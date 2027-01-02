@@ -199,6 +199,7 @@ public struct DokiCinemaMetadataRow<Trailing: View>: View {
     public var scale: DokiCinemaScale
     public var maxGenres: Int
     public var preferFullAirDate: Bool
+    public var airDateOverride: String?
     public var showOngoingFallback: Bool
     public var isFilm: Bool
     public var seasonBadge: String?
@@ -210,6 +211,7 @@ public struct DokiCinemaMetadataRow<Trailing: View>: View {
         scale: DokiCinemaScale = .regular,
         maxGenres: Int = 3,
         preferFullAirDate: Bool = false,
+        airDateOverride: String? = nil,
         showOngoingFallback: Bool = false,
         isFilm: Bool = false,
         seasonBadge: String? = nil,
@@ -220,6 +222,7 @@ public struct DokiCinemaMetadataRow<Trailing: View>: View {
         self.scale = scale
         self.maxGenres = maxGenres
         self.preferFullAirDate = preferFullAirDate
+        self.airDateOverride = airDateOverride
         self.showOngoingFallback = showOngoingFallback
         self.isFilm = isFilm
         self.seasonBadge = seasonBadge
@@ -228,13 +231,14 @@ public struct DokiCinemaMetadataRow<Trailing: View>: View {
     }
 
     private var dateBadgeText: String? {
-        if preferFullAirDate, let air = subject.airDate, !air.isEmpty {
+        let resolvedAirDate = airDateOverride ?? subject.airDate
+        if preferFullAirDate, let air = resolvedAirDate, !air.isEmpty {
             return air
         }
         if subject.year > 0 {
             return String(subject.year)
         }
-        if let air = subject.airDate, !air.isEmpty {
+        if let air = resolvedAirDate, !air.isEmpty {
             return String(air.prefix(4))
         }
         return nil
@@ -365,6 +369,7 @@ public extension DokiCinemaMetadataRow where Trailing == EmptyView {
         scale: DokiCinemaScale = .regular,
         maxGenres: Int = 3,
         preferFullAirDate: Bool = false,
+        airDateOverride: String? = nil,
         showOngoingFallback: Bool = false,
         isFilm: Bool = false,
         seasonBadge: String? = nil,
@@ -375,6 +380,7 @@ public extension DokiCinemaMetadataRow where Trailing == EmptyView {
             scale: scale,
             maxGenres: maxGenres,
             preferFullAirDate: preferFullAirDate,
+            airDateOverride: airDateOverride,
             showOngoingFallback: showOngoingFallback,
             isFilm: isFilm,
             seasonBadge: seasonBadge,

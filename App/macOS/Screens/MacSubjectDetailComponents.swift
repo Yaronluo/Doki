@@ -836,7 +836,11 @@ struct MacDetailBentoArchiveSection: View {
         let distribution = subject.statistics?.distribution ?? [:]
         let hasReputation = !distribution.isEmpty || (subject.rating ?? 0) > 0
         let danmakuTitle = primaryEpisode.flatMap { model.danmakuMappings[$0.id]?.title }
-        let facts = MacSubjectDetailLogic.metadataFacts(for: subject, danmakuTitle: danmakuTitle)
+        let facts = MacSubjectDetailLogic.metadataFacts(
+            for: subject,
+            danmakuTitle: danmakuTitle,
+            effectiveAirDate: model.effectiveAirDateString(for: subject)
+        )
         let primaryStudio = model.subjectStudios(for: subject.id).first
 
         VStack(alignment: .leading, spacing: 14) {

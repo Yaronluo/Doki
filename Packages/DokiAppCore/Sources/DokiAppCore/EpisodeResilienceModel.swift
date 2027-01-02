@@ -499,6 +499,12 @@ public extension AppModel {
     }
 
     private func isSubjectUpcoming(_ subject: Subject, at now: Date) -> Bool {
+        if let begin = calendarAirings[subject.bgmSubjectId]?.begin ?? calendarBgmlistBeginDates[subject.bgmSubjectId] {
+            return begin > now
+        }
+        if let effectivePremiere = calendarEffectivePremiereDate(for: subject) {
+            return broadcastCalendar.startOfDay(for: effectivePremiere) > broadcastCalendar.startOfDay(for: now)
+        }
         if subject.updateState == .scheduled {
             if let airDate = subject.airDate, let parsed = Self.parseAirDateDay(airDate) {
                 return DiscoveryPolicy.calendar.startOfDay(for: parsed) > DiscoveryPolicy.calendar.startOfDay(for: now)

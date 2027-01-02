@@ -101,8 +101,17 @@ public struct BroadcastHeroItem: Identifiable, Equatable, Sendable {
     public let clockText: String?
     public let statusLabel: String
     public let daypart: BroadcastChronicleDaypart
+    public let episodeNumber: Int?
+    public let isPremiere: Bool
 
     public var id: String { subject.id }
+
+    public var episodeBadgeText: String? {
+        if let episodeNumber, episodeNumber > 0 {
+            return isPremiere ? "首播 · 第 \(episodeNumber) 话" : "第 \(episodeNumber) 话"
+        }
+        return isPremiere ? "首播" : nil
+    }
 
     public init(
         subject: Subject,
@@ -111,7 +120,9 @@ public struct BroadcastHeroItem: Identifiable, Equatable, Sendable {
         phase: BroadcastAiringPhase,
         clockText: String?,
         statusLabel: String,
-        daypart: BroadcastChronicleDaypart
+        daypart: BroadcastChronicleDaypart,
+        episodeNumber: Int? = nil,
+        isPremiere: Bool = false
     ) {
         self.subject = subject
         self.airingDisplay = airingDisplay
@@ -120,6 +131,44 @@ public struct BroadcastHeroItem: Identifiable, Equatable, Sendable {
         self.clockText = clockText
         self.statusLabel = statusLabel
         self.daypart = daypart
+        self.episodeNumber = episodeNumber
+        self.isPremiere = isPremiere
+    }
+}
+
+/// One upcoming seasonal premiere whose official start date is strictly after
+/// the currently selected calendar day.
+public struct BroadcastUpcomingPremiere: Identifiable, Equatable, Sendable {
+    public let subject: Subject
+    public let premiereDate: Date
+    public let clockText: String?
+    public let dateLabel: String
+    public let daysUntil: Int
+    public let isFollowed: Bool
+
+    public var id: String { subject.id }
+
+    public var scheduleBadgeText: String {
+        if let clockText, !clockText.isEmpty {
+            return "\(dateLabel) \(clockText) 首播"
+        }
+        return "\(dateLabel) 首播"
+    }
+
+    public init(
+        subject: Subject,
+        premiereDate: Date,
+        clockText: String?,
+        dateLabel: String,
+        daysUntil: Int,
+        isFollowed: Bool
+    ) {
+        self.subject = subject
+        self.premiereDate = premiereDate
+        self.clockText = clockText
+        self.dateLabel = dateLabel
+        self.daysUntil = daysUntil
+        self.isFollowed = isFollowed
     }
 }
 
@@ -181,11 +230,20 @@ public struct BroadcastChronicleEntry: Identifiable, Equatable, Sendable {
     public let showClockLabel: Bool
     public let isFirstInDay: Bool
     public let isLastInDay: Bool
+    public let episodeNumber: Int?
+    public let isPremiere: Bool
 
     public var id: String { subject.id }
 
     public var isAired: Bool { phase.isAired }
     public var isLiveOrImminent: Bool { phase.isLiveOrImminent }
+
+    public var episodeBadgeText: String? {
+        if let episodeNumber, episodeNumber > 0 {
+            return isPremiere ? "首播 · 第 \(episodeNumber) 话" : "第 \(episodeNumber) 话"
+        }
+        return isPremiere ? "首播" : nil
+    }
 }
 
 /// Flattened lazy row for `LazyVStack` (iPhone & macOS) so each card and the
@@ -445,7 +503,9 @@ public enum BroadcastChronicleBuilder {
                 phase: item.phase,
                 clockText: clock,
                 statusLabel: label,
-                daypart: BroadcastChronicleDaypart.from(sortMinutes: item.entry.airingDisplay?.sortMinutes)
+                daypart: BroadcastChronicleDaypart.from(sortMinutes: item.entry.airingDisplay?.sortMinutes),
+                episodeNumber: item.entry.episodeNumber,
+                isPremiere: item.entry.isPremiere
             )
         }
 
@@ -552,7 +612,9 @@ public enum BroadcastChronicleBuilder {
                     statusTag: tag,
                     showClockLabel: showClock,
                     isFirstInDay: index == 0,
-                    isLastInDay: index == filtered.count - 1
+                    isLastInDay: index == filtered.count - 1,
+                    episodeNumber: item.raw.episodeNumber,
+                    isPremiere: item.raw.isPremiere
                 )
             )
         }
@@ -616,17 +678,18 @@ public extension AppModel {
     func broadcastHeroLineup(
         limit: Int = 5,
         preferWidescreen: Bool,
-        calendar: Calendar = .current
+        calendar: Calendar? = nil
     ) -> BroadcastHeroLineup {
+        let cal = calendar ?? broadcastCalendar
         let now = usesFixtures ? library.referenceDate : Date.now
-        let today = calendar.startOfDay(for: now)
-        let todayEntries = calendarSortedDayEntries(on: today, calendar: calendar)
+        let today = cal.startOfDay(for: now)
+        let todayEntries = calendarSortedDayEntries(on: today, calendar: cal)
 
         var fallbacks: [(date: Date, relativeLabel: String, entries: [CalendarDayEntry])] = []
         if todayEntries.isEmpty {
             let futureDays = calendarWindow.filter { $0 > today }
             for day in futureDays {
-                let entries = calendarSortedDayEntries(on: day, calendar: calendar)
+                let entries = calendarSortedDayEntries(on: day, calendar: cal)
                 if !entries.isEmpty {
                     fallbacks.append((day, calendarRelativePrefix(for: day), entries))
                     break
@@ -650,7 +713,7 @@ public extension AppModel {
             hasSynopsis: { subject in
                 !displaySynopsis(for: subject).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             },
-            calendar: calendar
+            calendar: cal
         )
     }
 
@@ -661,11 +724,12 @@ public extension AppModel {
         selectedDay: Date,
         referenceToday: Date,
         selectedSnapshot: BroadcastChronicleSnapshot,
-        calendar: Calendar = .current
+        calendar: Calendar? = nil
     ) -> [BroadcastDaySummary] {
-        days.map { day in
-            let isToday = calendar.isDate(day, inSameDayAs: referenceToday)
-            if calendar.isDate(day, inSameDayAs: selectedDay) {
+        let cal = calendar ?? broadcastCalendar
+        return days.map { day in
+            let isToday = cal.isDate(day, inSameDayAs: referenceToday)
+            if cal.isDate(day, inSameDayAs: selectedDay) {
                 return BroadcastDaySummary(
                     day: day,
                     relativeLabel: calendarRelativePrefix(for: day),

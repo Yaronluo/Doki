@@ -494,14 +494,14 @@ struct MacBroadcastTodayHeroCarousel: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: heroHeight)
 
-                // Centered minimalist dot/progress pager with hover preview peek
+                // Centered minimalist dot pager with hover preview peek (manual switching only)
                 if items.count > 1 {
                     MacBroadcastHeroPager(
                         model: model,
                         items: items,
                         activeIndex: safeIndex,
-                        progress: progress,
-                        staticFull: reduceMotion || hoveringStage || !isTabActive || MacMotion.isAutomatedCapture
+                        progress: 1,
+                        staticFull: true
                     ) { target in
                         selectHero(target)
                     }
@@ -549,9 +549,6 @@ struct MacBroadcastTodayHeroCarousel: View {
                 guard !Task.isCancelled else { return }
                 await model.enrichSubjectMetadataIfNeeded(active.subject.id)
             }
-            .task(id: "\(items.count)|\(safeIndex)|\(rotationSequence)|\(hoveringStage)|\(isTabActive)|\(isScrolling)|\(reduceMotion)") {
-                await runAutoAdvanceIfNeeded(itemCount: items.count)
-            }
         }
     }
 
@@ -584,6 +581,21 @@ struct MacBroadcastTodayHeroCarousel: View {
                     in: Capsule()
                 )
                 .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.7))
+
+                if let epBadge = item.episodeBadgeText {
+                    Text(epBadge)
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundStyle(item.isPremiere ? .white : .white.opacity(0.92))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(
+                            item.isPremiere
+                                ? Color(dokiHex: "E85D75").opacity(0.86)
+                                : Color.white.opacity(0.16),
+                            in: Capsule()
+                        )
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.6))
+                }
 
                 if item.isFollowed {
                     HStack(spacing: 4) {
@@ -701,8 +713,6 @@ struct MacBroadcastTodayHeroCarousel: View {
     private func selectHero(_ index: Int) {
         guard lineup.items.indices.contains(index), index != safeIndex else { return }
         selectedIndex = index
-        progress = 0
-        rotationSequence &+= 1
     }
 
     private func stepHero(by delta: Int) {
@@ -710,30 +720,6 @@ struct MacBroadcastTodayHeroCarousel: View {
         guard count > 1 else { return }
         let next = ((safeIndex + delta) % count + count) % count
         selectHero(next)
-    }
-
-    private func runAutoAdvanceIfNeeded(itemCount: Int) async {
-        guard itemCount > 1,
-              isTabActive,
-              !hoveringStage,
-              !isScrolling,
-              !reduceMotion,
-              !MacMotion.isAutomatedCapture else {
-            progress = 1.0
-            return
-        }
-        progress = 0
-        let totalSteps = 28
-        let stepDelay = UInt64((Self.autoAdvanceSeconds / Double(totalSteps)) * 1_000_000_000)
-        for step in 1...totalSteps {
-            try? await Task.sleep(nanoseconds: stepDelay)
-            guard !Task.isCancelled else { return }
-            withAnimation(.linear(duration: Self.autoAdvanceSeconds / Double(totalSteps))) {
-                progress = CGFloat(step) / CGFloat(totalSteps)
-            }
-        }
-        guard !Task.isCancelled else { return }
-        stepHero(by: 1)
     }
 
     @ViewBuilder
@@ -1441,6 +1427,20 @@ struct MacBroadcastChronicleRowView: View {
                                     .foregroundStyle(.white)
                                     .lineLimit(1)
 
+                                if let epBadge = entry.episodeBadgeText {
+                                    Text(epBadge)
+                                        .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                                        .foregroundStyle(entry.isPremiere ? .white : Color.white.opacity(0.86))
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(
+                                            entry.isPremiere
+                                                ? DokiTheme.accent.opacity(0.85)
+                                                : Color.white.opacity(0.13),
+                                            in: Capsule()
+                                        )
+                                }
+
                                 if entry.isFollowed && trackedFollowState == nil {
                                     Text("在追")
                                         .font(.system(size: 10.5, weight: .bold))
@@ -1571,6 +1571,168 @@ struct MacBroadcastChronicleRowView: View {
                 guard !Task.isCancelled else { return }
                 await model.enrichSubjectMetadataIfNeeded(entry.subject.id)
             }
+        }
+    }
+}
+
+// MARK: - Upcoming Seasonal Premieres Preview Section (本季即将开播)
+
+struct MacBroadcastUpcomingPremieresSection: View {
+    let premieres: [BroadcastUpcomingPremiere]
+    @Bindable var model: AppModel
+    @Binding var expanded: Bool
+
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
+    @Environment(\.dokiReduceMotion) private var reduceMotion
+
+    private var visiblePremieres: [BroadcastUpcomingPremiere] {
+        expanded ? premieres : Array(premieres.prefix(6))
+    }
+
+    var body: some View {
+        let cardShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                HStack(spacing: 7) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundStyle(DokiTheme.accent)
+                    Text("本季即将开播")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(.white)
+                }
+
+                Text("\(premieres.count) 部")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(Color.white.opacity(0.72))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2.5)
+                    .background(Color.white.opacity(0.11), in: Capsule())
+
+                Spacer(minLength: 8)
+
+                if premieres.count > 6 {
+                    Button {
+                        if reduceMotion {
+                            expanded.toggle()
+                        } else {
+                            withAnimation(.snappy(duration: 0.22)) {
+                                expanded.toggle()
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(expanded ? "收起" : "查看全部 \(premieres.count) 部")
+                            Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 10, weight: .bold))
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.white.opacity(0.78))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.white.opacity(0.10), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 260, maximum: 440), spacing: 12)],
+                spacing: 12
+            ) {
+                ForEach(visiblePremieres) { item in
+                    MacBroadcastUpcomingPremiereCard(item: item, model: model, cardShape: cardShape)
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("calendar-upcoming-premieres")
+    }
+}
+
+private struct MacBroadcastUpcomingPremiereCard: View {
+    let item: BroadcastUpcomingPremiere
+    @Bindable var model: AppModel
+    let cardShape: RoundedRectangle
+
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
+    @Environment(\.dokiReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    var body: some View {
+        let posterShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        Button {
+            model.pushMacSubject(item.subject.id)
+        } label: {
+            HStack(spacing: 12) {
+                DokiArtworkView(
+                    assetName: item.subject.posterAsset,
+                    title: item.subject.title,
+                    accentHex: item.subject.accentHex,
+                    contentMode: .fill,
+                    remoteURL: model.usesFixtures ? nil : item.subject.preferredCardPosterURL,
+                    retainWhileLoading: true,
+                    pixelLimit: 240,
+                    animateTransition: false
+                )
+                .frame(width: 52, height: 74)
+                .clipShape(posterShape)
+                .overlay(posterShape.strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(item.subject.title)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+
+                    HStack(spacing: 6) {
+                        Text(item.scheduleBadgeText)
+                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(DokiTheme.accent)
+                            .lineLimit(1)
+
+                        Text("\(item.daysUntil) 天后")
+                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(Color.white.opacity(0.55))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Color.white.opacity(0.09), in: Capsule())
+                    }
+
+                    HStack(spacing: 8) {
+                        if let rating = item.subject.rating, rating > 0 {
+                            Text(String(format: "BGM %.1f", rating))
+                                .font(.system(size: 11, weight: .bold).monospacedDigit())
+                                .foregroundStyle(Color(dokiHex: "F5A623"))
+                        }
+                        if item.isFollowed {
+                            Text("在追")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundStyle(DokiTheme.accent)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(10)
+            .background(
+                reduceTransparency
+                    ? Color(white: hovering ? 0.18 : 0.13)
+                    : Color.white.opacity(hovering ? 0.12 : 0.068),
+                in: cardShape
+            )
+            .overlay {
+                cardShape.strokeBorder(
+                    DokiCinemaSurfaces.specularRimGradient(hovering: hovering),
+                    lineWidth: hovering ? 0.9 : 0.55
+                )
+            }
+            .contentShape(cardShape)
+        }
+        .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.985))
+        .onHover { hovering = $0 }
+        .contextMenu {
+            macSubjectContextMenu(subject: item.subject, model: model)
         }
     }
 }

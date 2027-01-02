@@ -625,14 +625,12 @@ public extension AppModel {
         let orderedSlots: [(weekday: Int, date: Date)] = [(tomorrowWeekday, tomorrowDate), (todayWeekday, now)]
         for slot in orderedSlots {
             guard let list = days[slot.weekday] else { continue }
-            // `catalogDays` uses Apple weekday (1=Sun..7=Sat); `BgmlistAiring` uses ISO (1=Mon..7=Sun).
-            let bgmWeekday = ((slot.weekday + 5) % 7) + 1
             for subject in list {
-                if let airing = activeCalendarAiring(for: subject, on: slot.date, calendar: cal) {
-                    let clock = airing.shortLabel(for: bgmWeekday)
+                if let display = calendarAiringDisplay(for: subject, on: slot.date, calendar: cal) {
+                    let clock = BroadcastChronicleBuilder.clockText(from: display.shortLabel) ?? display.shortLabel
                     if !clock.isEmpty {
                         times[subject.id] = clock
-                        sortMinutes[subject.id] = airing.sortMinutes(for: bgmWeekday)
+                        sortMinutes[subject.id] = display.sortMinutes
                     }
                 } else if !subject.broadcastTime.isEmpty && subject.broadcastTime != "时间未公布" {
                     times[subject.id] = subject.broadcastTime
