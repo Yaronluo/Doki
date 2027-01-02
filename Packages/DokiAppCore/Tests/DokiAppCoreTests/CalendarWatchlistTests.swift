@@ -28,7 +28,8 @@ struct CalendarWatchlistTests {
         weekday: Int,
         broadcastTime: String = "20:00",
         totalEpisodes: Int = 12,
-        declaredTotalEpisodes: Int? = 12
+        declaredTotalEpisodes: Int? = 12,
+        rating: Double? = 7.5
     ) -> Subject {
         Subject(
             id: "bgm-\(id)",
@@ -43,7 +44,7 @@ struct CalendarWatchlistTests {
             posterAsset: nil,
             backdropAsset: nil,
             accentHex: "8BB8C8",
-            rating: 7.5,
+            rating: rating,
             totalEpisodes: totalEpisodes,
             weekday: weekday,
             broadcastTime: broadcastTime,
@@ -569,5 +570,133 @@ struct CalendarWatchlistTests {
         #expect(relaunched.calendarSubjects(on: now, calendar: cal).map(\.id) == [activeSubject.id])
         let scheduleItem = try #require(relaunched.discoverSchedule.items.first { $0.subject.id == activeSubject.id })
         #expect(scheduleItem.timeLabel == "21:30")
+    }
+
+    @Test func broadcastChronicleHeroSelectionAndTimelineBuilder() throws {
+        let cal = DiscoveryPolicy.calendar
+        let baseDay = cal.startOfDay(for: Date.now)
+        let now = try #require(cal.date(bySettingHour: 20, minute: 0, second: 0, of: baseDay))
+
+        let airedShow = makeSubject(id: 701_001, title: "早间已播番", weekday: 1, broadcastTime: "10:00", rating: 8.6)
+        let followedSoon = makeSubject(id: 701_002, title: "在追即将开播", weekday: 1, broadcastTime: "20:30", rating: 7.4)
+        let sameSlotSecond = makeSubject(id: 701_003, title: "同槽第二部高分", weekday: 1, broadcastTime: "20:30", rating: 8.9)
+        let followedAired = makeSubject(id: 701_004, title: "在追今日已播", weekday: 1, broadcastTime: "12:00", rating: 8.1)
+        let untimedShow = makeSubject(id: 701_005, title: "时刻待定番", weekday: 1, broadcastTime: "时间未公布", rating: 7.9)
+        let extraUntimed = makeSubject(id: 701_006, title: "时刻待定二号", weekday: 1, broadcastTime: "时间未公布", rating: 6.8)
+
+        let entries: [CalendarDayEntry] = [
+            CalendarDayEntry(subject: airedShow, airingDisplay: CalendarAiringDisplay(shortLabel: "已播 10:00", label: "已播 10:00", sortMinutes: 10 * 60), isFollowed: false),
+            CalendarDayEntry(subject: followedAired, airingDisplay: CalendarAiringDisplay(shortLabel: "已播 12:00", label: "已播 12:00", sortMinutes: 12 * 60), isFollowed: true),
+            CalendarDayEntry(subject: followedSoon, airingDisplay: CalendarAiringDisplay(shortLabel: "稍后 20:30", label: "稍后 20:30", sortMinutes: 20 * 60 + 30), isFollowed: true),
+            CalendarDayEntry(subject: sameSlotSecond, airingDisplay: CalendarAiringDisplay(shortLabel: "稍后 20:30", label: "稍后 20:30", sortMinutes: 20 * 60 + 30), isFollowed: false),
+            CalendarDayEntry(subject: untimedShow, airingDisplay: nil, isFollowed: false),
+            CalendarDayEntry(subject: extraUntimed, airingDisplay: nil, isFollowed: false),
+        ]
+
+        // 1. Hero lineup prioritizes followed upcoming -> followed aired -> timed high-score -> untimed, capped at 5
+        let lineup = BroadcastChronicleBuilder.heroLineup(
+            today: baseDay,
+            todayEntries: entries,
+            now: now,
+            limit: 5,
+            preferWidescreen: true,
+            hasPreferredArtwork: { $0.id == sameSlotSecond.id },
+            hasSynopsis: { _ in true },
+            calendar: cal
+        )
+        #expect(lineup.isToday == true)
+        #expect(lineup.items.count == 5)
+        #expect(lineup.items[0].subject.id == followedSoon.id)
+        #expect(lineup.items[1].subject.id == followedAired.id)
+        #expect(lineup.items[2].subject.id == sameSlotSecond.id)
+        #expect(lineup.items[3].subject.id == airedShow.id)
+        #expect(lineup.items[4].subject.id == untimedShow.id)
+
+        // 2. Fallback to nearest future day when today is empty
+        let tomorrow = try #require(cal.date(byAdding: .day, value: 1, to: baseDay))
+        let fallbackLineup = BroadcastChronicleBuilder.heroLineup(
+            today: baseDay,
+            todayEntries: [],
+            fallbackCandidates: [(tomorrow, "明天", [entries[2]])],
+            now: now,
+            limit: 5,
+            preferWidescreen: false,
+            hasPreferredArtwork: { _ in true },
+            hasSynopsis: { _ in true },
+            calendar: cal
+        )
+        #expect(fallbackLineup.isToday == false)
+        #expect(fallbackLineup.relativeDayLabel == "明天")
+        #expect(fallbackLineup.items.map(\.subject.id) == [followedSoon.id])
+
+        // 3. Chronicle snapshot deduplicates identical clock labels and inserts NOW divider cleanly
+        let snapshot = BroadcastChronicleBuilder.snapshot(
+            entries: entries,
+            filter: .all,
+            isSelectedToday: true,
+            now: now,
+            calendar: cal
+        )
+        #expect(snapshot.allCount == 6)
+        #expect(snapshot.followedCount == 2)
+        #expect(snapshot.upcomingCount == 4)
+        #expect(snapshot.hasNowMarker == true)
+        #expect(snapshot.rows.count == 7)
+        if case .nowMarker(let clock) = snapshot.rows[2] {
+            #expect(clock == "20:00")
+        } else {
+            Issue.record("Expected NOW marker between 12:00 aired and 20:30 upcoming")
+        }
+
+        let chronicleEntries: [BroadcastChronicleEntry] = snapshot.rows.compactMap {
+            if case .entry(let entry) = $0 { return entry }
+            return nil
+        }
+        #expect(chronicleEntries[2].showClockLabel == true)  // first 20:30
+        #expect(chronicleEntries[3].showClockLabel == false) // second 20:30 deduplicated
+        #expect(chronicleEntries[4].showClockLabel == true)  // first untimed ("待定")
+        #expect(chronicleEntries[5].showClockLabel == false) // second untimed deduplicated
+        #expect(snapshot.daypartGroups.map(\.daypart) == [.afternoon, .primeTime, .unknown])
+
+        // 4. Airing-now tag uses "放送中" (not "直播中") and cross-day weekday prefixes split cleanly from HH:mm
+        let airingNowShow = makeSubject(id: 701_007, title: "正在放送番", weekday: 1, broadcastTime: "19:50", rating: 8.2)
+        let crossDayShow = makeSubject(id: 701_008, title: "跨天星期番", weekday: 7, broadcastTime: "17:00", rating: 7.3)
+        let airingNowEntry = CalendarDayEntry(
+            subject: airingNowShow,
+            airingDisplay: CalendarAiringDisplay(shortLabel: "已播 19:50", label: "已播 19:50", sortMinutes: 19 * 60 + 50),
+            isFollowed: false
+        )
+        let crossDayEntry = CalendarDayEntry(
+            subject: crossDayShow,
+            airingDisplay: CalendarAiringDisplay(shortLabel: "周日 17:00", label: "周日 17:00 播出", sortMinutes: 17 * 60),
+            isFollowed: false
+        )
+        let liveSnap = BroadcastChronicleBuilder.snapshot(
+            entries: [airingNowEntry],
+            filter: .all,
+            isSelectedToday: true,
+            now: now,
+            calendar: cal
+        )
+        if case .entry(let e) = liveSnap.rows.first {
+            #expect(e.clockText == "19:50")
+            #expect(e.statusTag == "放送中")
+        } else {
+            Issue.record("Expected airing-now chronicle entry")
+        }
+
+        let nonTodaySnap = BroadcastChronicleBuilder.snapshot(
+            entries: [crossDayEntry],
+            filter: .all,
+            isSelectedToday: false,
+            now: now,
+            calendar: cal
+        )
+        if case .entry(let e) = nonTodaySnap.rows.first {
+            #expect(e.clockText == "17:00")
+            #expect(e.statusTag == "周日")
+        } else {
+            Issue.record("Expected cross-day chronicle entry")
+        }
     }
 }

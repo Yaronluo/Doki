@@ -4,31 +4,59 @@ import DokiCore
 import DokiUI
 import DokiAppCore
 
+@MainActor
+@Observable
+private final class IOSBroadcastScrollState {
+    var showScrollEdge = false
+
+    func update(_ offset: CGFloat) {
+        let next = offset > (showScrollEdge ? 196 : 220)
+        if showScrollEdge != next { showScrollEdge = next }
+    }
+}
+
+private struct IOSBroadcastTopScrollEdgeModifier: ViewModifier {
+    let scroll: IOSBroadcastScrollState
+    let forceVisible: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .scrollEdgeEffectHidden(!(forceVisible || scroll.showScrollEdge), for: .top)
+    }
+}
+
 struct IOSBroadcastView: View {
     @Bindable var model: AppModel
     var zoomNamespace: Namespace.ID
     var zoomCoordinator: IOSZoomCoordinator
 
-    @Environment(\.colorScheme) private var scheme
+    // Permanent dark jewel-tone cinema canvas matching Discover, Detail, Credit & Studio.
+    private var scheme: ColorScheme { .dark }
     @Environment(\.dokiPureBlackDark) private var pureBlack
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @Environment(\.dokiReduceMotion) private var reduceMotion
+    @Environment(\.dokiVisualEffectsLevel) private var effects
+    @Environment(\.dokiLoadingAnimationStyle) private var loadingAnimationStyle
     @Environment(\.dokiOpenAIContext) private var openAIContext
 
     @Namespace private var dayRailNamespace
     @Namespace private var filterGlassNamespace
 
+    @State private var heroPager = IOSHeroPagerState()
+    @State private var scrollState = IOSBroadcastScrollState()
     @State private var weekBoardMode = false
-    @State private var showDateFan = false
     @State private var activeFilter: IOSBroadcastFilter = .all
-    @State private var activeSpotlightID: String?
     @State private var reminderTick = 0
     @State private var daySwipeTick = 0
-    @State private var fanOpenTick = 0
     @State private var toastMessage: String?
     @State private var undoReminderSubject: Subject?
     @State private var undoReminderPreviousState: Bool = false
     @State private var toastDismissTask: Task<Void, Never>?
+    @State private var dayContentOpacity: Double = 1.0
+    @State private var dayContentOffsetY: CGFloat = 0
+    @State private var dayTransitionSequence: Int = 0
+    @State private var dayTransitionTask: Task<Void, Never>?
 
     private var selectedDay: Date {
         model.selectedCalendarDate
@@ -46,311 +74,260 @@ struct IOSBroadcastView: View {
         Array(model.calendarWindow.prefix(7))
     }
 
-    private var currentTimeClock: String {
-        let components = Calendar.current.dateComponents([.hour, .minute], from: referenceToday)
-        return String(format: "%02d:%02d", components.hour ?? 0, components.minute ?? 0)
-    }
-
-    private func isFollowed(_ subject: Subject) -> Bool {
-        model.calendarIsFollowed(subject)
+    private var sharedFilter: BroadcastChronicleFilter {
+        switch activeFilter {
+        case .all: return .all
+        case .followed: return .followed
+        case .upcoming: return .upcoming
+        }
     }
 
     private var cardSurfaceColor: Color {
-        if reduceTransparency {
-            return IOSPalette.surface(for: scheme)
-        }
-        return scheme == .dark ? Color.white.opacity(0.055) : Color.white.opacity(0.82)
-    }
-
-    private var featureCardSurfaceColor: Color {
-        if reduceTransparency {
-            return IOSPalette.elevatedSurface(for: scheme)
-        }
-        return scheme == .dark ? Color.white.opacity(0.085) : Color.white.opacity(0.92)
+        reduceTransparency ? Color(white: 0.14) : Color.white.opacity(0.085)
     }
 
     private var inactivePillColor: Color {
-        if reduceTransparency {
-            return IOSPalette.elevatedSurface(for: scheme)
-        }
-        return scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.055)
+        reduceTransparency ? Color(white: 0.18) : Color.white.opacity(0.10)
     }
 
     var body: some View {
-        let daySubjects = model.calendarSortedSubjects(on: selectedDay)
-        let dayFollowed = daySubjects.filter(isFollowed)
-        let followedIDs = Set(dayFollowed.map(\.id))
-
-        let upcomingSubjects = daySubjects.filter { subject in
-            let parsed = IOSBroadcastLogic.parseClockAndState(
-                model.calendarAiringDisplay(for: subject, on: selectedDay)?.shortLabel
-            )
-            return parsed.state == .upcoming
-        }
-
-        let dayVisible: [Subject] = {
-            switch activeFilter {
-            case .all: return daySubjects
-            case .followed: return dayFollowed
-            case .upcoming: return upcomingSubjects
-            }
-        }()
-
-        let spotlightCandidates = IOSBroadcastLogic.spotlightCandidates(
-            in: daySubjects,
-            followedIDs: followedIDs,
-            shortLabelProvider: { model.calendarAiringDisplay(for: $0, on: selectedDay)?.shortLabel },
-            limit: 5
+        let now = referenceToday
+        let todayHeroLineup = model.broadcastHeroLineup(limit: 5, preferWidescreen: false)
+        let heroSubjects = todayHeroLineup.items.map(\.subject)
+        let entries = model.calendarSortedDayEntries(on: selectedDay)
+        let snapshot = BroadcastChronicleBuilder.snapshot(
+            entries: entries,
+            filter: sharedFilter,
+            isSelectedToday: isSelectedToday,
+            now: now
         )
-        let activeSpotlight = spotlightCandidates.first { $0.id == activeSpotlightID } ?? spotlightCandidates.first
+        let daySummaries = model.broadcastDaySummaries(
+            days: visibleDays,
+            selectedDay: selectedDay,
+            referenceToday: Calendar.current.startOfDay(for: now),
+            selectedSnapshot: snapshot
+        )
 
-        let visibleGroups = IOSBroadcastLogic.groupByTimeSlot(subjects: dayVisible) { subject in
-            let display = model.calendarAiringDisplay(for: subject, on: selectedDay)
-            return (display?.shortLabel, display?.sortMinutes)
-        }
-        let visibleSections = IOSBroadcastLogic.sectionsByDaypart(from: visibleGroups)
-        let hasNowDivider = visibleGroups.indices.contains { index in
-            IOSBroadcastLogic.shouldInsertNowDivider(before: index, in: visibleGroups, isToday: isSelectedToday)
-        }
-        let activeDaypartTint: Color = {
-            if let subject = activeSpotlight {
-                let display = model.calendarAiringDisplay(for: subject, on: selectedDay)
-                let parsed = IOSBroadcastLogic.parseClockAndState(display?.shortLabel)
-                return IOSBroadcastLogic.daypart(forSortMinutes: display?.sortMinutes, state: parsed.state).tintColor
-            }
-            return IOSPalette.accent
-        }()
+        GeometryReader { geometry in
+            let heroHeight = IOSHeroArtworkMetrics.heroHeight(forWidth: geometry.size.width)
+            let heroStageHeight = IOSHeroArtworkMetrics.discoverHeroStageHeight(forWidth: geometry.size.width)
 
-        ScrollViewReader { scrollProxy in
-            ZStack(alignment: .top) {
-                IOSPalette.background(for: scheme, pureBlack: pureBlack).ignoresSafeArea()
-                IOSBroadcastAmbientMesh(subject: activeSpotlight, daypartTint: activeDaypartTint)
+            ScrollViewReader { scrollProxy in
+                ZStack(alignment: .top) {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            // 1. Fixed Today Vertical Portrait Hero Carousel (with pull-down stretch)
+                            if !weekBoardMode && !todayHeroLineup.items.isEmpty {
+                                broadcastPortraitHero(
+                                    lineup: todayHeroLineup,
+                                    heroHeight: heroHeight,
+                                    heroStageHeight: heroStageHeight
+                                )
+                            } else {
+                                Color.clear.frame(height: 108)
+                            }
 
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        if let error = model.calendarTimesError {
-                            errorNotice(error)
-                        }
+                            if let error = model.calendarTimesError {
+                                errorNotice(error)
+                                    .padding(.horizontal, IOSMetrics.horizontalPadding)
+                                    .padding(.bottom, 12)
+                            }
 
-                        // 1. Flagship ON-AIR Spotlight Stage (in Timeline mode)
-                        if !weekBoardMode && !spotlightCandidates.isEmpty {
-                            IOSBroadcastOnAirStage(
-                                model: model,
-                                candidates: spotlightCandidates,
-                                selectedDay: selectedDay,
-                                isToday: isSelectedToday,
-                                referenceNow: referenceToday,
-                                activeSubjectID: $activeSpotlightID,
-                                zoomNamespace: zoomNamespace,
-                                zoomCoordinator: zoomCoordinator,
-                                onToggleReminder: { toggleReminder(for: $0) },
-                                onContextMenu: { AnyView(subjectContextMenu($0)) }
+                            // 2. Inline Dark-Glass 7-Day Date Strip + Filter Bar
+                            if !weekBoardMode {
+                                inlineDayStrip(summaries: daySummaries)
+                                    .padding(.horizontal, IOSMetrics.horizontalPadding)
+                                    .padding(.top, todayHeroLineup.items.isEmpty ? 6 : 4)
+                                    .padding(.bottom, 12)
+                            }
+
+                            daySummaryBar(
+                                totalCount: snapshot.allCount,
+                                followedCount: snapshot.followedCount,
+                                upcomingCount: snapshot.upcomingCount
                             )
-                        }
+                            .padding(.horizontal, IOSMetrics.horizontalPadding)
+                            .padding(.bottom, 16)
 
-                        // 2. Liquid Glass Filter Bar
-                        daySummaryBar(
-                            totalCount: daySubjects.count,
-                            followedCount: dayFollowed.count,
-                            upcomingCount: upcomingSubjects.count
-                        )
-
-                        // 5. Main Content Area (Timeline or 7-Day Program Board)
-                        if daySubjects.isEmpty && !weekBoardMode {
-                            SharedBrowseStateView(
-                                isLoading: model.isRefreshing || model.isLoadingCalendarTimes,
-                                error: model.catalogError ?? model.calendarTimesError,
-                                isEmpty: true,
-                                emptyTitle: "当日无放送",
-                                emptySystemImage: "calendar",
-                                emptyDescription: "换一天看看，放送资料会在后台自动更新。",
-                                retry: {
-                                    Task {
-                                        await model.refreshResource(.calendar, force: true)
-                                        await model.loadCalendarTimes(force: true)
-                                        await model.verifyCalendarDayCompletion(on: selectedDay, force: true)
-                                    }
-                                }
-                            )
-                        } else if weekBoardMode {
-                            IOSBroadcastWeekBoard(
-                                model: model,
-                                days: visibleDays,
-                                selectedDay: selectedDay,
-                                referenceToday: referenceToday,
-                                onlyFollowed: activeFilter == .followed,
-                                zoomNamespace: zoomNamespace,
-                                zoomCoordinator: zoomCoordinator,
-                                onSelectDayAndShowTimeline: { day in
-                                    selectDay(day)
-                                    if reduceMotion {
+                            // 3. Main Content: Flattened Chronicle Timeline or 7-Day Program Board
+                            if weekBoardMode {
+                                IOSBroadcastWeekBoard(
+                                    model: model,
+                                    days: visibleDays,
+                                    selectedDay: selectedDay,
+                                    referenceToday: referenceToday,
+                                    onlyFollowed: activeFilter == .followed,
+                                    zoomNamespace: zoomNamespace,
+                                    zoomCoordinator: zoomCoordinator,
+                                    onSelectDayAndShowTimeline: { day in
+                                        selectDay(day)
                                         weekBoardMode = false
-                                    } else {
-                                        withAnimation(.snappy(duration: 0.28)) {
-                                            weekBoardMode = false
+                                    },
+                                    onContextMenu: { AnyView(subjectContextMenu($0)) }
+                                )
+                                .padding(.horizontal, IOSMetrics.horizontalPadding)
+                                .opacity(dayContentOpacity)
+                                .offset(y: dayContentOffsetY)
+                            } else if snapshot.allCount == 0 {
+                                SharedBrowseStateView(
+                                    isLoading: model.isRefreshing || model.isLoadingCalendarTimes,
+                                    error: model.catalogError ?? model.calendarTimesError,
+                                    isEmpty: true,
+                                    emptyTitle: "当日无放送",
+                                    emptySystemImage: "calendar",
+                                    emptyDescription: "换一天看看，放送资料会在后台自动更新。",
+                                    retry: {
+                                        Task {
+                                            await model.refreshResource(.calendar, force: true)
+                                            await model.loadCalendarTimes(force: true)
+                                            await model.verifyCalendarDayCompletion(on: selectedDay, force: true)
                                         }
                                     }
-                                },
-                                onContextMenu: { AnyView(subjectContextMenu($0)) }
-                            )
-                        } else if dayVisible.isEmpty {
-                            emptyFilteredState
-                        } else {
-                            daypartTimeline(
-                                sections: visibleSections,
-                                allVisibleGroups: visibleGroups
-                            )
-                            .accessibilityIdentifier("calendar-grid")
+                                )
+                                .padding(.horizontal, IOSMetrics.horizontalPadding)
+                                .opacity(dayContentOpacity)
+                                .offset(y: dayContentOffsetY)
+                            } else if snapshot.rows.isEmpty {
+                                emptyFilteredState
+                                    .padding(.horizontal, IOSMetrics.horizontalPadding)
+                                    .opacity(dayContentOpacity)
+                                    .offset(y: dayContentOffsetY)
+                            } else {
+                                // Flattened Chronicle Timeline rows (direct LazyVStack children!)
+                                ForEach(snapshot.rows) { row in
+                                    Group {
+                                        switch row {
+                                        case .nowMarker(let clockText):
+                                            chronicleNowMarker(clockText: clockText)
+                                                .id("broadcast-now-anchor")
+                                        case .entry(let entry):
+                                            chronicleTimelineRow(entry)
+                                        }
+                                    }
+                                    .padding(.horizontal, IOSMetrics.horizontalPadding)
+                                    .opacity(dayContentOpacity)
+                                    .offset(y: dayContentOffsetY)
+                                }
+                                .accessibilityIdentifier("calendar-grid")
+                            }
                         }
+                        .padding(.bottom, 108)
                     }
-                    .padding(.horizontal, IOSMetrics.horizontalPadding)
-                    .padding(.top, 6)
-                    .padding(.bottom, 100)
-                }
-                .scrollIndicators(.hidden)
-                .refreshable {
-                    await model.refreshResource(.calendar, force: true)
-                    await model.loadCalendarTimes(force: true)
-                    await model.verifyCalendarDayCompletion(on: selectedDay, force: true)
-                }
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 36)
-                        .onEnded { value in
-                            guard !weekBoardMode else { return }
-                            let dx = value.translation.width
-                            let dy = value.translation.height
-                            // Only trigger day switch on deliberate horizontal swipe outside the stage
-                            guard abs(dx) > 68, abs(dx) > abs(dy) * 2.2, value.startLocation.y > 260 else { return }
-                            stepCalendarDay(by: dx < 0 ? 1 : -1)
-                        }
-                )
-            }
-            .overlay {
-                if showDateFan {
-                    IOSBroadcastFanDateDial(
-                        model: model,
-                        days: visibleDays,
-                        selectedDay: selectedDay,
-                        referenceToday: referenceToday,
-                        onSelectDay: { day in
-                            selectDay(day)
-                        },
-                        onDismiss: {
-                            closeDateFan()
-                        }
-                    )
-                    .transition(
-                        reduceMotion
-                            ? .opacity
-                            : .opacity.combined(with: .scale(scale: 0.90, anchor: .leading))
-                    )
-                    .zIndex(50)
-                }
-            }
-            .overlay(alignment: .bottom) {
-                if let toastMessage {
-                    toastBanner(message: toastMessage)
-                        .padding(.bottom, 16)
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
-                }
-            }
-            .navigationTitle("放送")
-            .navigationBarTitleDisplayMode(.large)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        toggleDateFan()
-                    } label: {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(isSelectedToday ? IOSPalette.accent : Color.primary.opacity(0.48))
-                                .frame(width: 6, height: 6)
-                            Text("\(model.calendarRelativePrefix(for: selectedDay)) \(IOSBroadcastLogic.compactDayNumber(from: selectedDay))")
-                                .font(.subheadline.weight(.semibold).monospacedDigit())
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 9.5, weight: .bold))
-                                .foregroundStyle(.secondary)
-                        }
+                    .ignoresSafeArea(edges: .top)
+                    .modifier(IOSBroadcastTopScrollEdgeModifier(scroll: scrollState, forceVisible: weekBoardMode))
+                    .onScrollGeometryChange(for: CGFloat.self) { geo in
+                        geo.contentOffset.y + geo.contentInsets.top
+                    } action: { _, offset in
+                        scrollState.update(offset)
+                    }
+                    .scrollIndicators(.hidden)
+                    .refreshable {
+                        await model.refreshResource(.calendar, force: true)
+                        await model.loadCalendarTimes(force: true)
+                        await model.verifyCalendarDayCompletion(on: selectedDay, force: true)
                     }
                     .simultaneousGesture(
-                        LongPressGesture(minimumDuration: 0.25)
-                            .onEnded { _ in
-                                openDateFan()
+                        DragGesture(minimumDistance: 38)
+                            .onEnded { value in
+                                guard !weekBoardMode else { return }
+                                let dx = value.translation.width
+                                let dy = value.translation.height
+                                // Only switch day on deliberate horizontal swipe below the Hero pager
+                                guard abs(dx) > 68, abs(dx) > abs(dy) * 2.2, value.startLocation.y > heroStageHeight else { return }
+                                stepCalendarDay(by: dx < 0 ? 1 : -1)
                             }
                     )
-                    .accessibilityLabel("切换放送日期，当前 \(model.calendarRelativePrefix(for: selectedDay)) \(IOSBroadcastLogic.compactDayNumber(from: selectedDay))日")
-                    .accessibilityIdentifier("calendar-date-trigger")
-                }
-
-                ToolbarItem(placement: .topBarTrailing) {
-                    IOSAIToolbarButton(
-                        persona: model.ai.activePersona,
-                        isStreaming: model.ai.isStreaming,
-                        accessibilityLabel: "问 \(model.ai.activePersona.name)",
-                        accessibilityIdentifier: "ios-broadcast-open-ai"
-                    ) {
-                        let cal = Calendar(identifier: .gregorian)
-                        let sysW = cal.component(.weekday, from: selectedDay)
-                        let isoWeekday = sysW == 1 ? 7 : sysW - 1
-                        let label = "\(model.calendarRelativePrefix(for: selectedDay)) \(IOSBroadcastLogic.compactDayNumber(from: selectedDay))日"
-                        let watching = model.calendarSubjects(for: selectedDay).filter { model.calendarIsFollowed($0) }.count
-                        openAIContext?(.broadcast(weekday: isoWeekday, dateLabel: label, watchingCount: watching))
+                    .background {
+                        IOSHeroThemeBackground(pager: heroPager, subjects: heroSubjects)
+                            .ignoresSafeArea(.container, edges: .vertical)
+                            .allowsHitTesting(false)
                     }
                 }
-                .sharedBackgroundVisibility(.hidden)
-
-                ToolbarSpacer(.fixed, placement: .topBarTrailing)
-
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !isSelectedToday {
-                        Button("今天") {
-                            let target = model.calendarWindow.first {
-                                Calendar.current.isDate($0, inSameDayAs: referenceToday)
-                            } ?? referenceToday
-                            selectDay(target)
+                .overlay(alignment: .bottom) {
+                    if let toastMessage {
+                        toastBanner(message: toastMessage)
+                            .padding(.bottom, 16)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
+                }
+                .navigationTitle("")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar(.visible, for: .navigationBar)
+                .toolbarBackground(.hidden, for: .navigationBar)
+                .toolbarColorScheme(.dark, for: .navigationBar)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        IOSAIToolbarButton(
+                            persona: model.ai.activePersona,
+                            isStreaming: model.ai.isStreaming,
+                            accessibilityLabel: "问 \(model.ai.activePersona.name)",
+                            accessibilityIdentifier: "ios-broadcast-open-ai"
+                        ) {
+                            let cal = Calendar(identifier: .gregorian)
+                            let sysW = cal.component(.weekday, from: selectedDay)
+                            let isoWeekday = sysW == 1 ? 7 : sysW - 1
+                            let label = "\(model.calendarRelativePrefix(for: selectedDay)) \(IOSBroadcastLogic.compactDayNumber(from: selectedDay))日"
+                            openAIContext?(.broadcast(weekday: isoWeekday, dateLabel: label, watchingCount: snapshot.followedCount))
                         }
-                        .font(.subheadline.weight(.semibold))
-                        .accessibilityIdentifier("calendar-today-button")
-                    } else if !weekBoardMode && hasNowDivider {
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+
+                    ToolbarSpacer(.fixed, placement: .topBarTrailing)
+
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        if !isSelectedToday {
+                            Button("今天") {
+                                let target = model.calendarWindow.first {
+                                    Calendar.current.isDate($0, inSameDayAs: referenceToday)
+                                } ?? referenceToday
+                                selectDay(target)
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .accessibilityIdentifier("calendar-today-button")
+                        } else if !weekBoardMode && snapshot.hasNowMarker {
+                            Button {
+                                if reduceMotion {
+                                    scrollProxy.scrollTo("broadcast-now-anchor", anchor: .center)
+                                } else {
+                                    withAnimation(.snappy(duration: 0.36)) {
+                                        scrollProxy.scrollTo("broadcast-now-anchor", anchor: .center)
+                                    }
+                                }
+                            } label: {
+                                Label("此刻", systemImage: "scope")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .accessibilityIdentifier("calendar-now-jump")
+                        }
+
                         Button {
                             if reduceMotion {
-                                scrollProxy.scrollTo("broadcast-now-anchor", anchor: .center)
+                                weekBoardMode.toggle()
                             } else {
-                                withAnimation(.snappy(duration: 0.36)) {
-                                    scrollProxy.scrollTo("broadcast-now-anchor", anchor: .center)
+                                withAnimation(.snappy(duration: 0.26)) {
+                                    weekBoardMode.toggle()
                                 }
                             }
                         } label: {
-                            Label("此刻", systemImage: "scope")
-                                .font(.subheadline.weight(.semibold))
+                            Image(systemName: weekBoardMode ? "list.bullet.below.rectangle" : "calendar.day.timeline.left")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.white)
                         }
-                        .accessibilityIdentifier("calendar-now-jump")
+                        .accessibilityIdentifier("calendar-mode-toggle")
+                        .accessibilityLabel(weekBoardMode ? "切换放映时间轴" : "切换一周排片星盘")
                     }
-
-                    Button {
-                        if reduceMotion {
-                            weekBoardMode.toggle()
-                        } else {
-                            withAnimation(.snappy(duration: 0.26)) {
-                                weekBoardMode.toggle()
-                            }
-                        }
-                    } label: {
-                        Image(systemName: weekBoardMode ? "list.bullet.below.rectangle" : "calendar.day.timeline.left")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(.primary)
-                    }
-                    .accessibilityIdentifier("calendar-mode-toggle")
-                    .accessibilityLabel(weekBoardMode ? "切换放映时间轴" : "切换一周排片星盘")
                 }
             }
         }
+        .environment(\.colorScheme, .dark)
+        .preferredColorScheme(.dark)
         .sensoryFeedback(.selection, trigger: daySwipeTick)
-        .sensoryFeedback(.impact(weight: .medium), trigger: fanOpenTick)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("calendar-root")
+        .onDisappear {
+            dayTransitionTask?.cancel()
+            dayTransitionTask = nil
+        }
         .task {
             model.normalizeCalendarSelection()
             await model.refreshResource(.calendar, force: false)
@@ -358,94 +335,193 @@ struct IOSBroadcastView: View {
             await model.verifyCalendarDayCompletion(on: selectedDay)
         }
         .task(id: selectedDay) {
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled else { return }
             await model.verifyCalendarDayCompletion(on: selectedDay)
         }
-    }
-
-    // MARK: - Day Selection & Swipe Helpers
-
-    private func selectDay(_ day: Date) {
-        if reduceMotion {
-            model.selectCalendarDay(day)
-        } else {
-            withAnimation(.snappy(duration: 0.24)) {
-                model.selectCalendarDay(day)
-            }
-        }
-        activeSpotlightID = nil
-    }
-
-    private func openDateFan() {
-        guard !showDateFan else { return }
-        fanOpenTick &+= 1
-        if reduceMotion {
-            showDateFan = true
-        } else {
-            withAnimation(.interactiveSpring(response: 0.26, dampingFraction: 0.84)) {
-                showDateFan = true
+        .task(id: "\(heroSubjects.map(\.id).joined(separator: ","))|\(weekBoardMode)|\(reduceMotion)") {
+            guard heroSubjects.count > 1, !weekBoardMode, !reduceMotion else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(7))
+                guard !Task.isCancelled, heroPager.scrollPosition == nil else { continue }
+                let idx = heroPager.activeIndex(in: heroSubjects)
+                let nextIdx = (idx + 1) % heroSubjects.count
+                heroPager.activeHeroID = heroSubjects[nextIdx].id
             }
         }
     }
 
-    private func closeDateFan() {
-        guard showDateFan else { return }
-        if reduceMotion {
-            showDateFan = false
-        } else {
-            withAnimation(.interactiveSpring(response: 0.22, dampingFraction: 0.88)) {
-                showDateFan = false
+    // MARK: - 1. Fixed Today Vertical Portrait Hero Carousel
+
+    @ViewBuilder
+    private func broadcastPortraitHero(
+        lineup: BroadcastHeroLineup,
+        heroHeight: CGFloat,
+        heroStageHeight: CGFloat
+    ) -> some View {
+        let subjects = lineup.items.map(\.subject)
+        let current = heroPager.activeSubject(in: subjects) ?? subjects[0]
+        let pages = lineup.items.map { item in
+            IOSHeroPage(
+                subject: item.subject,
+                synopsis: model.displaySynopsis(for: item.subject),
+                badge: item.isFollowed ? "\(item.statusLabel) · 在追" : item.statusLabel,
+                isSynopsisLoading: model.isSynopsisResolving(for: item.subject),
+                hasCollection: model.hasCollection(for: item.subject),
+                followState: model.resolvedFollowState(for: item.subject.id)
+            )
+        }
+
+        ZStack(alignment: .top) {
+            IOSHeroArtworkBackground(model: model, subjects: subjects, pager: heroPager)
+                .frame(height: heroHeight)
+                .visualEffect { content, proxy in
+                    let minY = proxy.frame(in: .scrollView).minY
+                    let pull = reduceMotion ? 0 : max(0, minY)
+                    let scale = heroHeight > 0 ? (1 + pull / heroHeight) : 1
+                    return content.scaleEffect(scale, anchor: .bottom)
+                }
+
+            IOSNativeHeroPager(
+                pages: pages,
+                selection: current.id,
+                appearance: IOSHeroAppearance(
+                    scheme: .dark,
+                    pureBlack: pureBlack,
+                    effects: effects,
+                    loadingAnimationStyle: loadingAnimationStyle
+                ),
+                reduceMotion: reduceMotion,
+                onScroll: { heroPager.scrollPosition = $0 },
+                onSelect: {
+                    heroPager.activeHeroID = $0
+                    heroPager.scrollPosition = nil
+                },
+                open: { subject in
+                    zoomCoordinator.clear(for: subject.id)
+                    model.calendarPath.append(AppRoute.subject(subject.id))
+                }
+            )
+            .frame(height: heroStageHeight)
+        }
+        .frame(height: heroStageHeight)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("calendar-today-hero")
+        .task(id: "\(current.id)|\(model.tmdbLanguage)") {
+            guard model.needsChineseSynopsis(for: current) else { return }
+            try? await Task.sleep(for: .milliseconds(160))
+            guard !Task.isCancelled else { return }
+            await model.enrichSubjectMetadataIfNeeded(current.id)
+        }
+    }
+
+    // MARK: - 2. Inline 7-Day Dark-Glass Date Strip & Filter Bar
+
+    private func inlineDayStrip(summaries: [BroadcastDaySummary]) -> some View {
+        let trayShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let pillShape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+
+        return HStack(spacing: 4) {
+            ForEach(summaries) { summary in
+                let selected = Calendar.current.isDate(summary.day, inSameDayAs: selectedDay)
+                Button {
+                    daySwipeTick &+= 1
+                    selectDay(summary.day)
+                } label: {
+                    VStack(spacing: 2.5) {
+                        HStack(spacing: 2.5) {
+                            Text(summary.relativeLabel)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(
+                                    selected
+                                        ? Color(white: 0.10).opacity(0.80)
+                                        : (summary.isToday ? IOSPalette.accent : Color.white.opacity(0.64))
+                                )
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+
+                            if summary.hasFollowed {
+                                Circle()
+                                    .fill(IOSPalette.accent)
+                                    .frame(width: 4.5, height: 4.5)
+                            }
+                        }
+
+                        Text(IOSBroadcastLogic.compactDayNumber(from: summary.day))
+                            .font(.system(size: 15.5, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(selected ? Color(white: 0.08) : .white)
+                            .lineLimit(1)
+
+                        Text("\(summary.count)部")
+                            .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(
+                                selected ? Color(white: 0.10).opacity(0.68) : Color.white.opacity(0.50)
+                            )
+                            .lineLimit(1)
+                    }
+                    .padding(.vertical, 7)
+                    .frame(maxWidth: .infinity)
+                    .background {
+                        if selected {
+                            pillShape
+                                .fill(Color.white)
+                                .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
+                                .matchedGeometryEffect(id: "ios-broadcast-day-pill", in: dayRailNamespace)
+                        } else {
+                            pillShape.fill(Color.white.opacity(0.03))
+                        }
+                    }
+                    .overlay(alignment: .bottom) {
+                        if summary.isToday && !selected {
+                            Capsule()
+                                .fill(IOSPalette.accent)
+                                .frame(width: 14, height: 2)
+                                .padding(.bottom, 2)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("calendar-day-\(Int(summary.day.timeIntervalSince1970))")
             }
         }
-    }
-
-    private func toggleDateFan() {
-        if showDateFan {
-            closeDateFan()
-        } else {
-            openDateFan()
+        .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0.03), value: selectedDay)
+        .padding(5)
+        .background(
+            reduceTransparency ? Color(white: 0.14) : Color.white.opacity(0.08),
+            in: trayShape
+        )
+        .overlay {
+            trayShape.strokeBorder(Color.white.opacity(0.14), lineWidth: 0.65)
         }
+        .accessibilityIdentifier("calendar-rail")
     }
-
-    private func stepCalendarDay(by delta: Int) {
-        guard let currentIndex = visibleDays.firstIndex(where: { Calendar.current.isDate($0, inSameDayAs: selectedDay) }) else {
-            return
-        }
-        let nextIndex = currentIndex + delta
-        guard visibleDays.indices.contains(nextIndex) else { return }
-        daySwipeTick &+= 1
-        selectDay(visibleDays[nextIndex])
-    }
-
-    // MARK: - Filter Bar
 
     private func daySummaryBar(totalCount: Int, followedCount: Int, upcomingCount: Int) -> some View {
         HStack(spacing: 8) {
-            IOSGlassGroupContainer(spacing: 6) {
-                HStack(spacing: 6) {
-                    filterPill(
-                        title: "全部 \(totalCount)",
-                        selected: activeFilter == .all,
-                        identifier: "calendar-filter-all"
-                    ) {
-                        activeFilter = .all
-                    }
+            HStack(spacing: 6) {
+                filterPill(
+                    title: "全部 \(totalCount)",
+                    selected: activeFilter == .all,
+                    identifier: "calendar-filter-all"
+                ) {
+                    selectFilter(.all)
+                }
 
-                    filterPill(
-                        title: "在追 \(followedCount)",
-                        selected: activeFilter == .followed,
-                        identifier: "calendar-filter-followed"
-                    ) {
-                        activeFilter = .followed
-                    }
+                filterPill(
+                    title: "在追 \(followedCount)",
+                    selected: activeFilter == .followed,
+                    identifier: "calendar-filter-followed"
+                ) {
+                    selectFilter(.followed)
+                }
 
-                    if isSelectedToday && !weekBoardMode && upcomingCount > 0 {
-                        filterPill(
-                            title: "待播 \(upcomingCount)",
-                            selected: activeFilter == .upcoming,
-                            identifier: "calendar-filter-upcoming"
-                        ) {
-                            activeFilter = .upcoming
-                        }
+                if isSelectedToday && !weekBoardMode && upcomingCount > 0 {
+                    filterPill(
+                        title: "待播 \(upcomingCount)",
+                        selected: activeFilter == .upcoming,
+                        identifier: "calendar-filter-upcoming"
+                    ) {
+                        selectFilter(.upcoming)
                     }
                 }
             }
@@ -454,7 +530,7 @@ struct IOSBroadcastView: View {
 
             Text("北京时间")
                 .font(.caption2.weight(.medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.white.opacity(0.54))
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("calendar-day-summary")
@@ -466,345 +542,348 @@ struct IOSBroadcastView: View {
         identifier: String,
         action: @escaping () -> Void
     ) -> some View {
-        Button {
-            if reduceMotion {
-                action()
-            } else {
-                withAnimation(.snappy(duration: 0.24)) {
-                    action()
-                }
-            }
-        } label: {
+        Button(action: action) {
             Text(title)
                 .font(.caption.weight(.semibold))
                 .monospacedDigit()
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .foregroundStyle(
-                    selected ? IOSPalette.primaryCTAForeground(for: scheme) : .primary
-                )
+                .foregroundStyle(selected ? Color(white: 0.08) : Color.white.opacity(0.88))
                 .background {
                     if selected {
                         Capsule()
-                            .fill(IOSPalette.primaryCTABackground(for: scheme))
+                            .fill(Color.white)
                             .matchedGeometryEffect(id: "broadcast-filter-pill", in: filterGlassNamespace)
                     } else {
                         Capsule()
                             .fill(inactivePillColor)
                     }
                 }
+                .overlay {
+                    Capsule().strokeBorder(selected ? .clear : Color.white.opacity(0.14), lineWidth: 0.5)
+                }
         }
         .buttonStyle(.plain)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: activeFilter)
         .accessibilityIdentifier(identifier)
     }
 
-    // MARK: - Daypart Optical Fiber Timeline
+    // MARK: - 3. Chronicle Broadcast Timeline Rows (Matches IOSStudioTimelineRow)
 
-    private func daypartTimeline(
-        sections: [IOSBroadcastDaypartSection],
-        allVisibleGroups: [IOSBroadcastSlotGroup]
-    ) -> some View {
-        LazyVStack(alignment: .leading, spacing: 20) {
-            ForEach(sections) { section in
-                VStack(alignment: .leading, spacing: 12) {
-                    daypartHeader(section.daypart, count: section.groups.reduce(0) { $0 + $1.subjects.count })
+    private func chronicleNowMarker(clockText: String) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Text("此刻")
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(IOSPalette.accent)
+                .frame(width: 46, alignment: .trailing)
 
-                    ForEach(Array(section.groups.enumerated()), id: \.element.id) { localIndex, group in
-                        let globalIndex = section.startGlobalIndex + localIndex
-                        VStack(alignment: .leading, spacing: 10) {
-                            if IOSBroadcastLogic.shouldInsertNowDivider(
-                                before: globalIndex,
-                                in: allVisibleGroups,
-                                isToday: isSelectedToday
-                            ) {
-                                IOSBroadcastNowHorizon(clockText: currentTimeClock)
-                                    .id("broadcast-now-anchor")
-                                    .padding(.vertical, 4)
-                            }
-
-                            slotTimelineCluster(group)
-                                .id(group.id)
-                        }
-                    }
-                }
+            ZStack {
+                Circle()
+                    .fill(IOSPalette.accent.opacity(0.28))
+                    .frame(width: 14, height: 14)
+                Circle()
+                    .fill(IOSPalette.accent)
+                    .frame(width: 7, height: 7)
+                    .shadow(color: IOSPalette.accent.opacity(0.8), radius: 5)
             }
-        }
-    }
+            .frame(width: 10)
 
-    private func daypartHeader(_ daypart: IOSBroadcastDaypart, count: Int) -> some View {
-        HStack(spacing: 7) {
-            Image(systemName: daypart.symbolName)
-                .font(.caption.weight(.bold))
-                .foregroundStyle(daypart.tintColor)
+            HStack(spacing: 8) {
+                Text("NOW \(clockText)")
+                    .font(.system(size: 10.5, weight: .heavy, design: .rounded).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(IOSPalette.accent, in: Capsule())
 
-            Text(daypart.title)
-                .font(.caption.weight(.bold))
-                .foregroundStyle(.primary)
-
-            Text(daypart.rangeText)
-                .font(.caption2.weight(.medium).monospacedDigit())
-                .foregroundStyle(.secondary)
-
-            Rectangle()
-                .fill(IOSPalette.hairline(for: scheme))
-                .frame(height: 0.6)
-
-            Text("\(count) 部")
-                .font(.caption2.weight(.semibold).monospacedDigit())
-                .foregroundStyle(.secondary)
-        }
-        .padding(.top, 2)
-    }
-
-    private func slotTimelineCluster(_ group: IOSBroadcastSlotGroup) -> some View {
-        let isUpcoming = group.state == .upcoming
-        let fiberColor: Color = isUpcoming
-            ? IOSPalette.accent.opacity(scheme == .dark ? 0.65 : 0.72)
-            : Color.secondary.opacity(scheme == .dark ? 0.28 : 0.24)
-
-        return HStack(alignment: .top, spacing: 10) {
-            // Left continuous optical time fiber
-            VStack(spacing: 6) {
-                ZStack {
-                    if isUpcoming {
-                        Circle()
-                            .fill(IOSPalette.accent.opacity(0.22))
-                            .frame(width: 14, height: 14)
-                    }
-                    Circle()
-                        .fill(isUpcoming ? IOSPalette.accent : Color.secondary.opacity(0.5))
-                        .frame(width: 7, height: 7)
-                }
-                .frame(width: 14, height: 14)
-                .padding(.top, 3)
-
-                Capsule(style: .continuous)
+                Rectangle()
                     .fill(
                         LinearGradient(
-                            colors: [fiberColor, fiberColor.opacity(0.18)],
-                            startPoint: .top,
-                            endPoint: .bottom
+                            colors: [IOSPalette.accent.opacity(0.70), IOSPalette.accent.opacity(0.10), .clear],
+                            startPoint: .leading,
+                            endPoint: .trailing
                         )
                     )
-                    .frame(width: 1.8)
-                    .frame(maxHeight: .infinity)
-            }
-            .frame(width: 14)
-
-            // Right slot header + cinema cards
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 7) {
-                    Text(group.clockText)
-                        .font(.subheadline.weight(.bold).monospacedDigit())
-                        .foregroundStyle(isUpcoming ? .primary : .secondary)
-
-                    if let stateText = slotStateLabel(for: group.state) {
-                        Text(stateText)
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(isUpcoming ? IOSPalette.accent : .secondary)
-                    }
-
-                    Spacer()
-
-                    if group.subjects.count > 1 {
-                        Text("\(group.subjects.count) 部同档")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-
-                VStack(spacing: 10) {
-                    ForEach(group.subjects) { subject in
-                        timelineRowCard(subject: subject, slotSortMinutes: group.sortMinutes, slotClock: group.clockText)
-                    }
-                }
+                    .frame(height: 1.5)
             }
         }
-    }
-
-    private func slotStateLabel(for state: IOSBroadcastSlotState) -> String? {
-        switch state {
-        case .upcoming: return "即将播出"
-        case .aired: return "已播"
-        case .scheduled, .unknown: return nil
-        }
+        .padding(.vertical, 8)
     }
 
     @ViewBuilder
-    private func timelineRowCard(
-        subject: Subject,
-        slotSortMinutes: Int?,
-        slotClock: String
-    ) -> some View {
-        let followed = isFollowed(subject)
-        let countdown = IOSBroadcastLogic.countdownState(
-            sortMinutes: slotSortMinutes,
-            now: referenceToday,
-            isToday: isSelectedToday,
-            fallbackClock: slotClock
-        )
-        let isFeature = IOSBroadcastLogic.isFeatureRow(isFollowed: followed, countdown: countdown)
-        let playIntent = model.externalPlayIntent(for: subject)
-        let showQuickPlay = isSelectedToday && followed && countdown.isAiredOrJustAired && playIntent.isPlayable
+    private func chronicleTimelineRow(_ entry: BroadcastChronicleEntry) -> some View {
+        let subject = entry.subject
+        let cardShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let posterShape = RoundedRectangle(cornerRadius: 9, style: .continuous)
         let sourceID = "caltime-\(subject.id)"
         let synopsis = IOSBroadcastLogic.normalizedSynopsis(model.displaySynopsis(for: subject))
-        let posterWidth: CGFloat = isFeature ? 70 : 62
-        let posterHeight: CGFloat = isFeature ? 105 : 93
+        let playIntent = model.externalPlayIntent(for: subject)
+        let showQuickPlay = isSelectedToday && entry.isFollowed && entry.isAired && playIntent.isPlayable
+        let trackedFollow: Subject.FollowState? = {
+            let tracked = model.followOverrides[subject.id] != nil
+                || model.accountCollectionIDs.contains(subject.id)
+                || (model.usesFixtures && entry.isFollowed)
+            return tracked ? model.resolvedFollowState(for: subject.id) : nil
+        }()
 
-        HStack(alignment: .center, spacing: 12) {
-            NavigationLink(value: AppRoute.subject(subject.id)) {
-                HStack(alignment: .top, spacing: 12) {
-                    ZStack(alignment: .topLeading) {
+        HStack(alignment: .top, spacing: 10) {
+            // Left clock gutter (deduplicated per time slot, matching Chronicle rhythm)
+            VStack(alignment: .trailing, spacing: 2) {
+                if entry.showClockLabel {
+                    if let clock = entry.clockText {
+                        Text(clock)
+                            .font(.system(size: 15, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(
+                                entry.isLiveOrImminent
+                                    ? IOSPalette.accent
+                                    : Color.white.opacity(entry.isAired ? 0.58 : 0.95)
+                            )
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    } else {
+                        Text("待定")
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.76))
+                            .lineLimit(1)
+                    }
+
+                    if let tag = entry.statusTag {
+                        Text(tag)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(
+                                entry.isLiveOrImminent
+                                    ? IOSPalette.accent
+                                    : Color.white.opacity(entry.isAired ? 0.44 : 0.62)
+                            )
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                }
+            }
+            .frame(width: 56, alignment: .trailing)
+            .padding(.top, 5)
+
+            // Center optical vertical rail & node dot
+            VStack(spacing: 0) {
+                Rectangle()
+                    .fill(Color.white.opacity(entry.isFirstInDay ? 0 : 0.20))
+                    .frame(width: 1.5, height: 11)
+
+                Circle()
+                    .fill(
+                        entry.isLiveOrImminent
+                            ? IOSPalette.accent
+                            : (entry.showClockLabel ? Color.white : Color.white.opacity(0.50))
+                    )
+                    .frame(
+                        width: entry.isLiveOrImminent ? 8.5 : (entry.showClockLabel ? 8 : 6),
+                        height: entry.isLiveOrImminent ? 8.5 : (entry.showClockLabel ? 8 : 6)
+                    )
+                    .shadow(
+                        color: entry.isLiveOrImminent
+                            ? IOSPalette.accent.opacity(0.75)
+                            : (entry.showClockLabel ? .white.opacity(0.42) : .clear),
+                        radius: 4.5
+                    )
+
+                Rectangle()
+                    .fill(Color.white.opacity(entry.isLastInDay ? 0 : 0.20))
+                    .frame(width: 1.5)
+                    .frame(maxHeight: .infinity)
+            }
+            .frame(width: 10)
+
+            // Right translucent dark-glass work card
+            HStack(alignment: .center, spacing: 10) {
+                NavigationLink(value: AppRoute.subject(subject.id)) {
+                    HStack(alignment: .top, spacing: 11) {
                         DokiArtworkView(
                             assetName: subject.posterAsset,
                             title: subject.title,
                             accentHex: subject.accentHex,
-                            remoteURL: subject.preferredCardPosterURL,
+                            contentMode: .fill,
+                            remoteURL: model.usesFixtures ? nil : subject.preferredCardPosterURL,
                             retainWhileLoading: true,
-                            pixelLimit: 480
+                            pixelLimit: 300,
+                            animateTransition: false
                         )
-                        .frame(width: posterWidth, height: posterHeight)
-                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .frame(width: 66, height: 94)
+                        .clipShape(posterShape)
                         .overlay {
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .strokeBorder(
-                                    followed ? IOSPalette.accent.opacity(0.65) : IOSPalette.hairline(for: scheme),
-                                    lineWidth: followed ? 1.1 : 0.5
-                                )
-                        }
-                        .shadow(
-                            color: followed
-                                ? Color(dokiHex: subject.accentHex).opacity(scheme == .dark ? 0.35 : 0.16)
-                                : .clear,
-                            radius: 8,
-                            y: 3
-                        )
-                        .modifier(OptionalZoomSourceModifier(sourceID: sourceID, namespace: zoomNamespace))
-                    }
-
-                    VStack(alignment: .leading, spacing: 5) {
-                        // Top micro badges for followed / imminent / just aired
-                        if followed || countdown.isLiveOrImminent || countdown.isAiredOrJustAired {
-                            HStack(spacing: 6) {
-                                if followed {
-                                    Text("在追")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(IOSPalette.accent)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(IOSPalette.accent.opacity(0.14), in: Capsule())
-                                }
-                                if isSelectedToday && (countdown.isLiveOrImminent || countdown.isUpcomingWindow) {
-                                    Text(countdown.compactReadout)
-                                        .font(.system(size: 10, weight: .bold, design: .rounded).monospacedDigit())
-                                        .foregroundStyle(countdown.isLiveOrImminent ? IOSPalette.accent : .secondary)
-                                } else if case .justAired = countdown, isSelectedToday {
-                                    Text(countdown.compactReadout)
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-
-                        Text(subject.title)
-                            .font((isFeature ? Font.subheadline : Font.subheadline).weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-
-                        metaLine(subject)
-
-                        Group {
-                            if model.isSynopsisResolving(for: subject) {
-                                DokiSynopsisSkeleton()
-                                    .transition(.opacity)
-                            } else if let synopsis {
-                                Text(synopsis)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.leading)
-                                    .transition(.opacity)
-                            }
-                        }
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: model.isSynopsisResolving(for: subject))
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 2)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .simultaneousGesture(
-                TapGesture().onEnded {
-                    zoomCoordinator.register(sourceID: sourceID, for: subject.id)
-                }
-            )
-
-            // Right action cluster (quick Play when aired & followed, plus Reminder bell)
-            VStack(spacing: 8) {
-                if showQuickPlay {
-                    Button {
-                        model.playSubjectExternally(subject)
-                    } label: {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 36, height: 36)
-                            .background(IOSPalette.accent, in: Circle())
-                            .shadow(color: IOSPalette.accent.opacity(0.32), radius: 6, y: 2)
-                    }
-                    .buttonStyle(IOSPressScaleButtonStyle())
-                    .accessibilityLabel("立即播放 \(subject.title)")
-                    .accessibilityIdentifier("calendar-play-\(subject.id)")
-                }
-
-                reminderCircleButton(subject: subject)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, isFeature ? 13 : 11)
-        .background {
-            RoundedRectangle(cornerRadius: 17, style: .continuous)
-                .fill(isFeature ? featureCardSurfaceColor : cardSurfaceColor)
-                .overlay(alignment: .leading) {
-                    if followed {
-                        RoundedRectangle(cornerRadius: 17, style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        IOSPalette.accent.opacity(scheme == .dark ? 0.14 : 0.08),
-                                        .clear
-                                    ],
-                                    startPoint: .leading,
-                                    endPoint: .center
-                                )
+                            posterShape.strokeBorder(
+                                entry.isFollowed ? IOSPalette.accent.opacity(0.60) : Color.white.opacity(0.14),
+                                lineWidth: entry.isFollowed ? 1.0 : 0.5
                             )
-                            .allowsHitTesting(false)
+                        }
+                        .modifier(OptionalZoomSourceModifier(sourceID: sourceID, namespace: zoomNamespace))
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(subject.title)
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+
+                            metaLine(subject)
+
+                            Group {
+                                if model.isSynopsisResolving(for: subject) {
+                                    DokiSynopsisSkeleton()
+                                } else if let synopsis, !synopsis.isEmpty {
+                                    Text(synopsis)
+                                        .font(.caption)
+                                        .foregroundStyle(.white.opacity(0.72))
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                }
+                            }
+
+                            Spacer(minLength: 2)
+
+                            if subject.rating != nil || trackedFollow != nil {
+                                HStack(spacing: 8) {
+                                    if let rating = subject.rating, rating > 0 {
+                                        HStack(spacing: 4) {
+                                            Text("BGM")
+                                                .font(.system(size: 9, weight: .heavy))
+                                                .foregroundStyle(.white.opacity(0.86))
+                                                .padding(.horizontal, 4.5)
+                                                .padding(.vertical, 1.5)
+                                                .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                            Text(String(format: "%.1f", rating))
+                                                .font(.system(size: 12, weight: .bold).monospacedDigit())
+                                                .foregroundStyle(IOSPalette.ratingGold)
+                                        }
+                                    }
+
+                                    if let follow = trackedFollow {
+                                        HStack(spacing: 4) {
+                                            Circle()
+                                                .fill(followDotColor(for: follow))
+                                                .frame(width: 6, height: 6)
+                                            Text(follow.title)
+                                                .font(.system(size: 11, weight: .semibold))
+                                                .foregroundStyle(.white.opacity(0.82))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 94, alignment: .topLeading)
                     }
+                    .contentShape(Rectangle())
                 }
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 17, style: .continuous)
-                .strokeBorder(
-                    followed
-                        ? IOSPalette.accent.opacity(scheme == .dark ? 0.34 : 0.26)
-                        : IOSPalette.hairline(for: scheme),
-                    lineWidth: followed ? 0.8 : 0.5
+                .buttonStyle(.plain)
+                .simultaneousGesture(
+                    TapGesture().onEnded {
+                        zoomCoordinator.register(sourceID: sourceID, for: subject.id)
+                    }
                 )
+
+                // Compact trailing quick-play & airing reminder controls
+                VStack(spacing: 8) {
+                    if showQuickPlay {
+                        Button {
+                            model.playSubjectExternally(subject)
+                        } label: {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 34, height: 34)
+                                .background(IOSPalette.accent, in: Circle())
+                                .shadow(color: IOSPalette.accent.opacity(0.32), radius: 5, y: 2)
+                        }
+                        .buttonStyle(IOSPressScaleButtonStyle())
+                        .accessibilityLabel("立即播放 \(subject.title)")
+                        .accessibilityIdentifier("calendar-play-\(subject.id)")
+                    }
+
+                    reminderCircleButton(subject: subject)
+                }
+            }
+            .padding(10)
+            .background(cardSurfaceColor, in: cardShape)
+            .overlay {
+                cardShape.strokeBorder(
+                    entry.isFollowed ? IOSPalette.accent.opacity(0.36) : Color.white.opacity(0.14),
+                    lineWidth: entry.isFollowed ? 0.8 : 0.6
+                )
+            }
+            .contextMenu {
+                subjectContextMenu(subject)
+            }
+            .padding(.bottom, entry.isLastInDay ? 0 : 12)
+            .task(id: "\(subject.id)|\(model.tmdbLanguage)") {
+                guard model.needsChineseSynopsis(for: subject) else { return }
+                try? await Task.sleep(for: .milliseconds(180))
+                guard !Task.isCancelled else { return }
+                await model.enrichSubjectMetadataIfNeeded(subject.id)
+            }
         }
-        .scrollTransition(.interactive, axis: .vertical) { content, phase in
-            content
-                .scaleEffect(reduceMotion ? 1.0 : (phase.isIdentity ? 1.0 : 0.968))
-                .opacity(reduceMotion ? 1.0 : (phase.isIdentity ? 1.0 : 0.86))
+    }
+
+    private func followDotColor(for state: Subject.FollowState) -> Color {
+        switch state {
+        case .watching: return IOSPalette.accent
+        case .completed: return Color(red: 0.25, green: 0.80, blue: 0.48)
+        case .planned: return Color(red: 0.42, green: 0.68, blue: 1.0)
+        case .paused: return Color(red: 0.96, green: 0.66, blue: 0.22)
+        case .dropped: return Color.white.opacity(0.42)
         }
-        .contextMenu {
-            subjectContextMenu(subject)
+    }
+
+    // MARK: - Day Selection, Filter & GPU Content Transition
+
+    private func selectDay(_ day: Date) {
+        let normalized = Calendar.current.startOfDay(for: day)
+        guard !Calendar.current.isDate(normalized, inSameDayAs: selectedDay) else { return }
+        model.selectCalendarDay(normalized)
+        triggerContentTransition()
+    }
+
+    private func selectFilter(_ candidate: IOSBroadcastFilter) {
+        guard candidate != activeFilter else { return }
+        activeFilter = candidate
+        triggerContentTransition()
+    }
+
+    private func triggerContentTransition() {
+        dayTransitionTask?.cancel()
+        dayTransitionTask = nil
+        dayTransitionSequence &+= 1
+        let sequence = dayTransitionSequence
+
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) {
+            if !reduceMotion {
+                dayContentOpacity = 0.14
+                dayContentOffsetY = 5
+            } else {
+                dayContentOpacity = 1.0
+                dayContentOffsetY = 0
+            }
         }
-        .task(id: "\(subject.id)|\(model.tmdbLanguage)") {
-            guard model.needsChineseSynopsis(for: subject) else { return }
-            await model.enrichSubjectMetadataIfNeeded(subject.id)
+
+        guard !reduceMotion else { return }
+        dayTransitionTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled, dayTransitionSequence == sequence else { return }
+            withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.20)) {
+                dayContentOpacity = 1.0
+                dayContentOffsetY = 0
+            }
         }
+    }
+
+    private func stepCalendarDay(by delta: Int) {
+        guard let currentIndex = visibleDays.firstIndex(where: { Calendar.current.isDate($0, inSameDayAs: selectedDay) }) else {
+            return
+        }
+        let nextIndex = currentIndex + delta
+        guard visibleDays.indices.contains(nextIndex) else { return }
+        daySwipeTick &+= 1
+        selectDay(visibleDays[nextIndex])
     }
 
     // MARK: - Reminder Toggle & Toast
@@ -863,34 +942,27 @@ struct IOSBroadcastView: View {
             Group {
                 if reminderOn {
                     Image(systemName: "bell.fill")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(IOSPalette.accent)
                         .symbolEffect(.wiggle, value: reminderOn)
-                        .frame(width: 36, height: 36)
-                        .background(
-                            IOSPalette.accent.opacity(
-                                reduceTransparency ? 0.24 : (scheme == .dark ? 0.22 : 0.14)
-                            ),
-                            in: Circle()
-                        )
+                        .frame(width: 34, height: 34)
+                        .background(IOSPalette.accent.opacity(0.22), in: Circle())
                         .overlay {
                             Circle()
-                                .strokeBorder(IOSPalette.accent.opacity(0.42), lineWidth: 0.7)
+                                .strokeBorder(IOSPalette.accent.opacity(0.45), lineWidth: 0.7)
                         }
                 } else {
                     Image(systemName: "bell")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.primary.opacity(0.82))
-                        .frame(width: 36, height: 36)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.80))
+                        .frame(width: 34, height: 34)
                         .background(
-                            reduceTransparency
-                                ? IOSPalette.surface(for: scheme)
-                                : (scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)),
+                            reduceTransparency ? Color(white: 0.18) : Color.white.opacity(0.09),
                             in: Circle()
                         )
                         .overlay {
                             Circle()
-                                .strokeBorder(IOSPalette.hairline(for: scheme), lineWidth: 0.5)
+                                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
                         }
                 }
             }
@@ -906,7 +978,7 @@ struct IOSBroadcastView: View {
         HStack(spacing: 12) {
             Text(message)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(scheme == .dark ? .white : .primary)
+                .foregroundStyle(.white)
                 .lineLimit(2)
 
             if undoReminderSubject != nil {
@@ -924,9 +996,9 @@ struct IOSBroadcastView: View {
             in: Capsule(),
             interactive: true,
             reduceTransparency: reduceTransparency,
-            scheme: scheme
+            scheme: .dark
         )
-        .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.14), radius: 14, y: 6)
+        .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
         .padding(.horizontal, 20)
     }
 
@@ -939,12 +1011,12 @@ struct IOSBroadcastView: View {
                 .foregroundStyle(.orange)
             Text(error)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.white.opacity(0.76))
             Spacer()
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .accessibilityIdentifier("calendar-times-error")
     }
 
@@ -975,32 +1047,26 @@ struct IOSBroadcastView: View {
         return VStack(spacing: 12) {
             Image(systemName: isUpcomingEmpty ? "moon.zzz" : "bell.slash")
                 .font(.title2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.white.opacity(0.65))
             Text(isUpcomingEmpty ? "今日剩余放送已全部播完" : "当日暂无在追番剧")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(.white)
             Text(
                 isUpcomingEmpty
                     ? "切换到全部放送回顾今日已播新番，或滑动查看明天排期。"
                     : "在全部放送中点按铃铛可设开播提醒，将作品标为「在看」即加入在追。"
             )
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.white.opacity(0.65))
             .multilineTextAlignment(.center)
             Button("查看全部放送") {
-                if reduceMotion {
-                    activeFilter = .all
-                } else {
-                    withAnimation(.snappy(duration: 0.22)) {
-                        activeFilter = .all
-                    }
-                }
+                selectFilter(.all)
             }
             .font(.caption.weight(.semibold))
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
-            .background(IOSPalette.primaryCTABackground(for: scheme), in: Capsule())
-            .foregroundStyle(IOSPalette.primaryCTAForeground(for: scheme))
+            .background(Color.white, in: Capsule())
+            .foregroundStyle(Color(white: 0.08))
             .buttonStyle(.plain)
         }
         .frame(maxWidth: .infinity)
@@ -1009,35 +1075,25 @@ struct IOSBroadcastView: View {
         .background(cardSurfaceColor, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(IOSPalette.hairline(for: scheme), lineWidth: 0.5)
+                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6)
         }
     }
 
     @ViewBuilder
     private func metaLine(_ subject: Subject) -> some View {
-        HStack(spacing: 6) {
-            if let rating = subject.rating, rating > 0 {
-                HStack(spacing: 2) {
-                    Image(systemName: "star.fill")
-                        .foregroundStyle(IOSPalette.ratingGold)
-                    Text(String(format: "%.1f", rating))
-                        .monospacedDigit()
-                }
-            }
-            let genres = subject.genres.prefix(2).joined(separator: " / ")
-            if !genres.isEmpty {
-                Text(genres)
-                    .lineLimit(1)
-            } else if let badge = subject.seasonBadge {
-                Text(badge)
-                    .lineLimit(1)
-            } else if subject.totalEpisodes > 0 {
-                Text("全 \(subject.totalEpisodes) 话")
-                    .lineLimit(1)
-            }
+        let parts: [String] = {
+            var items: [String] = []
+            if subject.year > 0 { items.append("\(subject.year)") }
+            if subject.totalEpisodes > 0 { items.append("全 \(subject.totalEpisodes) 话") }
+            items.append(contentsOf: subject.genres.prefix(2))
+            return items
+        }()
+        if !parts.isEmpty {
+            Text(parts.joined(separator: " · "))
+                .font(.system(size: 11.5))
+                .foregroundStyle(.white.opacity(0.60))
+                .lineLimit(1)
         }
-        .font(.caption2)
-        .foregroundStyle(.secondary)
     }
 
     private func showToast(_ message: String, allowUndo: Bool = true) {

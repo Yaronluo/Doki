@@ -717,8 +717,9 @@ final class BrowseSmokeUITests: XCTestCase {
         tabBar.buttons["放送"].tap()
 
         XCTAssertTrue(app.descendants(matching: .any)["calendar-root"].waitForExistence(timeout: 15))
-        XCTAssertTrue(app.descendants(matching: .any)["calendar-onair-stage"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["calendar-date-trigger"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["calendar-today-hero"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["calendar-rail"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["calendar-date-trigger"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["calendar-horizon-scrubber"].exists)
         XCTAssertTrue(app.buttons["calendar-filter-all"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["calendar-filter-followed"].waitForExistence(timeout: 5))
@@ -728,7 +729,7 @@ final class BrowseSmokeUITests: XCTestCase {
 
         attachScreenshot(named: "ios-broadcast-dark-timeline")
 
-        // Scroll slightly to inspect daypart headers and timeline optical fiber cards.
+        // Scroll slightly to inspect Chronicle timeline cards.
         app.swipeUp()
         RunLoop.current.run(until: Date().addingTimeInterval(0.35))
         attachScreenshot(named: "ios-broadcast-dark-timeline-scrolled")
@@ -750,7 +751,7 @@ final class BrowseSmokeUITests: XCTestCase {
         app.buttons["calendar-filter-all"].tap()
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))
 
-        // Switch to 3-column poster grid and back.
+        // Switch to week program board and back.
         let modeToggle = app.buttons["calendar-mode-toggle"]
         modeToggle.tap()
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
@@ -759,23 +760,17 @@ final class BrowseSmokeUITests: XCTestCase {
         modeToggle.tap()
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))
 
-        // Open radial fan date dial from top-left trigger, verify 7 day blades, select a non-today day, and return to today.
-        let dateTrigger = app.buttons["calendar-date-trigger"]
-        XCTAssertTrue(dateTrigger.waitForExistence(timeout: 5))
-        dateTrigger.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["calendar-rail"].waitForExistence(timeout: 5), "radial fan date dial should open")
-        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
-        attachScreenshot(named: "ios-broadcast-dark-fan")
+        // Select a non-today day via the inline 7-day rail and return to today.
         let dayPredicate = NSPredicate(format: "identifier BEGINSWITH %@", "calendar-day-")
         let dayButtons = app.buttons.matching(dayPredicate)
-        XCTAssertGreaterThanOrEqual(dayButtons.count, 7, "radial fan should contain 7 day blades")
+        XCTAssertGreaterThanOrEqual(dayButtons.count, 7, "inline day rail should contain 7 day pills")
         dayButtons.element(boundBy: 0).tap()
         let todayButton = app.buttons["calendar-today-button"]
         XCTAssertTrue(todayButton.waitForExistence(timeout: 5), "today quick return button should appear on non-today day")
         todayButton.tap()
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))
 
-        // Verify Light Mode + Reduce Motion renders cleanly and fan dial opens cleanly in Light Mode.
+        // Verify Light Mode + Reduce Motion renders cleanly on the permanent jewel-tone cinema canvas.
         app.terminate()
         let lightApp = XCUIApplication()
         lightApp.launchArguments += ["--demo-skip-auth", "--demo-light", "--demo-reduce-motion", "--demo-fixtures"]
@@ -786,15 +781,9 @@ final class BrowseSmokeUITests: XCTestCase {
         let lightTabBar = lightApp.tabBars.firstMatch
         XCTAssertTrue(lightTabBar.waitForExistence(timeout: 20))
         lightTabBar.buttons["放送"].tap()
-        XCTAssertTrue(lightApp.descendants(matching: .any)["calendar-onair-stage"].waitForExistence(timeout: 12))
-        XCTAssertTrue(lightApp.buttons["calendar-date-trigger"].waitForExistence(timeout: 5))
-        attachScreenshot(named: "ios-broadcast-light-timeline")
-        lightApp.buttons["calendar-date-trigger"].tap()
+        XCTAssertTrue(lightApp.descendants(matching: .any)["calendar-today-hero"].waitForExistence(timeout: 12))
         XCTAssertTrue(lightApp.descendants(matching: .any)["calendar-rail"].waitForExistence(timeout: 5))
-        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
-        attachScreenshot(named: "ios-broadcast-light-fan")
-        lightApp.buttons["calendar-date-trigger"].tap()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        attachScreenshot(named: "ios-broadcast-light-timeline")
         lightApp.buttons["calendar-mode-toggle"].tap()
         RunLoop.current.run(until: Date().addingTimeInterval(0.35))
         attachScreenshot(named: "ios-broadcast-light-weekboard")

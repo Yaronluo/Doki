@@ -134,6 +134,9 @@ enum MacMotion {
     /// Fluid cross-section sliding pill & SF Symbol transition inside `MacSidebarView`.
     static let sidebarSelection: Animation = .spring(duration: 0.24, bounce: 0.04)
 
+    /// Pure-GPU dissolve + micro-glide when switching broadcast calendar days.
+    static let calendarDayTransition: Animation = .timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.20)
+
     static var isAutomatedCapture: Bool {
         #if DEBUG
         ProcessInfo.processInfo.arguments.contains("--demo-capture-dir")
@@ -673,6 +676,8 @@ struct MacGridRowChunk<Element: Identifiable>: Identifiable {
     let startIndex: Int
     let items: [Element]
 }
+
+extension MacGridRowChunk: Equatable where Element: Equatable {}
 
 enum MacGridRows {
     static func chunk<Element: Identifiable>(

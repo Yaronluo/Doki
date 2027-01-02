@@ -1654,7 +1654,7 @@ private struct MacHeroCopyContent: View {
     }
 }
 
-private struct MacHeroInputMonitor: NSViewRepresentable {
+struct MacHeroInputMonitor: NSViewRepresentable {
     let scrollEnabled: Bool
     let allowArrowKeys: Bool
     let onStep: (Int) -> Void

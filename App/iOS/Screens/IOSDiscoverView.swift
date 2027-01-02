@@ -6,7 +6,7 @@ import DokiUI
 import DokiAI
 import DokiAppCore
 
-fileprivate struct IOSHeroBlend {
+struct IOSHeroBlend {
     let base: Int
     let incoming: Int
     let fraction: Double
@@ -15,7 +15,7 @@ fileprivate struct IOSHeroBlend {
 /// Per-frame offsets are observed only by the artwork, page theme and rank fills.
 @MainActor
 @Observable
-fileprivate final class IOSHeroPagerState {
+final class IOSHeroPagerState {
     var activeHeroID: String?
     var scrollPosition: CGFloat?
 
@@ -285,7 +285,7 @@ struct IOSDiscoverView: View {
 
 }
 
-fileprivate struct IOSHeroThemeBackground: View {
+struct IOSHeroThemeBackground: View {
     let pager: IOSHeroPagerState
     let subjects: [Subject]
     var pullDown: CGFloat = 0
@@ -786,7 +786,7 @@ fileprivate struct IOSHeroCaption: View {
     }
 }
 
-fileprivate struct IOSHeroArtworkBackground: View {
+struct IOSHeroArtworkBackground: View {
     let model: AppModel
     let subjects: [Subject]
     let pager: IOSHeroPagerState

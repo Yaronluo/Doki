@@ -9,6 +9,26 @@ public struct CalendarAiringDisplay: Equatable, Sendable {
     public let sortMinutes: Int
 }
 
+/// Pre-resolved broadcast entry for one day so all three platforms compute
+/// completion filtering, airing displays, follow states, and ordering once.
+public struct CalendarDayEntry: Identifiable, Equatable, Sendable {
+    public let subject: Subject
+    public let airingDisplay: CalendarAiringDisplay?
+    public let isFollowed: Bool
+
+    public var id: String { subject.id }
+
+    public init(
+        subject: Subject,
+        airingDisplay: CalendarAiringDisplay?,
+        isFollowed: Bool
+    ) {
+        self.subject = subject
+        self.airingDisplay = airingDisplay
+        self.isFollowed = isFollowed
+    }
+}
+
 private struct CachedBgmlist: Codable, Sendable {
     let fetchedAt: Date
     let schedule: BgmlistSchedule
@@ -124,16 +144,61 @@ public extension AppModel {
         )
     }
 
-    /// Time-first ordering: known slots ascending, then followed subjects,
-    /// then title. Unknown slots stay at the end and are never synthesized.
-    func calendarSortedSubjects(on date: Date, calendar: Calendar = .current) -> [Subject] {
-        let subjects = calendarSubjects(for: date)
-        let keyed: [(subject: Subject, sortMinutes: Int?, followed: Bool)] = subjects.map { subject in
-            let display = calendarAiringDisplay(for: subject, on: date, calendar: calendar)
-            return (subject, display?.sortMinutes, calendarIsFollowed(subject))
+    /// Single-pass time-first ordering with pre-resolved airing displays and
+    /// follow states so views never re-run `isCalendarSubjectEnded` or date math.
+    func calendarSortedDayEntries(on date: Date, calendar: Calendar = .current) -> [CalendarDayEntry] {
+        let isToday = calendar.isDateInToday(date)
+        let nowComponents = calendar.dateComponents([.hour, .minute], from: .now)
+        let nowMinutes = (nowComponents.hour ?? 0) * 60 + (nowComponents.minute ?? 0)
+
+        let entries: [CalendarDayEntry]
+        if usesFixtures {
+            let rawEntries = library.airingEntries(on: date)
+            var seen = Set<String>()
+            entries = rawEntries.compactMap { entry in
+                guard seen.insert(entry.subject.id).inserted else { return nil }
+                let comps = calendar.dateComponents([.hour, .minute], from: entry.airDate)
+                let minutes = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
+                let time = String(format: "%02d:%02d", comps.hour ?? 0, comps.minute ?? 0)
+                let prefix = isToday ? (minutes <= nowMinutes ? "已播 " : "稍后 ") : ""
+                let display = CalendarAiringDisplay(
+                    shortLabel: prefix + time,
+                    label: "\(prefix)\(time) 播出",
+                    sortMinutes: minutes
+                )
+                return CalendarDayEntry(
+                    subject: entry.subject,
+                    airingDisplay: display,
+                    isFollowed: entry.subject.followState == .watching
+                )
+            }
+        } else {
+            let subjects = calendarSubjects(for: date)
+            let weekday = Self.calendarWeekday(for: date, calendar: calendar)
+            entries = subjects.map { subject in
+                let display: CalendarAiringDisplay?
+                if let airing = calendarAirings[subject.bgmSubjectId], !airing.isEnded {
+                    let baseShort = airing.shortLabel(for: weekday)
+                    let mins = airing.sortMinutes(for: weekday)
+                    let prefix = (isToday && !baseShort.isEmpty) ? (mins <= nowMinutes ? "已播 " : "稍后 ") : ""
+                    display = CalendarAiringDisplay(
+                        shortLabel: prefix + baseShort,
+                        label: prefix + airing.label(for: weekday),
+                        sortMinutes: mins
+                    )
+                } else {
+                    display = nil
+                }
+                return CalendarDayEntry(
+                    subject: subject,
+                    airingDisplay: display,
+                    isFollowed: resolvedFollowState(for: subject.id) == .watching
+                )
+            }
         }
-        return keyed.sorted { lhs, rhs in
-            switch (lhs.sortMinutes, rhs.sortMinutes) {
+
+        return entries.sorted { lhs, rhs in
+            switch (lhs.airingDisplay?.sortMinutes, rhs.airingDisplay?.sortMinutes) {
             case let (left?, right?):
                 if left != right { return left < right }
             case (.some, .none):
@@ -143,9 +208,15 @@ public extension AppModel {
             case (.none, .none):
                 break
             }
-            if lhs.followed != rhs.followed { return lhs.followed }
+            if lhs.isFollowed != rhs.isFollowed { return lhs.isFollowed }
             return lhs.subject.title.localizedStandardCompare(rhs.subject.title) == .orderedAscending
-        }.map(\.subject)
+        }
+    }
+
+    /// Time-first ordering: known slots ascending, then followed subjects,
+    /// then title. Unknown slots stay at the end and are never synthesized.
+    func calendarSortedSubjects(on date: Date, calendar: Calendar = .current) -> [Subject] {
+        calendarSortedDayEntries(on: date, calendar: calendar).map(\.subject)
     }
 
     /// Unique subjects and followed subjects across the visible seven days.
@@ -335,7 +406,9 @@ public extension AppModel {
 
         for subject in subjects where subject.isBangumiBacked && subject.bgmSubjectId > 0 {
             guard seen.insert(subject.id).inserted else { continue }
-            _ = hydrateEpisodesFromDBIfNeeded(subject.id)
+            if catalogEpisodes[subject.id]?.isEmpty != false && confirmedEmptyEpisodeSubjects[subject.id] == nil {
+                _ = hydrateEpisodesFromDBIfNeeded(subject.id)
+            }
             if isCalendarSubjectEnded(subject, on: date, calendar: calendar) {
                 continue
             }

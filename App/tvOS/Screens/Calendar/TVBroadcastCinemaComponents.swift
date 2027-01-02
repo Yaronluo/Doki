@@ -91,7 +91,7 @@ enum TVBroadcastCountdown: Equatable, Sendable {
 
     var cardTagText: String? {
         switch self {
-        case .airingNow: return "直播中"
+        case .airingNow: return "放送中"
         case .imminent(let m): return "\(max(1, m))m 后"
         case .upcoming(let h, let m):
             return h == 0 ? "\(max(1, m))m 后" : "\(h)h 后"
@@ -621,5 +621,87 @@ struct TVBroadcastWideCard: View {
         .task(id: [subject.id, model.hubURLString, model.wideArtworkTriggerKey(for: subject.id)]) {
             await model.prepareWideArtwork(subject.id)
         }
+    }
+}
+
+// MARK: - Living-Room Chronicle Time-Axis Section Header
+
+struct TVBroadcastChronicleSectionHeader: View {
+    let daypart: BroadcastChronicleDaypart
+    let count: Int
+    let isToday: Bool
+    let showsNowIndicator: Bool
+    let referenceNow: Date
+
+    private var tintColor: Color {
+        switch daypart {
+        case .afternoon: return Color(red: 0.96, green: 0.62, blue: 0.04)
+        case .evening: return Color(red: 0.98, green: 0.45, blue: 0.09)
+        case .primeTime: return DokiTheme.accent
+        case .lateNight: return Color(red: 0.56, green: 0.60, blue: 0.98)
+        case .unknown: return Color.white.opacity(0.65)
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill((showsNowIndicator ? DokiTheme.accent : tintColor).opacity(0.28))
+                    .frame(width: 22, height: 22)
+                Circle()
+                    .fill(showsNowIndicator ? DokiTheme.accent : tintColor)
+                    .frame(width: 10, height: 10)
+                    .shadow(color: (showsNowIndicator ? DokiTheme.accent : tintColor).opacity(0.75), radius: 6)
+            }
+
+            Image(systemName: daypart.symbolName)
+                .font(.system(size: 18, weight: .bold))
+                .foregroundStyle(tintColor)
+
+            Text(daypart.title)
+                .font(.system(size: 26, weight: .bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+
+            Text(daypart.rangeText)
+                .font(.system(size: 17, weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundStyle(Color.white.opacity(0.56))
+                .lineLimit(1)
+
+            Text("\(count) 部")
+                .font(.system(size: 16, weight: .bold).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.92))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 4)
+                .background(tintColor.opacity(0.24), in: Capsule())
+
+            if isToday && showsNowIndicator {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(.white)
+                        .frame(width: 6, height: 6)
+                    Text("NOW \(DateFormatter.localizedString(from: referenceNow, dateStyle: .none, timeStyle: .short))")
+                        .font(.system(size: 15, weight: .heavy, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.white)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+                .background(DokiTheme.accent, in: Capsule())
+                .shadow(color: DokiTheme.accent.opacity(0.55), radius: 8)
+            }
+
+            Rectangle()
+                .fill(
+                    LinearGradient(
+                        colors: [tintColor.opacity(0.45), Color.white.opacity(0.10), .clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+                .frame(height: 1.5)
+        }
+        .padding(.horizontal, DokiTheme.pagePadding)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 }

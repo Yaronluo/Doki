@@ -1436,7 +1436,8 @@ private struct MacDetailPane: View {
     }
 
     private var isShowingCinemaBackdrop: Bool {
-        if crossfade.displayedDestination == .discover && model.discoverPath.isEmpty {
+        if (crossfade.displayedDestination == .discover && model.discoverPath.isEmpty)
+            || (crossfade.displayedDestination == .calendar && model.calendarPath.isEmpty) {
             return true
         }
         guard let displayedTopRoute else { return false }

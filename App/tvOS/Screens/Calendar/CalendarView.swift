@@ -3,31 +3,33 @@ import DokiCore
 import DokiUI
 import DokiAppCore
 
-/// 「放送日历」T1 Living Room ON-AIR Cinema:
-/// Full-bleed 4K focus-driven cinema backdrop → compact header + floating optical
-/// 7/14-day rail (with 全部/在追 toggle) → 4K live ON-AIR stage (TitleLogo + countdown
-/// + synopsis) → horizontal 16:9 widescreen ON-AIR shelf (Play/Pause instant playback)
-/// → lower 6-column archive wall when a day overflows 8 featured shows.
+/// 「放送日历」4K Living-Room Jewel-Tone Cinema Chronicle:
+/// Permanent jewel-tone deep cinema canvas (`SharedFullPageThemeBackground`) +
+/// full-bleed 4K hero backdrop → fixed Today curated 5-show widescreen Hero
+/// shelf → sleek optical 7/14-day rail (全部/在追 + 7/14天) → Chronicle
+/// time-axis daypart shelves with optical nodes & live NOW indicator.
 struct CalendarView: View {
     @Bindable var model: AppModel
     @State private var followedOnly = false
     @State private var stageVisible = true
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
+    @Environment(\.dokiReduceMotion) private var reduceMotion
 
     private enum Layout {
         static let headerHeight: CGFloat = 96
-        static let stageHeight: CGFloat = 376
+        static let stageHeight: CGFloat = 356
+        static let heroSectionHeaderHeight: CGFloat = 46
         static let railHeight: CGFloat = 54
         static let dayWidth: CGFloat = 152
         static let dayGap: CGFloat = 12
         static let summaryHeight: CGFloat = 42
+        static let chronicleHeaderHeight: CGFloat = 52
         static let wideGap: CGFloat = 32
-        static let posterTopGap: CGFloat = 22
+        static let posterTopGap: CGFloat = 18
         static let cardWidth: CGFloat = 240
         static let cardHeight: CGFloat = 426
-        static let columnGap: CGFloat = 38
-        static let rowGap: CGFloat = 40
+        static let columnGap: CGFloat = 36
+        static let rowGap: CGFloat = 36
     }
 
     private var days: [Date] { model.calendarWindow }
@@ -45,56 +47,22 @@ struct CalendarView: View {
         Calendar.current.isDate(selectedDate, inSameDayAs: today)
     }
 
-    private var allDaySubjects: [Subject] {
-        model.calendarSortedSubjects(on: selectedDate)
-    }
-
-    private var daySubjects: [Subject] {
-        followedOnly ? allDaySubjects.filter { model.calendarIsFollowed($0) } : allDaySubjects
-    }
-
-    private var lineup: TVBroadcastLineup {
-        TVBroadcastCinemaLogic.splitLineup(
-            subjects: daySubjects,
-            isToday: isSelectedToday,
-            now: referenceNow,
-            maxFeatured: 8,
-            isFollowed: { model.calendarIsFollowed($0) },
-            airingDisplay: { model.calendarAiringDisplay(for: $0, on: selectedDate) }
-        )
-    }
-
-    private var stageSubject: Subject? {
-        TVBroadcastCinemaLogic.stageSubject(
-            focusedPosterID: model.calendarFocusID,
-            lineup: lineup,
-            isToday: isSelectedToday,
-            now: referenceNow,
-            isFollowed: { model.calendarIsFollowed($0) },
-            airingDisplay: { model.calendarAiringDisplay(for: $0, on: selectedDate) }
-        )
-    }
-
-    private var headerSubtitle: String {
-        let weekday = DokiDate.weekdayName(Calendar.current.component(.weekday, from: selectedDate))
-        let relative = model.calendarRelativePrefix(for: selectedDate)
-        let prefix = relative == weekday ? "" : "\(relative) · "
-        return "\(prefix)\(DokiDate.shortDate(selectedDate)) \(weekday) · \(daySubjects.count) 部放送"
-    }
-
     private var timeStatus: (text: String, isError: Bool) {
         if let error = model.calendarTimesError { return (error, true) }
         if model.isLoadingCalendarTimes { return ("时间加载中…", false) }
         return ("时间：北京时间", false)
     }
 
-    private var followedCount: Int {
-        allDaySubjects.filter { model.calendarIsFollowed($0) }.count
+    private func headerSubtitle(dayCount: Int) -> String {
+        let weekday = DokiDate.weekdayName(Calendar.current.component(.weekday, from: selectedDate))
+        let relative = model.calendarRelativePrefix(for: selectedDate)
+        let prefix = relative == weekday ? "" : "\(relative) · "
+        return "\(prefix)\(DokiDate.shortDate(selectedDate)) \(weekday) · \(dayCount) 部放送"
     }
 
-    private var emptyNote: String {
-        if followedOnly && !allDaySubjects.isEmpty {
-            return "这一天没有在追的番剧放送。可切回「全部」查看当日 \(allDaySubjects.count) 部新番。"
+    private func emptyNote(allCount: Int) -> String {
+        if followedOnly && allCount > 0 {
+            return "这一天没有在追的番剧放送。可切回「全部」查看当日 \(allCount) 部新番。"
         }
         if model.isRefreshing || model.isResourceRefreshing(.calendar) { return "正在加载放送表…" }
         if let error = model.catalogError, !error.isEmpty { return "放送表加载失败：\(error)" }
@@ -144,12 +112,42 @@ struct CalendarView: View {
     }
 
     var body: some View {
+        let todayHeroLineup = model.broadcastHeroLineup(limit: 5, preferWidescreen: true)
+        let entries = model.calendarSortedDayEntries(on: selectedDate)
+        let snapshot = BroadcastChronicleBuilder.snapshot(
+            entries: entries,
+            filter: followedOnly ? .followed : .all,
+            isSelectedToday: isSelectedToday,
+            now: referenceNow
+        )
+        let resolvedStage = resolveStage(heroLineup: todayHeroLineup, snapshot: snapshot)
+        let stageSubject = resolvedStage?.subject
+        let stageWideURL = stageSubject.flatMap { model.wideArtworkState(for: $0).previewURL }
+        let focusedWallSubjectID = focusedSubjectID(heroLineup: todayHeroLineup, snapshot: snapshot)
+        let wallSections = buildSections(
+            heroLineup: todayHeroLineup,
+            snapshot: snapshot,
+            resolvedStage: resolvedStage
+        )
+        let resolvedFocusID = currentFocusID(heroLineup: todayHeroLineup, snapshot: snapshot)
+
         ZStack(alignment: .topLeading) {
-            DokiBackground().ignoresSafeArea()
+            // Permanent jewel-tone deep cinema canvas (never pure white),
+            // live-tinted by the focused Today Hero or Chronicle show.
+            SharedFullPageThemeBackground(
+                subject: stageSubject,
+                incomingSubject: nil,
+                transitionProgress: 0,
+                pullDown: 0,
+                preferBackdrop: true,
+                wideURL: stageWideURL,
+                allowLegacyBackdrop: false
+            )
+            .environment(\.colorScheme, .dark)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: stageSubject?.id)
+            .ignoresSafeArea()
 
             // Full-bleed 4K cinema backdrop driven by the focused/lead broadcast subject.
-            // Upper-right 4K visual stays 100% unobstructed; melts smoothly into the
-            // docked day strip below y=540.
             if model.posterPreviewIDs[.calendar] == nil, let stageSubject {
                 DokiHeroBackdrop(
                     subject: stageSubject,
@@ -161,14 +159,14 @@ struct CalendarView: View {
             }
 
             PosterPreviewWall(model: model, tab: .calendar,
-                sections: sections,
+                sections: wallSections,
                 active: model.calendarPath.isEmpty && model.playerRoute == nil,
-                focusID: focusID,
+                focusID: resolvedFocusID,
                 onFocus: { id in
                     model.calendarFocusID = id
                     if let day = days.first(where: { Self.dayFocusID(for: $0) == id }) {
                         model.selectCalendarDay(day)
-                    } else if daySubjects.contains(where: { Self.posterID(for: $0) == id }) {
+                    } else if snapshot.visibleSubjects.contains(where: { Self.posterID(for: $0) == id }) {
                         model.calendarFocusByDay[Self.dayKey(selectedDate)] = id
                     }
                 },
@@ -179,6 +177,7 @@ struct CalendarView: View {
                 }
             )
         }
+        .environment(\.colorScheme, .dark)
         .toolbar(.hidden, for: .navigationBar)
         .ignoresSafeArea(.container, edges: .bottom)
         .task {
@@ -187,10 +186,13 @@ struct CalendarView: View {
             await model.verifyCalendarDayCompletion(on: selectedDate)
         }
         .task(id: selectedDate) {
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled else { return }
             await model.verifyCalendarDayCompletion(on: selectedDate)
         }
-        .task(id: "\(model.hubURLString)|\(focusedPosterSubjectID ?? "")") {
-            await model.scheduleFocusArtworkPreheat(centerID: focusedPosterSubjectID, wall: daySubjects)
+        .task(id: "\(model.hubURLString)|\(focusedWallSubjectID ?? "")") {
+            let wall = todayHeroLineup.items.map(\.subject) + snapshot.visibleSubjects
+            await model.scheduleFocusArtworkPreheat(centerID: focusedWallSubjectID, wall: wall)
         }
         .task(id: stageSubject.map { "\($0.id)|\(model.wideArtworkTriggerKey(for: $0.id))" } ?? "") {
             guard let stageSubject else { return }
@@ -202,73 +204,153 @@ struct CalendarView: View {
         }
     }
 
-    private var focusedPosterSubjectID: String? {
-        guard let focus = model.calendarFocusID else { return nil }
-        return daySubjects.first(where: { Self.posterID(for: $0) == focus })?.id
+    // MARK: - Stage & Focus Resolution
+
+    private struct ResolvedStage {
+        let subject: Subject
+        let display: CalendarAiringDisplay?
+        let isFollowed: Bool
+        let isToday: Bool
+        let subtitle: String
     }
 
-    // MARK: Focus
+    private func resolveStage(
+        heroLineup: BroadcastHeroLineup,
+        snapshot: BroadcastChronicleSnapshot
+    ) -> ResolvedStage? {
+        if let focus = model.calendarFocusID {
+            if let idx = heroLineup.items.firstIndex(where: { Self.heroID(for: $0.subject) == focus }) {
+                let item = heroLineup.items[idx]
+                let label = heroLineup.isToday
+                    ? "今日精选 \(idx + 1)/\(heroLineup.items.count) · \(item.statusLabel)"
+                    : "\(heroLineup.relativeDayLabel)预告 \(idx + 1)/\(heroLineup.items.count)"
+                return ResolvedStage(
+                    subject: item.subject,
+                    display: item.airingDisplay,
+                    isFollowed: item.isFollowed,
+                    isToday: heroLineup.isToday,
+                    subtitle: label
+                )
+            }
+            if let subject = snapshot.visibleSubjects.first(where: { Self.posterID(for: $0) == focus }) {
+                return ResolvedStage(
+                    subject: subject,
+                    display: snapshot.displayByID[subject.id],
+                    isFollowed: snapshot.followedIDs.contains(subject.id),
+                    isToday: isSelectedToday,
+                    subtitle: headerSubtitle(dayCount: snapshot.visibleSubjects.count)
+                )
+            }
+        }
+        if let lead = heroLineup.items.first {
+            let label = heroLineup.isToday
+                ? "今日精选 1/\(heroLineup.items.count) · \(lead.statusLabel)"
+                : "\(heroLineup.relativeDayLabel)预告 1/\(heroLineup.items.count)"
+            return ResolvedStage(
+                subject: lead.subject,
+                display: lead.airingDisplay,
+                isFollowed: lead.isFollowed,
+                isToday: heroLineup.isToday,
+                subtitle: label
+            )
+        }
+        if let fallback = snapshot.visibleSubjects.first {
+            return ResolvedStage(
+                subject: fallback,
+                display: snapshot.displayByID[fallback.id],
+                isFollowed: snapshot.followedIDs.contains(fallback.id),
+                isToday: isSelectedToday,
+                subtitle: headerSubtitle(dayCount: snapshot.visibleSubjects.count)
+            )
+        }
+        return nil
+    }
 
-    private var focusID: String {
-        if let id = model.calendarFocusID, exists(id) { return id }
+    private func focusedSubjectID(
+        heroLineup: BroadcastHeroLineup,
+        snapshot: BroadcastChronicleSnapshot
+    ) -> String? {
+        guard let focus = model.calendarFocusID else { return nil }
+        if let item = heroLineup.items.first(where: { Self.heroID(for: $0.subject) == focus }) {
+            return item.subject.id
+        }
+        return snapshot.visibleSubjects.first(where: { Self.posterID(for: $0) == focus })?.id
+    }
+
+    private func currentFocusID(
+        heroLineup: BroadcastHeroLineup,
+        snapshot: BroadcastChronicleSnapshot
+    ) -> String {
+        if let id = model.calendarFocusID, focusExists(id, heroLineup: heroLineup, snapshot: snapshot) {
+            return id
+        }
         return Self.dayFocusID(for: selectedDate)
     }
 
-    private func exists(_ id: String) -> Bool {
+    private func focusExists(
+        _ id: String,
+        heroLineup: BroadcastHeroLineup,
+        snapshot: BroadcastChronicleSnapshot
+    ) -> Bool {
         id == "calendar-follow-toggle"
             || id == "calendar-range-toggle"
             || days.contains { Self.dayFocusID(for: $0) == id }
-            || daySubjects.contains { Self.posterID(for: $0) == id }
+            || heroLineup.items.contains { Self.heroID(for: $0.subject) == id }
+            || snapshot.visibleSubjects.contains { Self.posterID(for: $0) == id }
     }
 
-    // MARK: Sections
+    // MARK: - Sections (Today 4K Hero + Optical Day Strip + Chronicle Time-Axis Shelves)
 
-    private var sections: [TVWallSection] {
+    private func buildSections(
+        heroLineup: BroadcastHeroLineup,
+        snapshot: BroadcastChronicleSnapshot,
+        resolvedStage: ResolvedStage?
+    ) -> [TVWallSection] {
         var result: [TVWallSection] = []
 
-        if let hero = stageSubject, !daySubjects.isEmpty {
-            let heroDisplay = model.calendarAiringDisplay(for: hero, on: selectedDate)
-            let heroPlayable = model.externalPlayIntent(for: hero).isPlayable
-            let heroSynopsis = model.displaySynopsis(for: hero)
+        if let stage = resolvedStage {
+            let heroPlayable = model.externalPlayIntent(for: stage.subject).isPlayable
+            let heroSynopsis = model.displaySynopsis(for: stage.subject)
             result.append(
                 TVWallSection(
                     id: "calendar-stage",
                     header: AnyView(
                         TVBroadcastCinemaStageHeader(
-                            subject: hero,
-                            display: heroDisplay,
-                            isFollowed: model.calendarIsFollowed(hero),
-                            isToday: isSelectedToday,
+                            subject: stage.subject,
+                            display: stage.display,
+                            isFollowed: stage.isFollowed,
+                            isToday: stage.isToday,
                             referenceNow: referenceNow,
                             synopsis: heroSynopsis,
-                            isSynopsisLoading: model.isSynopsisResolving(for: hero),
+                            isSynopsisLoading: model.isSynopsisResolving(for: stage.subject),
                             canQuickPlay: heroPlayable,
-                            headerSubtitle: headerSubtitle,
+                            headerSubtitle: stage.subtitle,
                             timeStatus: timeStatus
                         )
                     ),
-                    headerRevision: "\(hero.id)|\(heroDisplay?.label ?? "")|\(model.calendarIsFollowed(hero))|\(model.isSynopsisResolving(for: hero))|\(heroSynopsis)|\(headerSubtitle)|\(timeStatus.text)",
+                    headerRevision: "\(stage.subject.id)|\(stage.display?.label ?? "")|\(stage.isFollowed)|\(model.isSynopsisResolving(for: stage.subject))|\(heroSynopsis)|\(stage.subtitle)|\(timeStatus.text)",
                     headerHeight: Layout.stageHeight
                 )
             )
         } else {
+            let subtitle = headerSubtitle(dayCount: snapshot.visibleSubjects.count)
             result.append(
                 TVWallSection(
                     id: "calendar-header",
                     header: AnyView(
-                        CompactPageHeader(title: "放送日历", subtitle: headerSubtitle) {
+                        CompactPageHeader(title: "放送日历", subtitle: subtitle) {
                             HStack(spacing: 8) {
                                 Image(systemName: timeStatus.isError ? "exclamationmark.triangle.fill" : "clock")
                                     .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(timeStatus.isError ? Color.orange : Color.secondary)
+                                    .foregroundStyle(timeStatus.isError ? Color.orange : Color.white.opacity(0.65))
                                 Text(timeStatus.text)
                                     .font(.system(size: 17, weight: .semibold))
-                                    .foregroundStyle(timeStatus.isError ? Color.primary : Color.secondary)
+                                    .foregroundStyle(timeStatus.isError ? Color.white : Color.white.opacity(0.75))
                                     .lineLimit(1)
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
-                            .background(Color.primary.opacity(0.08), in: Capsule())
+                            .background(Color.white.opacity(0.10), in: Capsule())
                         }
                     ),
                     headerHeight: Layout.headerHeight
@@ -276,89 +358,117 @@ struct CalendarView: View {
             )
         }
 
-        // Sleek single-line 7/14-day optical strip docked cleanly along the seam
-        // below the 4K hero stage (never obstructing the upper-right artwork).
+        // 1. Optical 7/14-Day Strip + Filter Controls docked cleanly along the
+        //    hero seam so the entire 4K stage, day rail, and Today Hero shelf
+        //    fit 100% above the fold on 1080p/4K with zero top clipping.
+        let daySummaries = model.broadcastDaySummaries(
+            days: days,
+            selectedDay: selectedDate,
+            referenceToday: today,
+            selectedSnapshot: snapshot
+        )
         result.append(
             TVWallSection(
                 id: "calendar-days",
                 headerHeight: 0,
                 size: CGSize(width: Layout.dayWidth, height: Layout.railHeight),
                 gap: Layout.dayGap,
-                spacing: 14,
+                spacing: 18,
                 focusEntryID: Self.dayFocusID(for: selectedDate),
-                items: days.map(dayItem) + [followFilterItem, rangeToggleItem]
+                items: daySummaries.map(dayItem) + [followFilterItem, rangeToggleItem]
             )
         )
 
+        // 2. Fixed Today Curated 5-Show Widescreen Hero Carousel Shelf
+        if !heroLineup.items.isEmpty {
+            let shelfTitle = heroLineup.isToday ? "今日放送精选" : "\(heroLineup.relativeDayLabel)放送预告"
+            result.append(
+                TVWallSection(
+                    id: "calendar-today-hero",
+                    header: AnyView(
+                        HStack(spacing: 12) {
+                            Circle()
+                                .fill(DokiTheme.accent)
+                                .frame(width: 9, height: 9)
+                                .shadow(color: DokiTheme.accent.opacity(0.75), radius: 6)
+                            Text(shelfTitle)
+                                .font(.system(size: 25, weight: .bold))
+                                .foregroundStyle(.white)
+                            Text("\(heroLineup.items.count) 部")
+                                .font(.system(size: 17, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(Color.white.opacity(0.62))
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, DokiTheme.pagePadding)
+                    ),
+                    headerRevision: "\(shelfTitle)|\(heroLineup.items.count)",
+                    headerHeight: Layout.heroSectionHeaderHeight,
+                    size: TVBroadcastWideCard.size,
+                    gap: Layout.wideGap,
+                    spacing: 24,
+                    grid: false,
+                    focusEntryID: Self.heroID(for: heroLineup.items[0].subject),
+                    posterTopGap: 12,
+                    revealsWholeRow: true,
+                    items: heroLineup.items.map { item in
+                        heroWideItem(item, isTodayHero: heroLineup.isToday)
+                    }
+                )
+            )
+        }
+
+        // 3. Day Summary Bar
         result.append(
             TVWallSection(
                 id: "calendar-summary",
                 header: AnyView(CalendarDaySummary(
                     date: selectedDate,
-                    count: daySubjects.count,
-                    followed: followedCount,
+                    count: snapshot.visibleSubjects.count,
+                    followed: snapshot.followedCount,
                     isToday: isSelectedToday,
+                    showsNowPill: false,
                     referenceNow: referenceNow
                 )),
-                headerRevision: "\(Self.dayKey(selectedDate))|\(daySubjects.count)|\(followedCount)",
+                headerRevision: "\(Self.dayKey(selectedDate))|\(snapshot.visibleSubjects.count)|\(snapshot.followedCount)",
                 headerHeight: Layout.summaryHeight
             )
         )
 
-        guard !daySubjects.isEmpty else {
+        guard !snapshot.daypartGroups.isEmpty else {
             result.append(TVWallSection(
                 id: "calendar-empty",
-                header: AnyView(CalendarEmptyNote(text: emptyNote)),
+                header: AnyView(CalendarEmptyNote(text: emptyNote(allCount: snapshot.allCount))),
                 headerHeight: 60
             ))
             return result
         }
 
-        // Prime 16:9 Widescreen ON-AIR Horizontal Shelf
-        let currentLineup = lineup
-        result.append(
-            TVWallSection(
-                id: "calendar-onair-shelf",
-                headerHeight: 0,
-                size: TVBroadcastWideCard.size,
-                gap: Layout.wideGap,
-                spacing: 28,
-                grid: false,
-                focusEntryID: rememberedFeaturedPoster(in: currentLineup.featured) ?? Self.posterID(for: currentLineup.featured[0]),
-                posterTopGap: 14,
-                revealsWholeRow: true,
-                items: currentLineup.featured.enumerated().map { index, subject in
-                    wideItem(subject, isNowFrontier: currentLineup.nowFrontierIndex == index)
-                }
-            )
-        )
-
-        // Lower 6-Column Archive Wall if the day has more than 8 shows
-        if !currentLineup.archive.isEmpty {
+        // 4. Living-Room Chronicle Time-Axis Shelves grouped by Broadcast Daypart
+        for group in snapshot.daypartGroups {
+            let groupSubjects = group.entries.map(\.subject)
+            let showsNow = isSelectedToday && group.nowFrontierIndex != nil
             result.append(
                 TVWallSection(
-                    id: "calendar-grid",
+                    id: "calendar-chronicle-\(group.daypart.id)",
                     header: AnyView(
-                        HStack(spacing: 12) {
-                            Text("更多当日放送")
-                                .font(.system(size: 26, weight: .bold))
-                                .foregroundStyle(.primary)
-                            Text("\(currentLineup.archive.count) 部")
-                                .font(.system(size: 18, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, DokiTheme.pagePadding)
+                        TVBroadcastChronicleSectionHeader(
+                            daypart: group.daypart,
+                            count: group.entries.count,
+                            isToday: isSelectedToday,
+                            showsNowIndicator: showsNow,
+                            referenceNow: referenceNow
+                        )
                     ),
-                    headerHeight: 46,
+                    headerRevision: "\(Self.dayKey(selectedDate))|\(group.daypart.id)|\(group.entries.count)|\(showsNow)",
+                    headerHeight: Layout.chronicleHeaderHeight,
                     size: CGSize(width: Layout.cardWidth, height: Layout.cardHeight),
                     gap: Layout.columnGap,
                     spacing: Layout.rowGap,
-                    grid: true,
-                    focusEntryID: rememberedArchivePoster(in: currentLineup.archive) ?? Self.posterID(for: currentLineup.archive[0]),
+                    grid: false,
+                    focusEntryID: rememberedPoster(in: groupSubjects) ?? Self.posterID(for: groupSubjects[0]),
                     posterTopGap: Layout.posterTopGap,
                     revealsWholeRow: true,
-                    items: currentLineup.archive.map(posterItem)
+                    items: group.entries.map(posterItem)
                 )
             )
         }
@@ -366,41 +476,31 @@ struct CalendarView: View {
         return result
     }
 
-    private func rememberedFeaturedPoster(in featured: [Subject]) -> String? {
+    private func rememberedPoster(in subjects: [Subject]) -> String? {
         guard let id = model.calendarFocusByDay[Self.dayKey(selectedDate)],
-              featured.contains(where: { Self.posterID(for: $0) == id }) else { return nil }
+              subjects.contains(where: { Self.posterID(for: $0) == id }) else { return nil }
         return id
     }
 
-    private func rememberedArchivePoster(in archive: [Subject]) -> String? {
-        guard let id = model.calendarFocusByDay[Self.dayKey(selectedDate)],
-              archive.contains(where: { Self.posterID(for: $0) == id }) else { return nil }
-        return id
-    }
-
-    private func dayItem(_ date: Date) -> TVWallItem {
-        let subjects = model.calendarSubjects(for: date)
-        let count = subjects.count
-        let hasFollowed = subjects.contains { model.calendarIsFollowed($0) }
-        let id = Self.dayFocusID(for: date)
-        let selected = Calendar.current.isDate(date, inSameDayAs: selectedDate)
-        let relative = model.calendarRelativePrefix(for: date)
+    private func dayItem(_ summary: BroadcastDaySummary) -> TVWallItem {
+        let id = Self.dayFocusID(for: summary.day)
+        let selected = Calendar.current.isDate(summary.day, inSameDayAs: selectedDate)
         return TVWallItem(
             id: id,
-            label: "\(DokiDate.shortDate(date))，\(DokiDate.weekdayName(Calendar.current.component(.weekday, from: date)))，\(relative)\(selected ? "，已选中" : "")，\(count) 部",
+            label: "\(DokiDate.shortDate(summary.day))，\(DokiDate.weekdayName(Calendar.current.component(.weekday, from: summary.day)))，\(summary.relativeLabel)\(selected ? "，已选中" : "")，\(summary.count) 部",
             focusScale: 1,
             width: Layout.dayWidth,
             content: { focused in
                 AnyView(CalendarDayTile(
-                    date: date,
-                    count: count,
+                    date: summary.day,
+                    count: summary.count,
                     selected: selected,
                     focused: focused,
-                    isToday: Calendar.current.isDate(date, inSameDayAs: today),
-                    hasFollowed: hasFollowed
+                    isToday: summary.isToday,
+                    hasFollowed: summary.hasFollowed
                 ))
             },
-            select: { model.selectCalendarDay(date) }
+            select: { model.selectCalendarDay(summary.day) }
         )
     }
 
@@ -417,42 +517,41 @@ struct CalendarView: View {
         return commands
     }
 
-    private func wideItem(_ subject: Subject, isNowFrontier: Bool) -> TVWallItem {
-        let display = model.calendarAiringDisplay(for: subject, on: selectedDate)
-        let followed = model.calendarIsFollowed(subject)
-        let label = "\(subject.title)，\(display?.label ?? "时间未公布")"
+    private func heroWideItem(_ item: BroadcastHeroItem, isTodayHero: Bool) -> TVWallItem {
+        let subject = item.subject
+        let label = "\(subject.title)，\(item.statusLabel)"
         return TVWallItem(
-            id: Self.posterID(for: subject),
+            id: Self.heroID(for: subject),
             label: label,
             poster: false,
             previewSubjectID: subject.id,
             menu: quickMenu(for: subject),
-            revision: "\(subject.id)|\(subject.title)|\(model.wideArtworkTriggerKey(for: subject.id))|\(display?.label ?? "")|\(followed)|\(isNowFrontier)",
+            revision: "\(subject.id)|\(subject.title)|\(model.wideArtworkTriggerKey(for: subject.id))|\(item.statusLabel)|\(item.isFollowed)",
             focusScale: 1.045,
             content: { focused in
                 AnyView(TVBroadcastWideCard(
                     subject: subject,
                     model: model,
-                    display: display,
-                    isFollowed: followed,
-                    isNowFrontier: isNowFrontier,
-                    isToday: isSelectedToday,
+                    display: item.airingDisplay,
+                    isFollowed: item.isFollowed,
+                    isNowFrontier: item.phase.isLiveOrImminent,
+                    isToday: isTodayHero,
                     referenceNow: referenceNow,
                     focused: focused
                 ))
             },
             select: {
-                model.calendarFocusID = Self.posterID(for: subject)
-                model.calendarFocusByDay[Self.dayKey(selectedDate)] = Self.posterID(for: subject)
+                model.calendarFocusID = Self.heroID(for: subject)
                 model.transitionSourceID = nil
                 model.selectPoster(subject, in: .calendar)
             }
         )
     }
 
-    private func posterItem(_ subject: Subject) -> TVWallItem {
-        let display = model.calendarAiringDisplay(for: subject, on: selectedDate)
-        let followed = model.calendarIsFollowed(subject)
+    private func posterItem(_ entry: BroadcastChronicleEntry) -> TVWallItem {
+        let subject = entry.subject
+        let display = entry.airingDisplay
+        let followed = entry.isFollowed
         let badge: DokiBadge? = followed ? DokiBadge("追", tone: .accent) : nil
         let label = "\(subject.title)，\(display?.label ?? "时间未公布")"
         return TVWallItem(
@@ -483,6 +582,10 @@ struct CalendarView: View {
         "calendar-day-\(date.timeIntervalSince1970)"
     }
 
+    static func heroID(for subject: Subject) -> String {
+        "calendar-hero-\(subject.id)"
+    }
+
     static func posterID(for subject: Subject) -> String {
         "calendar-\(subject.id)"
     }
@@ -500,19 +603,18 @@ struct CalendarDaySummary: View {
     let count: Int
     let followed: Int
     var isToday: Bool = false
+    var showsNowPill: Bool = true
     var referenceNow: Date = .now
 
-    @Environment(\.colorScheme) private var scheme
-
     var body: some View {
-        let accent = TVDesignTokens.accent(for: scheme)
+        let accent = DokiTheme.accent
         HStack(alignment: .center, spacing: 16) {
-            Text("\(DokiDate.shortDate(date)) · 当日放送")
+            Text("\(DokiDate.shortDate(date)) · 放送时间线")
                 .font(.system(size: 21, weight: .bold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(.white)
                 .lineLimit(1)
 
-            if isToday {
+            if isToday && showsNowPill {
                 HStack(spacing: 6) {
                     Circle()
                         .fill(accent)
@@ -523,20 +625,15 @@ struct CalendarDaySummary: View {
                 }
                 .padding(.horizontal, 13)
                 .padding(.vertical, 4)
-                .background(
-                    accent.opacity(scheme == .dark ? 0.22 : 0.14),
-                    in: Capsule()
-                )
-                .overlay(
-                    Capsule().strokeBorder(accent.opacity(scheme == .dark ? 0.35 : 0.28), lineWidth: 0.9)
-                )
+                .background(accent.opacity(0.22), in: Capsule())
+                .overlay(Capsule().strokeBorder(accent.opacity(0.38), lineWidth: 0.9))
             }
 
             Spacer(minLength: 20)
 
             Text("\(count) 部 · 已追 \(followed) 部")
                 .font(.system(size: 19, weight: .medium).monospacedDigit())
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.white.opacity(0.68))
                 .lineLimit(1)
         }
         .padding(.horizontal, DokiTheme.pagePadding)
@@ -552,16 +649,13 @@ private struct TVBroadcastRailActionPill: View {
     let active: Bool
     let focused: Bool
 
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
 
     var body: some View {
         let shape = Capsule()
         let ink: Color = focused
-            ? TVDesignTokens.focusText(for: scheme)
-            : (active
-                ? .white
-                : (scheme == .dark ? Color.white.opacity(0.92) : Color(dokiHex: "1D1D1F")))
+            ? TVDesignTokens.focusText(for: .dark)
+            : (active ? .white : Color.white.opacity(0.92))
 
         HStack(spacing: 7) {
             Image(systemName: systemImage)
@@ -574,31 +668,25 @@ private struct TVBroadcastRailActionPill: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
             if focused {
-                shape.fill(TVDesignTokens.focusFill(for: scheme))
+                shape.fill(TVDesignTokens.focusFill(for: .dark))
             } else if active {
-                shape.fill(TVDesignTokens.accent(for: scheme))
+                shape.fill(DokiTheme.accent)
             } else if reduceTransparency {
-                shape.fill(TVDesignTokens.surface1(for: scheme, reduceTransparency: true))
+                shape.fill(TVDesignTokens.surface1(for: .dark, reduceTransparency: true))
             } else {
-                shape.fill(
-                    scheme == .dark
-                        ? Color.white.opacity(0.08)
-                        : Color.black.opacity(0.055)
-                )
+                shape.fill(Color.white.opacity(0.08))
             }
         }
         .overlay {
             if !focused {
                 shape.strokeBorder(
-                    active
-                        ? Color.white.opacity(0.28)
-                        : (scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08)),
+                    active ? Color.white.opacity(0.28) : Color.white.opacity(0.14),
                     lineWidth: 1
                 )
             }
         }
         .shadow(
-            color: TVDesignTokens.focusShadow(for: scheme, focused: focused),
+            color: TVDesignTokens.focusShadow(for: .dark, focused: focused),
             radius: focused ? 18 : 0,
             y: focused ? 7 : 0
         )
@@ -613,7 +701,7 @@ struct CalendarEmptyNote: View {
     var body: some View {
         Text(text)
             .font(.system(size: 21, weight: .medium))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Color.white.opacity(0.68))
             .lineLimit(2)
             .padding(.horizontal, DokiTheme.pagePadding)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)

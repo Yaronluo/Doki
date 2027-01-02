@@ -41,17 +41,7 @@ enum MacCalendarLogic {
     }
 
     static func clockText(shortLabel: String?) -> String? {
-        guard let raw = shortLabel?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty else {
-            return nil
-        }
-        if raw.hasPrefix("已播 ") {
-            return String(raw.dropFirst(3))
-        }
-        if raw.hasPrefix("稍后 ") {
-            return String(raw.dropFirst(3))
-        }
-        return raw
+        BroadcastChronicleBuilder.clockText(from: shortLabel)
     }
 
     static func statusTag(for display: CalendarAiringDisplay?) -> (text: String, isAired: Bool)? {
@@ -146,20 +136,32 @@ enum MacCalendarLogic {
 struct MacCalendarView: View {
     @Bindable var model: AppModel
     var viewportSize: CGSize = CGSize(width: 1200, height: 780)
-    /// Back-compat entry for snapshot tests (`false` = 时段台, `true` = 一周矩).
+    /// Back-compat entry for snapshot tests (`false` = 时间线, `true` = 一周矩).
     var initialListMode: Bool? = nil
 
     @AppStorage("doki.mac.calendar.viewMode") private var storedViewModeRaw = MacBroadcastViewMode.desk.rawValue
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiPureBlackDark) private var pureBlack
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @Environment(\.dokiReduceMotion) private var reduceMotion
     @Environment(\.dokiOpenAIContext) private var openAIContext
     @Environment(\.dokiMacTabActive) private var isTabActive
 
+    private static let broadcastContextFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "M月d日 EEEE"
+        return formatter
+    }()
+
     @State private var filter: MacBroadcastFilter = .all
     @State private var measuredWidth: CGFloat?
-    @State private var activeMonitorSubjectID: String?
+    @State private var heroSelectedIndex: Int = 0
+    @State private var isScrolledPastHero: Bool = false
+    @State private var dayContentOpacity: Double = 1.0
+    @State private var dayContentOffsetY: CGFloat = 0
+    @State private var dayTransitionSequence: Int = 0
+    @State private var dayTransitionTask: Task<Void, Never>?
+    @State private var extractor = SubjectPosterColorExtractor.shared
     @Namespace private var dayRailNamespace
 
     private var viewMode: MacBroadcastViewMode {
@@ -171,6 +173,10 @@ struct MacCalendarView: View {
 
     private var effectiveWidth: CGFloat {
         measuredWidth ?? viewportSize.width
+    }
+
+    private var heroHeight: CGFloat {
+        MacBroadcastDeskLogic.heroHeight(for: viewportSize.height)
     }
 
     private var selectedDay: Date {
@@ -186,58 +192,6 @@ struct MacCalendarView: View {
         Calendar.current.isDate(selectedDay, inSameDayAs: referenceToday)
     }
 
-    private var allDaySubjects: [Subject] {
-        model.calendarSortedSubjects(on: selectedDay)
-    }
-
-    private var followedSubjects: [Subject] {
-        allDaySubjects.filter { model.calendarIsFollowed($0) }
-    }
-
-    private var upcomingCount: Int {
-        guard isSelectedToday else { return allDaySubjects.count }
-        return allDaySubjects.filter {
-            MacCalendarLogic.airingPhase(for: model.calendarAiringDisplay(for: $0, on: selectedDay)) != .aired
-        }.count
-    }
-
-    private var visibleSubjects: [Subject] {
-        MacBroadcastDeskLogic.filteredSubjects(
-            allDaySubjects,
-            filter: filter,
-            isToday: isSelectedToday,
-            isFollowed: { model.calendarIsFollowed($0) },
-            airingDisplay: { model.calendarAiringDisplay(for: $0, on: selectedDay) }
-        )
-    }
-
-    private var cueSubjects: [Subject] {
-        MacBroadcastDeskLogic.cueStackCandidates(
-            subjects: visibleSubjects.isEmpty ? allDaySubjects : visibleSubjects,
-            isToday: isSelectedToday,
-            now: model.usesFixtures ? model.library.referenceDate : Date.now,
-            limit: 5,
-            isFollowed: { model.calendarIsFollowed($0) },
-            airingDisplay: { model.calendarAiringDisplay(for: $0, on: selectedDay) }
-        )
-    }
-
-    private var activeMonitorSubject: Subject? {
-        if let activeMonitorSubjectID,
-           let match = allDaySubjects.first(where: { $0.id == activeMonitorSubjectID }) {
-            return match
-        }
-        return cueSubjects.first ?? visibleSubjects.first ?? allDaySubjects.first
-    }
-
-    private var horizonMarkers: [MacBroadcastHorizonMarker] {
-        MacBroadcastDeskLogic.horizonMarkers(
-            subjects: visibleSubjects,
-            isFollowed: { model.calendarIsFollowed($0) },
-            airingDisplay: { model.calendarAiringDisplay(for: $0, on: selectedDay) }
-        )
-    }
-
     private var weekMatrixColumns: [MacBroadcastMatrixColumn] {
         MacBroadcastDeskLogic.weekMatrixColumns(
             days: model.calendarWindow,
@@ -251,92 +205,166 @@ struct MacCalendarView: View {
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
-                    headerRow
-                        .padding(.top, 56)
+        let now = model.usesFixtures ? model.library.referenceDate : Date.now
+        let days = model.calendarWindow
+        let todayHeroLineup = model.broadcastHeroLineup(limit: 5, preferWidescreen: true)
+        let activeHeroSubject: Subject? = {
+            guard !todayHeroLineup.items.isEmpty else { return nil }
+            let idx = min(max(heroSelectedIndex, 0), todayHeroLineup.items.count - 1)
+            return todayHeroLineup.items[idx].subject
+        }()
+        let entries = model.calendarSortedDayEntries(on: selectedDay)
+        let snapshot = BroadcastChronicleBuilder.snapshot(
+            entries: entries,
+            filter: filter.sharedFilter,
+            isSelectedToday: isSelectedToday,
+            now: now
+        )
+        let daySummaries = viewMode == .desk
+            ? model.broadcastDaySummaries(
+                days: days,
+                selectedDay: selectedDay,
+                referenceToday: referenceToday,
+                selectedSnapshot: snapshot
+            )
+            : []
+        let activeHeroWideURL = activeHeroSubject.flatMap { model.wideArtworkState(for: $0).previewURL }
+        let themeMelt = extractor.themePalette(for: activeHeroSubject, scheme: .dark, pureBlack: pureBlack).heroMelt
 
-                    if let error = model.calendarTimesError, !error.isEmpty {
-                        errorBanner(error)
-                    }
+        ZStack(alignment: .top) {
+            // Permanent jewel-tone deep cinema backdrop (zero pure-white canvas),
+            // extending seamlessly under the native macOS 26 Liquid Glass sidebar.
+            SharedFullPageThemeBackground(
+                subject: activeHeroSubject,
+                incomingSubject: nil,
+                transitionProgress: 0,
+                pullDown: 0,
+                preferBackdrop: true,
+                wideURL: activeHeroWideURL,
+                allowLegacyBackdrop: false
+            )
+            .environment(\.colorScheme, .dark)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.50), value: activeHeroSubject?.id)
+            .modifier(MacCalendarSidebarBleedModifier(isTabActive: isTabActive))
+            .ignoresSafeArea()
 
-                    if viewMode == .desk {
-                        MacBroadcastControlStrip(
-                            model: model,
-                            days: model.calendarWindow,
-                            selectedDay: selectedDay,
-                            referenceToday: referenceToday,
-                            markers: horizonMarkers,
-                            isSelectedToday: isSelectedToday,
-                            activeSubjectID: activeMonitorSubject?.id,
-                            effectiveWidth: effectiveWidth,
-                            dayRailNamespace: dayRailNamespace,
-                            onSelectDay: { day in
-                                selectDay(day)
-                            },
-                            onFocusMarker: { subject in
-                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                                    activeMonitorSubjectID = subject.id
-                                }
-                            },
-                            onInspectMarker: { subject in
-                                let part = MacBroadcastDeskLogic.daypart(
-                                    forSortMinutes: model.calendarAiringDisplay(for: subject, on: selectedDay)?.sortMinutes
-                                )
-                                withAnimation(reduceMotion ? nil : MacMotion.snappy) {
-                                    proxy.scrollTo("daypart-\(part.id)", anchor: .top)
-                                }
-                            }
-                        )
-
-                        if let monitorSubject = activeMonitorSubject, !visibleSubjects.isEmpty {
-                            MacBroadcastOnAirStage(
+            ScrollViewReader { _ in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        // 1. Fixed Today Widescreen Cinema Hero Carousel
+                        if !todayHeroLineup.items.isEmpty {
+                            MacBroadcastTodayHeroCarousel(
                                 model: model,
-                                activeSubject: monitorSubject,
-                                cueSubjects: cueSubjects,
-                                selectedDay: selectedDay,
-                                isSelectedToday: isSelectedToday,
-                                effectiveWidth: effectiveWidth,
-                                onSelectCue: { subject in
-                                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-                                        activeMonitorSubjectID = subject.id
-                                    }
-                                }
+                                lineup: todayHeroLineup,
+                                selectedIndex: $heroSelectedIndex,
+                                heroHeight: heroHeight,
+                                effectiveWidth: effectiveWidth
                             )
+                            .padding(.bottom, 12)
+                        } else {
+                            Color.clear.frame(height: 68)
                         }
 
-                        deskContentArea
-                    } else {
-                        MacBroadcastWeekMatrix(
-                            model: model,
-                            columns: weekMatrixColumns,
-                            selectedDay: selectedDay,
-                            effectiveWidth: effectiveWidth,
-                            onSelectDay: { day in
-                                selectDay(day)
+                        if let error = model.calendarTimesError, !error.isEmpty {
+                            errorBanner(error)
+                                .frame(maxWidth: MacBroadcastDeskLogic.chronicleMaxWidth, alignment: .leading)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.horizontal, MacDesignTokens.horizontalInset)
+                                .padding(.bottom, 14)
+                        }
+
+                        if viewMode == .desk {
+                            // 2. Centered Golden-Column Day Strip + Filters
+                            MacBroadcastDayStripBar(
+                                calendarExtendedDays: model.calendarExtendedDays,
+                                daySummaries: daySummaries,
+                                selectedDay: selectedDay,
+                                isSelectedToday: isSelectedToday,
+                                relativeDayLabel: model.calendarRelativePrefix(for: selectedDay),
+                                snapshot: snapshot,
+                                filter: filter,
+                                isRefreshing: model.isRefreshing || model.isLoadingCalendarTimes,
+                                effectiveWidth: effectiveWidth,
+                                dayRailNamespace: dayRailNamespace,
+                                onSelectDay: { day in
+                                    selectDay(day)
+                                },
+                                onSelectFilter: { candidate in
+                                    selectFilter(candidate)
+                                }
+                            )
+                            .frame(maxWidth: MacBroadcastDeskLogic.chronicleMaxWidth, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.horizontal, MacDesignTokens.horizontalInset)
+                            .padding(.bottom, 20)
+
+                            // 3. Flattened Lazy Chronicle Timeline (direct LazyVStack children!)
+                            chronicleContentArea(snapshot: snapshot)
+                        } else {
+                            // Alternative panoramic 7-day board in matching dark-glass cinema style
+                            VStack(alignment: .leading, spacing: 14) {
+                                HStack(alignment: .center, spacing: 10) {
+                                    Text("一周排片矩")
+                                        .font(.system(size: 24, weight: .bold))
+                                        .foregroundStyle(.white)
+                                    Spacer(minLength: 4)
+                                    Label("北京时间", systemImage: "clock")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(Color.white.opacity(0.55))
+                                }
+
+                                MacBroadcastWeekMatrix(
+                                    model: model,
+                                    columns: weekMatrixColumns,
+                                    selectedDay: selectedDay,
+                                    effectiveWidth: effectiveWidth,
+                                    onSelectDay: { day in
+                                        selectDay(day)
+                                    }
+                                )
                             }
-                        )
+                            .padding(.horizontal, MacDesignTokens.horizontalInset)
+                            .opacity(dayContentOpacity)
+                            .offset(y: dayContentOffsetY)
+                        }
+                    }
+                    .padding(.bottom, 48)
+                }
+                .ignoresSafeArea(.container, edges: .top)
+                .onScrollGeometryChange(for: Bool.self) { geo in
+                    (geo.contentOffset.y + geo.contentInsets.top) > max(120, heroHeight - 96)
+                } action: { _, passed in
+                    if passed != isScrolledPastHero {
+                        isScrolledPastHero = passed
                     }
                 }
-                .padding(.horizontal, MacDiscoverPalette.horizontalInset)
-                .padding(.bottom, 40)
+                .macPreserveScrollOffset()
+                .dokiScrollActivity()
             }
-            .macPreserveScrollOffset()
-            .dokiScrollActivity()
-        }
-        .macDebouncedWidth(debounceMilliseconds: 120, threshold: 12) { newWidth in
-            measuredWidth = newWidth
-        }
-        .background {
-            MacAmbientHeaderBackdrop(
-                subject: activeMonitorSubject,
-                preferBackdrop: true,
-                wideURL: activeMonitorSubject.flatMap { model.wideArtworkState(for: $0).previewURL },
-                bloomHeight: 360,
-                lightStrength: 0.26,
-                darkStrength: 0.48
+
+            // Soft jewel-tone top edge veil that fades in only once scrolled past the Hero
+            LinearGradient(
+                stops: [
+                    .init(color: themeMelt.opacity(0.94), location: 0.00),
+                    .init(color: themeMelt.opacity(0.72), location: 0.44),
+                    .init(color: themeMelt.opacity(0.24), location: 0.78),
+                    .init(color: .clear, location: 1.00)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
             )
+            .frame(height: 74)
+            .ignoresSafeArea(edges: .top)
+            .opacity(isScrolledPastHero ? 1.0 : 0.0)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: isScrolledPastHero)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: themeMelt)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+        .environment(\.colorScheme, .dark)
+        .macDebouncedWidth(debounceMilliseconds: 120, threshold: 12) { newWidth in
+            guard abs(newWidth - effectiveWidth) >= 12 else { return }
+            measuredWidth = newWidth
         }
         .macImmersiveScrollChrome(title: "放送")
         .modifier(
@@ -347,12 +375,10 @@ struct MacCalendarView: View {
                 isAIStreaming: model.ai.isStreaming,
                 onBackToday: { selectDay(referenceToday) },
                 onToggleFollowed: {
-                    withAnimation(reduceMotion ? nil : MacMotion.snappy) {
-                        filter = (filter == .followed) ? .all : .followed
-                    }
+                    selectFilter(filter == .followed ? .all : .followed)
                 },
                 onAskAI: {
-                    let ctx = broadcastAIContext()
+                    let ctx = broadcastAIContext(followedCount: snapshot.followedCount)
                     if let openAIContext {
                         openAIContext(ctx)
                     } else {
@@ -390,215 +416,194 @@ struct MacCalendarView: View {
         .accessibilityIdentifier("calendar-root")
         .onAppear {
             if isTabActive {
-                postVisibleBroadcastAIContext()
+                postVisibleBroadcastAIContext(followedCount: snapshot.followedCount)
             }
         }
         .onChange(of: isTabActive) { _, active in
             if active {
-                postVisibleBroadcastAIContext()
+                postVisibleBroadcastAIContext(followedCount: snapshot.followedCount)
             } else {
                 NotificationCenter.default.post(name: .dokiMacSetVisibleAIContext, object: nil)
             }
         }
         .onChange(of: selectedDay) { _, _ in
-            activeMonitorSubjectID = nil
             if isTabActive {
-                postVisibleBroadcastAIContext()
+                postVisibleBroadcastAIContext(followedCount: snapshot.followedCount)
             }
         }
-        .onChange(of: allDaySubjects.count) { _, _ in
+        .onChange(of: snapshot.allCount) { _, _ in
             if isTabActive {
-                postVisibleBroadcastAIContext()
+                postVisibleBroadcastAIContext(followedCount: snapshot.followedCount)
             }
         }
         .onDisappear {
+            dayTransitionTask?.cancel()
+            dayTransitionTask = nil
             NotificationCenter.default.post(name: .dokiMacSetVisibleAIContext, object: nil)
         }
         .task {
             model.normalizeCalendarSelection()
+            if !snapshot.visibleSubjects.isEmpty {
+                try? await Task.sleep(for: .milliseconds(220))
+                guard !Task.isCancelled else { return }
+            }
             await model.refreshResource(.calendar, force: false)
             await model.loadCalendarTimes(force: false)
             await model.verifyCalendarDayCompletion(on: selectedDay)
         }
         .task(id: selectedDay) {
+            try? await Task.sleep(for: .milliseconds(220))
+            guard !Task.isCancelled else { return }
             await model.verifyCalendarDayCompletion(on: selectedDay)
         }
     }
 
-    private func broadcastAIContext() -> AIPageContext {
-        let appleWeekday = Calendar.current.component(.weekday, from: selectedDay)
-        let isoWeekday = appleWeekday == 1 ? 7 : appleWeekday - 1
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateFormat = "M月d日 EEEE"
-        let dateLabel = isSelectedToday ? "今天 · \(formatter.string(from: selectedDay))" : formatter.string(from: selectedDay)
-        return .broadcast(
-            weekday: isoWeekday,
-            dateLabel: dateLabel,
-            watchingCount: followedSubjects.count
-        )
-    }
-
-    private func postVisibleBroadcastAIContext() {
-        NotificationCenter.default.post(name: .dokiMacSetVisibleAIContext, object: broadcastAIContext())
-    }
-
-    // MARK: - Header & Filter Chips
+    // MARK: - Flattened Lazy Chronicle Timeline
 
     @ViewBuilder
-    private var headerRow: some View {
-        let stacked = MacBroadcastDeskLogic.usesStackedHeader(for: effectiveWidth)
-        if stacked {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text("放送")
-                        .font(.system(size: 30, weight: .bold))
-                        .tracking(-0.4)
-                        .foregroundStyle(.primary)
-
-                    Spacer(minLength: 8)
-
-                    Label("北京时间", systemImage: "clock")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                HStack(alignment: .center, spacing: 8) {
-                    filterChipsGroup
-                    daySummaryPill
-                    if model.isRefreshing || model.isLoadingCalendarTimes {
-                        refreshingPill
+    private func chronicleContentArea(snapshot: BroadcastChronicleSnapshot) -> some View {
+        if !snapshot.rows.isEmpty {
+            ForEach(snapshot.rows) { row in
+                Group {
+                    switch row {
+                    case .nowMarker(let clockText):
+                        MacBroadcastChronicleNowMarker(clockText: clockText)
+                    case .entry(let entry):
+                        MacBroadcastChronicleRowView(
+                            entry: entry,
+                            model: model,
+                            synopsis: MacCatalogLogic.normalizedSynopsis(model.displaySynopsis(for: entry.subject))
+                        )
                     }
-                    Spacer(minLength: 0)
                 }
+                .frame(maxWidth: MacBroadcastDeskLogic.chronicleMaxWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.horizontal, MacDesignTokens.horizontalInset)
+                .opacity(dayContentOpacity)
+                .offset(y: dayContentOffsetY)
             }
+        } else if model.isRefreshing || model.isLoadingCalendarTimes {
+            skeletonView
+                .frame(maxWidth: MacBroadcastDeskLogic.chronicleMaxWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.horizontal, MacDesignTokens.horizontalInset)
+                .opacity(dayContentOpacity)
+                .offset(y: dayContentOffsetY)
         } else {
-            HStack(alignment: .center, spacing: 12) {
-                Text("放送")
-                    .font(.system(size: 30, weight: .bold))
-                    .tracking(-0.4)
-                    .foregroundStyle(.primary)
+            emptyStateView
+                .frame(maxWidth: MacBroadcastDeskLogic.chronicleMaxWidth, alignment: .center)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.horizontal, MacDesignTokens.horizontalInset)
+                .opacity(dayContentOpacity)
+                .offset(y: dayContentOffsetY)
+        }
+    }
 
-                filterChipsGroup
-                daySummaryPill
-
-                if model.isRefreshing || model.isLoadingCalendarTimes {
-                    refreshingPill
+    private var skeletonView: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(.white)
+                Text("正在加载当日放送时间线…")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.white.opacity(0.68))
+            }
+            ForEach(0..<4, id: \.self) { _ in
+                HStack(alignment: .top, spacing: 14) {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.white.opacity(0.10))
+                        .frame(width: 56, height: 22)
+                        .padding(.top, 8)
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color.white.opacity(0.08))
+                        .frame(height: 126)
                 }
-
-                Spacer(minLength: 8)
-
-                Label("北京时间", systemImage: "clock")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
             }
         }
     }
 
-    private var filterChipsGroup: some View {
-        HStack(spacing: 6) {
-            filterChip(.all, count: allDaySubjects.count, identifier: "calendar-filter-all")
-            filterChip(.followed, count: followedSubjects.count, identifier: "calendar-filter-followed")
-            if isSelectedToday {
-                filterChip(.upcoming, count: upcomingCount, identifier: "calendar-filter-upcoming")
-            }
-        }
-        .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private var daySummaryPill: some View {
-        HStack(spacing: 6) {
-            Text("\(model.calendarRelativePrefix(for: selectedDay)) · \(allDaySubjects.count) 部")
-                .foregroundStyle(.secondary)
-                .contentTransition(.numericText())
-            Text("·")
-                .foregroundStyle(.tertiary)
-            Text("已追 \(followedSubjects.count) 部")
-                .foregroundStyle(followedSubjects.isEmpty ? Color.secondary : DokiTheme.accent)
-                .fontWeight(.semibold)
-                .contentTransition(.numericText())
-        }
-        .font(.caption.weight(.medium))
-        .lineLimit(1)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(pillInactiveFill, in: Capsule())
-        .overlay {
-            Capsule().strokeBorder(pillBorderColor, lineWidth: 0.75)
-        }
-        .accessibilityIdentifier("calendar-day-summary")
-    }
-
-    private var refreshingPill: some View {
-        HStack(spacing: 6) {
-            ProgressView()
-                .controlSize(.small)
-            Text("更新中…")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(pillInactiveFill, in: Capsule())
-        .overlay {
-            Capsule().strokeBorder(pillBorderColor, lineWidth: 0.75)
-        }
-    }
-
-    private func filterChip(_ candidate: MacBroadcastFilter, count: Int, identifier: String) -> some View {
-        let active = filter == candidate
-        let selectedInk = MacDesignTokens.ctaText(for: scheme)
-        return Button {
-            withAnimation(reduceMotion ? nil : MacMotion.snappy) {
-                filter = candidate
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text(candidate.title)
-                    .font(.caption.weight(.semibold))
-                Text("\(count)")
-                    .font(.caption2.weight(.bold).monospacedDigit())
-                    .opacity(active ? 0.85 : 0.7)
-            }
-            .foregroundStyle(active ? selectedInk : .primary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(
-                active ? MacDesignTokens.ctaFill(for: scheme) : pillInactiveFill,
-                in: Capsule()
+    private var emptyStateView: some View {
+        VStack(spacing: 14) {
+            SharedBrowseStateView(
+                isLoading: false,
+                error: model.catalogError ?? model.calendarTimesError,
+                isEmpty: true,
+                emptyTitle: filter == .followed
+                    ? "当日暂无在追番剧放送"
+                    : (filter == .upcoming ? "今日已全部播出" : "当日无放送"),
+                emptySystemImage: filter == .followed ? "heart.slash" : "calendar",
+                emptyDescription: filter != .all
+                    ? "切换到全部放送看看当天其他新番，或者切换其他日期。"
+                    : "换一天看看，放送资料会在后台自动更新。",
+                retry: {
+                    Task {
+                        await model.refreshResource(.calendar, force: true)
+                        await model.loadCalendarTimes(force: true)
+                        await model.verifyCalendarDayCompletion(on: selectedDay, force: true)
+                    }
+                }
             )
-            .overlay {
-                Capsule().strokeBorder(active ? .clear : pillBorderColor, lineWidth: 0.75)
+
+            if filter != .all {
+                Button("显示全部放送") {
+                    selectFilter(.all)
+                }
+                .buttonStyle(MacPrimaryCTAButtonStyle(height: 34, horizontalPadding: 16))
+            } else if !isSelectedToday {
+                Button("回到今天") {
+                    selectDay(referenceToday)
+                }
+                .buttonStyle(MacPrimaryCTAButtonStyle(height: 34, horizontalPadding: 16))
             }
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(identifier)
+        .frame(maxWidth: .infinity, minHeight: 260)
     }
+
+    private func errorBanner(_ text: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.orange)
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(Color.white.opacity(0.78))
+            Spacer(minLength: 0)
+            Button("重试") {
+                Task { await model.loadCalendarTimes(force: true) }
+            }
+            .buttonStyle(.plain)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(DokiTheme.accent)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75)
+        }
+        .accessibilityIdentifier("calendar-times-error")
+    }
+
+    // MARK: - Toolbar Pickers & Actions
 
     private var viewModePicker: some View {
         Picker("视图", selection: Binding(
             get: { viewMode },
             set: { newValue in
-                if reduceMotion {
-                    storedViewModeRaw = newValue.rawValue
-                } else {
-                    withAnimation(MacMotion.snappy) {
-                        storedViewModeRaw = newValue.rawValue
-                    }
-                }
+                storedViewModeRaw = newValue.rawValue
+                triggerContentTransition()
             }
         )) {
-            Label("时段台", systemImage: "rectangle.grid.1x2")
+            Label("时间线", systemImage: "list.bullet.below.rectangle")
                 .tag(MacBroadcastViewMode.desk)
             Label("一周矩", systemImage: "calendar.day.timeline.left")
                 .tag(MacBroadcastViewMode.weekMatrix)
         }
         .pickerStyle(.segmented)
         .frame(width: 96)
-        .help(viewMode == .desk ? "切换为一周全景排片矩" : "切换为当日时段导播台")
+        .help(viewMode == .desk ? "切换为一周全景排片矩" : "切换为编年史放送时间线")
         .accessibilityIdentifier("calendar-view-mode")
     }
 
@@ -630,177 +635,51 @@ struct MacCalendarView: View {
         .accessibilityIdentifier("calendar-more-menu")
     }
 
-    // MARK: - Desk Content Area (Daypart Sections)
-
-    @ViewBuilder
-    private var deskContentArea: some View {
-        if !visibleSubjects.isEmpty {
-            let sections = MacBroadcastDeskLogic.daypartSections(
-                for: visibleSubjects,
-                airingDisplay: { model.calendarAiringDisplay(for: $0, on: selectedDay) }
-            )
-            let colCount = MacCatalogLogic.listColumns(for: effectiveWidth)
-
-            ForEach(sections) { section in
-                VStack(alignment: .leading, spacing: 12) {
-                    daypartHeader(section)
-                        .id("daypart-\(section.daypart.id)")
-
-                    let rows = MacGridRows.chunk(section.subjects, columns: colCount)
-                    ForEach(rows) { row in
-                        HStack(alignment: .top, spacing: 14) {
-                            ForEach(row.items) { subject in
-                                MacBroadcastDaypartCard(
-                                    subject: subject,
-                                    model: model,
-                                    display: model.calendarAiringDisplay(for: subject, on: selectedDay),
-                                    daypart: section.daypart,
-                                    isFollowed: model.calendarIsFollowed(subject),
-                                    synopsis: MacCatalogLogic.normalizedSynopsis(model.displaySynopsis(for: subject))
-                                )
-                            }
-                            if row.items.count < colCount {
-                                ForEach(0..<(colCount - row.items.count), id: \.self) { _ in
-                                    Color.clear.frame(maxWidth: .infinity)
-                                }
-                            }
-                        }
-                    }
-                }
-                .padding(.top, 4)
-            }
-        } else if model.isRefreshing || model.isLoadingCalendarTimes {
-            skeletonView
-        } else {
-            emptyStateView
-        }
-    }
-
-    private func daypartHeader(_ section: MacBroadcastDaypartSection) -> some View {
-        HStack(alignment: .center, spacing: 8) {
-            Image(systemName: section.daypart.symbolName)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(section.daypart.tintColor)
-
-            Text(section.daypart.title)
-                .font(.system(size: 18, weight: .bold))
-                .tracking(-0.2)
-                .foregroundStyle(.primary)
-
-            Text(section.daypart.rangeText)
-                .font(.caption.weight(.medium).monospacedDigit())
-                .foregroundStyle(.tertiary)
-
-            Text("\(section.subjects.count)")
-                .font(.caption2.weight(.bold).monospacedDigit())
-                .foregroundStyle(section.daypart.tintColor)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2.5)
-                .background(section.daypart.tintColor.opacity(0.14), in: Capsule())
-
-            Rectangle()
-                .fill(
-                    LinearGradient(
-                        colors: [section.daypart.tintColor.opacity(0.32), .clear],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                )
-                .frame(height: 1)
-        }
-    }
-
-    private var skeletonView: some View {
-        let fill = scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)
-        let colCount = MacCatalogLogic.listColumns(for: effectiveWidth)
-        let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 14), count: colCount)
-        return VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text("正在加载当日放送…")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            LazyVGrid(columns: gridColumns, spacing: 14) {
-                ForEach(0..<(colCount * 3), id: \.self) { _ in
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(fill)
-                        .frame(height: 140)
-                }
-            }
-        }
-    }
-
-    private var emptyStateView: some View {
-        VStack(spacing: 14) {
-            SharedBrowseStateView(
-                isLoading: false,
-                error: model.catalogError ?? model.calendarTimesError,
-                isEmpty: true,
-                emptyTitle: filter == .followed
-                    ? "当日暂无在追番剧放送"
-                    : (filter == .upcoming ? "今日已全部播出" : "当日无放送"),
-                emptySystemImage: filter == .followed ? "heart.slash" : "calendar",
-                emptyDescription: filter != .all
-                    ? "切换到全部放送看看当天其他新番，或者切换其他日期。"
-                    : "换一天看看，放送资料会在后台自动更新。",
-                retry: {
-                    Task {
-                        await model.refreshResource(.calendar, force: true)
-                        await model.loadCalendarTimes(force: true)
-                        await model.verifyCalendarDayCompletion(on: selectedDay, force: true)
-                    }
-                }
-            )
-
-            if filter != .all {
-                Button("显示全部放送") {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                        filter = .all
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-            } else if !isSelectedToday {
-                Button("回到今天") {
-                    selectDay(referenceToday)
-                }
-                .buttonStyle(.bordered)
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: 260)
-    }
-
-    private func errorBanner(_ text: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.caption)
-                .foregroundStyle(.orange)
-            Text(text)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Spacer(minLength: 0)
-            Button("重试") {
-                Task { await model.loadCalendarTimes(force: true) }
-            }
-            .buttonStyle(.plain)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(DokiTheme.accent)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(pillInactiveFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(pillBorderColor, lineWidth: 0.75)
-        }
-        .accessibilityIdentifier("calendar-times-error")
-    }
-
-    // MARK: - Actions & Tokens
-
     private func selectDay(_ day: Date) {
-        withAnimation(reduceMotion ? nil : MacMotion.snappy) {
-            model.selectCalendarDay(day)
+        let normalized = Calendar.current.startOfDay(for: day)
+        guard !Calendar.current.isDate(normalized, inSameDayAs: selectedDay) else { return }
+
+        // Keep day swap outside global `withAnimation` so `NSToolbar` and the
+        // lazy chronicle rows never enter a structural layout transition.
+        // Day-pill capsule glides via its local `.animation`, while the
+        // timeline below runs a zero-layout GPU dissolve + micro-glide.
+        model.selectCalendarDay(normalized)
+        triggerContentTransition()
+    }
+
+    private func selectFilter(_ candidate: MacBroadcastFilter) {
+        guard candidate != filter else { return }
+        filter = candidate
+        triggerContentTransition()
+    }
+
+    private func triggerContentTransition() {
+        dayTransitionTask?.cancel()
+        dayTransitionTask = nil
+        dayTransitionSequence &+= 1
+        let sequence = dayTransitionSequence
+        let shouldAnimate = !reduceMotion && !MacMotion.isAutomatedCapture
+
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) {
+            if shouldAnimate {
+                dayContentOpacity = 0.14
+                dayContentOffsetY = 5
+            } else {
+                dayContentOpacity = 1.0
+                dayContentOffsetY = 0
+            }
+        }
+
+        guard shouldAnimate else { return }
+        dayTransitionTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled, dayTransitionSequence == sequence else { return }
+            withAnimation(MacMotion.calendarDayTransition) {
+                dayContentOpacity = 1.0
+                dayContentOffsetY = 0
+            }
         }
     }
 
@@ -815,21 +694,39 @@ struct MacCalendarView: View {
         return .handled
     }
 
-    private var pillInactiveFill: Color {
-        if reduceTransparency {
-            return scheme == .dark ? Color(red: 0.15, green: 0.155, blue: 0.18) : Color.white
-        }
-        return scheme == .dark ? Color.white.opacity(0.08) : Color.white.opacity(0.76)
+    private func broadcastAIContext(followedCount: Int) -> AIPageContext {
+        let appleWeekday = Calendar.current.component(.weekday, from: selectedDay)
+        let isoWeekday = appleWeekday == 1 ? 7 : appleWeekday - 1
+        let formatted = Self.broadcastContextFormatter.string(from: selectedDay)
+        let dateLabel = isSelectedToday ? "今天 · \(formatted)" : formatted
+        return .broadcast(
+            weekday: isoWeekday,
+            dateLabel: dateLabel,
+            watchingCount: followedCount
+        )
     }
 
-    private var pillBorderColor: Color {
-        scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.09)
+    private func postVisibleBroadcastAIContext(followedCount: Int) {
+        NotificationCenter.default.post(
+            name: .dokiMacSetVisibleAIContext,
+            object: broadcastAIContext(followedCount: followedCount)
+        )
     }
 }
 
-/// Isolates `MacAICompanionHostState.isContextDrawerVisible` inside a leaf
-/// modifier so toggling the trailing AI inspector never forces `MacCalendarView`
-/// to re-evaluate day sorting, cue stacks, or broadcast grids on the open frame.
+private struct MacCalendarSidebarBleedModifier: ViewModifier {
+    let isTabActive: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isTabActive {
+            content.backgroundExtensionEffect()
+        } else {
+            content
+        }
+    }
+}
+
 private struct MacCalendarToolbarChromeModifier<ModePicker: View, MoreMenu: View>: ViewModifier {
     let isSelectedToday: Bool
     let isFollowedFilter: Bool
@@ -848,13 +745,12 @@ private struct MacCalendarToolbarChromeModifier<ModePicker: View, MoreMenu: View
                 if isTabActive {
                     ToolbarSpacer(.flexible)
                     ToolbarItemGroup(placement: .primaryAction) {
-                        if !isSelectedToday {
-                            Button(action: onBackToday) {
-                                Label("回到今天", systemImage: "arrow.uturn.backward")
-                            }
-                            .help("回到今天 (T)")
-                            .accessibilityIdentifier("calendar-back-today")
+                        Button(action: onBackToday) {
+                            Label("回到今天", systemImage: "arrow.uturn.backward")
                         }
+                        .disabled(isSelectedToday)
+                        .help("回到今天 (T)")
+                        .accessibilityIdentifier("calendar-back-today")
 
                         Button(action: onToggleFollowed) {
                             Label {

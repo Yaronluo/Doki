@@ -1,9 +1,10 @@
 import SwiftUI
+import AppKit
 import DokiCore
 import DokiUI
 import DokiAppCore
 
-// MARK: - Broadcast Control Desk Domain Models & Pure Logic
+// MARK: - Broadcast Domain Models & Pure Logic (Preserved + Unified)
 
 enum MacBroadcastFilter: String, CaseIterable, Equatable, Sendable {
     case all
@@ -17,6 +18,14 @@ enum MacBroadcastFilter: String, CaseIterable, Equatable, Sendable {
         case .upcoming: return "待播"
         }
     }
+
+    var sharedFilter: BroadcastChronicleFilter {
+        switch self {
+        case .all: return .all
+        case .followed: return .followed
+        case .upcoming: return .upcoming
+        }
+    }
 }
 
 enum MacBroadcastViewMode: String, CaseIterable, Equatable, Sendable {
@@ -25,7 +34,7 @@ enum MacBroadcastViewMode: String, CaseIterable, Equatable, Sendable {
 
     var title: String {
         switch self {
-        case .desk: return "时段台"
+        case .desk: return "时间线"
         case .weekMatrix: return "一周矩"
         }
     }
@@ -76,7 +85,17 @@ enum MacBroadcastDaypart: String, CaseIterable, Identifiable, Equatable, Sendabl
         case .evening: return Color(red: 0.98, green: 0.45, blue: 0.09)
         case .primeTime: return DokiTheme.accent
         case .lateNight: return Color(red: 0.51, green: 0.55, blue: 0.97)
-        case .unknown: return .secondary
+        case .unknown: return Color.white.opacity(0.65)
+        }
+    }
+
+    init(shared: BroadcastChronicleDaypart) {
+        switch shared {
+        case .afternoon: self = .afternoon
+        case .evening: self = .evening
+        case .primeTime: self = .primeTime
+        case .lateNight: self = .lateNight
+        case .unknown: self = .unknown
         }
     }
 }
@@ -169,19 +188,15 @@ struct MacBroadcastMatrixColumn: Identifiable, Equatable {
 }
 
 enum MacBroadcastDeskLogic {
-    /// Broadcast day runs 06:00 (0.0) through next day 05:59 (1.0), keeping
-    /// late-night anime (00:00–05:59) naturally after 23:30 on the right edge.
     static let broadcastStartMinutes = 6 * 60
+    static let chronicleMaxWidth: CGFloat = 920
+
+    static func heroHeight(for viewportHeight: CGFloat) -> CGFloat {
+        min(max(viewportHeight * 0.56, 400), 540)
+    }
 
     static func daypart(forSortMinutes minutes: Int?) -> MacBroadcastDaypart {
-        guard let raw = minutes else { return .unknown }
-        let normalized = ((raw % 1440) + 1440) % 1440
-        switch normalized {
-        case 360..<1020: return .afternoon   // 06:00 - 16:59
-        case 1020..<1200: return .evening    // 17:00 - 19:59
-        case 1200..<1380: return .primeTime  // 20:00 - 22:59
-        default: return .lateNight           // 23:00 - 05:59
-        }
+        MacBroadcastDaypart(shared: BroadcastChronicleDaypart.from(sortMinutes: minutes))
     }
 
     static func horizonFraction(forSortMinutes minutes: Int) -> Double {
@@ -270,27 +285,22 @@ enum MacBroadcastDeskLogic {
         now: Date,
         limit: Int = 5,
         isFollowed: (Subject) -> Bool,
-        airingDisplay: (Subject) -> CalendarAiringDisplay?
+        airingDisplay: (Subject) -> CalendarAiringDisplay?,
+        calendar: Calendar = .current
     ) -> [Subject] {
         guard !subjects.isEmpty else { return [] }
 
-        let ranked = subjects.enumerated().sorted { lhs, rhs in
-            let lFollowed = isFollowed(lhs.element)
-            let rFollowed = isFollowed(rhs.element)
-            let lCountdown = countdown(for: airingDisplay(lhs.element), isToday: isToday, now: now)
-            let rCountdown = countdown(for: airingDisplay(rhs.element), isToday: isToday, now: now)
-
-            let lPriority = cuePriority(followed: lFollowed, countdown: lCountdown)
-            let rPriority = cuePriority(followed: rFollowed, countdown: rCountdown)
-            if lPriority != rPriority { return lPriority < rPriority }
-
-            let lRating = lhs.element.rating ?? 0
-            let rRating = rhs.element.rating ?? 0
-            if lRating != rRating { return lRating > rRating }
-
+        let keyed: [(subject: Subject, priority: Int, rating: Double, offset: Int)] = subjects.enumerated().map { offset, subject in
+            let followed = isFollowed(subject)
+            let cd = countdown(for: airingDisplay(subject), isToday: isToday, now: now, calendar: calendar)
+            return (subject, cuePriority(followed: followed, countdown: cd), subject.rating ?? 0, offset)
+        }
+        let ranked = keyed.sorted { lhs, rhs in
+            if lhs.priority != rhs.priority { return lhs.priority < rhs.priority }
+            if lhs.rating != rhs.rating { return lhs.rating > rhs.rating }
             return lhs.offset < rhs.offset
         }
-        return Array(ranked.prefix(max(1, limit)).map(\.element))
+        return Array(ranked.prefix(max(1, limit)).map(\.subject))
     }
 
     private static func cuePriority(followed: Bool, countdown: MacBroadcastCountdown) -> Int {
@@ -380,292 +390,749 @@ enum MacBroadcastDeskLogic {
     }
 }
 
-// MARK: - Integrated Control Strip (7/14-Day Cursor + 24h Interactive Optical Horizon)
+// MARK: - 1. Fixed Today Widescreen Cinema Hero Carousel
 
-struct MacBroadcastControlStrip: View {
+struct MacBroadcastTodayHeroCarousel: View {
     @Bindable var model: AppModel
-    let days: [Date]
-    let selectedDay: Date
-    let referenceToday: Date
-    let markers: [MacBroadcastHorizonMarker]
-    let isSelectedToday: Bool
-    let activeSubjectID: String?
-    var effectiveWidth: CGFloat = 1000
-    let dayRailNamespace: Namespace.ID
-    let onSelectDay: (Date) -> Void
-    let onFocusMarker: (Subject) -> Void
-    let onInspectMarker: (Subject) -> Void
+    let lineup: BroadcastHeroLineup
+    @Binding var selectedIndex: Int
+    let heroHeight: CGFloat
+    let effectiveWidth: CGFloat
 
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @Environment(\.dokiReduceMotion) private var reduceMotion
-    @Environment(\.dokiIsScrolling) private var scrollActive
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
+    @Environment(\.dokiPureBlackDark) private var pureBlack
+    @Environment(\.dokiMacTabActive) private var isTabActive
+    @Environment(\.dokiIsScrolling) private var isScrolling
 
-    @State private var hoveredMarkerID: String?
+    @State private var extractor = SubjectPosterColorExtractor.shared
+    @State private var bitmaps: [String: PlatformImage] = [:]
+    @State private var bitmapSources: [String: String] = [:]
+    @State private var failedIDs: Set<String> = []
+    @State private var hoveringStage = false
+    @State private var progress: CGFloat = 0
+    @State private var rotationSequence: Int = 0
 
-    private var hoveredMarker: MacBroadcastHorizonMarker? {
-        guard let hoveredMarkerID else { return nil }
-        return markers.first { $0.id == hoveredMarkerID }
+    private static let autoAdvanceSeconds: Double = 7.0
+
+    private struct ArtworkWarmKey: Equatable {
+        let ids: [String]
+        let selected: Int
+        let wides: [String]
+        let soften: Bool
     }
 
-    private var consoleSurface: Color {
-        if reduceTransparency {
-            return scheme == .dark ? Color(red: 0.12, green: 0.125, blue: 0.15) : Color.white
-        }
-        return scheme == .dark ? Color.white.opacity(0.06) : Color.white.opacity(0.76)
+    private var safeIndex: Int {
+        guard !lineup.items.isEmpty else { return 0 }
+        return min(max(selectedIndex, 0), lineup.items.count - 1)
     }
 
-    private var borderColor: Color {
-        scheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.07)
+    private var activeItem: BroadcastHeroItem? {
+        guard lineup.items.indices.contains(safeIndex) else { return nil }
+        return lineup.items[safeIndex]
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        VStack(alignment: .leading, spacing: 10) {
-            dayStripRow
+        let items = lineup.items
+        if let active = activeItem {
+            let activeMelt = extractor.themePalette(for: active.subject, scheme: .dark, pureBlack: pureBlack).heroMelt
+            let subjects = items.map(\.subject)
 
-            if !markers.isEmpty {
-                Divider()
-                    .opacity(scheme == .dark ? 0.18 : 0.35)
-                horizonBar
+            ZStack(alignment: .bottomLeading) {
+                // Full-bleed widescreen artwork with off-main-thread progressive bokeh
+                // and seamless bottom alpha feather into `SharedFullPageThemeBackground`.
+                ZStack {
+                    heroCover(for: active.subject)
+                        .id(active.subject.id)
+                        .transition(reduceMotion ? .identity : .opacity)
+                }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.38), value: active.subject.id)
+                .overlay {
+                    LinearGradient(
+                        stops: [
+                            .init(color: activeMelt.opacity(0.80), location: 0.00),
+                            .init(color: Color.black.opacity(0.50), location: 0.28),
+                            .init(color: Color.black.opacity(0.18), location: 0.56),
+                            .init(color: .clear, location: 0.82)
+                        ],
+                        startPoint: .bottomLeading,
+                        endPoint: .topTrailing
+                    )
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: activeMelt)
+                }
+                .mask {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0.00),
+                            .init(color: .black, location: 0.64),
+                            .init(color: .black.opacity(0.80), location: 0.78),
+                            .init(color: .black.opacity(0.30), location: 0.91),
+                            .init(color: .clear, location: 1.00)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: heroHeight)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+
+                // Editorial metadata, synopsis & actions aligned to the centered reading column
+                VStack(alignment: .leading, spacing: 0) {
+                    Spacer(minLength: 0)
+
+                    editorialBlock(for: active)
+                        .id(active.subject.id)
+                        .transition(reduceMotion ? .identity : .opacity)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: active.subject.id)
+                        .frame(maxWidth: MacBroadcastDeskLogic.chronicleMaxWidth, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.horizontal, MacDesignTokens.horizontalInset)
+                        .padding(.bottom, items.count > 1 ? 34 : 24)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: heroHeight)
+
+                // Centered minimalist dot/progress pager with hover preview peek
+                if items.count > 1 {
+                    MacBroadcastHeroPager(
+                        model: model,
+                        items: items,
+                        activeIndex: safeIndex,
+                        progress: progress,
+                        staticFull: reduceMotion || hoveringStage || !isTabActive || MacMotion.isAutomatedCapture
+                    ) { target in
+                        selectHero(target)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.bottom, 6)
+                }
             }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background {
-            if reduceTransparency {
-                shape.fill(consoleSurface)
-            } else {
-                shape
-                    .fill(.ultraThinMaterial)
-                    .overlay(shape.fill(consoleSurface.opacity(scheme == .dark ? 0.45 : 0.65)))
+            .frame(maxWidth: .infinity)
+            .frame(height: heroHeight)
+            .contentShape(Rectangle())
+            .onHover { inside in
+                if reduceMotion {
+                    hoveringStage = inside
+                } else {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        hoveringStage = inside
+                    }
+                }
             }
-        }
-        .overlay {
-            shape.strokeBorder(borderColor, lineWidth: 0.75)
+            .background {
+                MacHeroInputMonitor(
+                    scrollEnabled: hoveringStage && items.count > 1 && isTabActive,
+                    allowArrowKeys: false
+                ) { delta in
+                    stepHero(by: delta)
+                }
+                .allowsHitTesting(false)
+            }
+            .contextMenu {
+                macSubjectContextMenu(subject: active.subject, model: model)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("calendar-today-hero")
+            .task(id: ArtworkWarmKey(
+                ids: subjects.map(\.id),
+                selected: safeIndex,
+                wides: subjects.map { model.wideArtworkState(for: $0).previewURL?.absoluteString ?? "" },
+                soften: !reduceTransparency
+            )) {
+                await warmBitmaps(subjects: subjects, selected: safeIndex, soften: !reduceTransparency)
+            }
+            .task(id: "\(active.subject.id)|\(model.tmdbLanguage)") {
+                guard model.needsChineseSynopsis(for: active.subject) else { return }
+                try? await Task.sleep(for: .milliseconds(160))
+                guard !Task.isCancelled else { return }
+                await model.enrichSubjectMetadataIfNeeded(active.subject.id)
+            }
+            .task(id: "\(items.count)|\(safeIndex)|\(rotationSequence)|\(hoveringStage)|\(isTabActive)|\(isScrolling)|\(reduceMotion)") {
+                await runAutoAdvanceIfNeeded(itemCount: items.count)
+            }
         }
     }
 
     @ViewBuilder
-    private var dayStripRow: some View {
-        let compactPill = MacBroadcastDeskLogic.usesCompactDayPill(for: effectiveWidth)
-        if model.calendarExtendedDays || MacBroadcastDeskLogic.usesScrollableDayStrip(for: effectiveWidth, dayCount: days.count) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(days, id: \.self) { day in
-                        dayPill(for: day, compact: compactPill)
-                            .frame(width: compactPill ? 82 : 104)
+    private func editorialBlock(for item: BroadcastHeroItem) -> some View {
+        let subject = item.subject
+        let hasCollection = model.hasCollection(for: subject)
+        let followState = model.resolvedFollowState(for: subject.id)
+        let followTitle = hasCollection ? followState.title : "追番"
+        let playIntent = model.externalPlayIntent(for: subject)
+        let synopsis = MacCatalogLogic.normalizedSynopsis(model.displaySynopsis(for: subject))
+
+        VStack(alignment: .leading, spacing: 11) {
+            // Top broadcast badge row
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(item.phase.isLiveOrImminent ? DokiTheme.accent : MacBroadcastDaypart(shared: item.daypart).tintColor)
+                        .frame(width: 7, height: 7)
+                        .shadow(color: item.phase.isLiveOrImminent ? DokiTheme.accent.opacity(0.75) : .clear, radius: 5)
+                    Text(item.statusLabel)
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    reduceTransparency ? Color.black.opacity(0.72) : Color.black.opacity(0.42),
+                    in: Capsule()
+                )
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.7))
+
+                if item.isFollowed {
+                    HStack(spacing: 4) {
+                        Image(systemName: "heart.fill")
+                            .font(.system(size: 9.5, weight: .bold))
+                        Text("在追")
+                            .font(.caption.weight(.bold))
                     }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(DokiTheme.accent.opacity(0.88), in: Capsule())
                 }
             }
-            .accessibilityIdentifier("calendar-rail")
-        } else {
-            HStack(spacing: compactPill ? 6 : 8) {
-                ForEach(days, id: \.self) { day in
-                    dayPill(for: day, compact: compactPill)
-                        .frame(maxWidth: .infinity)
+
+            // Transparent TMDB Logo or bold fallback typography
+            DokiTitleArtwork(
+                subject: subject,
+                width: min(380, max(200, effectiveWidth - 120)),
+                height: 74,
+                resolutionGraceMilliseconds: 0,
+                alignment: .bottomLeading,
+                fallbackFontSize: 30,
+                fallbackFontWeight: .heavy,
+                fallbackColor: .white
+            )
+            .environment(\.colorScheme, .dark)
+            .shadow(color: .black.opacity(0.46), radius: 12, y: 3)
+
+            // Cinema metadata + reputation capsule
+            VStack(alignment: .leading, spacing: 7) {
+                DokiCinemaMetadataRow(
+                    subject: subject,
+                    scale: .regular,
+                    maxGenres: 3,
+                    showOngoingFallback: true
+                ) {}
+
+                DokiHeroReputationCapsule(
+                    subject: subject,
+                    badgeTint: DokiTheme.accent,
+                    hasCollection: hasCollection,
+                    followState: followState,
+                    scale: .regular
+                )
+            }
+
+            if let synopsis, !synopsis.isEmpty {
+                Text(synopsis)
+                    .font(.system(size: 13.5))
+                    .lineSpacing(4)
+                    .foregroundStyle(Color.white.opacity(0.84))
+                    .lineLimit(2)
+                    .frame(maxWidth: 480, alignment: .leading)
+            }
+
+            // Monochrome primary CTA + Liquid Glass secondary actions
+            HStack(spacing: 10) {
+                if playIntent.isPlayable {
+                    Button {
+                        model.playSubjectExternally(subject)
+                    } label: {
+                        Label(playIntent.buttonTitle, systemImage: "play.fill")
+                    }
+                    .buttonStyle(MacPrimaryCTAButtonStyle(height: 36, horizontalPadding: 18))
+                } else {
+                    Button {
+                        model.pushMacSubject(subject.id)
+                    } label: {
+                        Label("进入详情", systemImage: "arrow.up.right.square")
+                    }
+                    .buttonStyle(MacPrimaryCTAButtonStyle(height: 36, horizontalPadding: 18))
+                }
+
+                Menu {
+                    FollowStatusChoices(model: model, subject: subject)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: hasCollection ? "checkmark" : "plus")
+                            .font(.caption.weight(.bold))
+                            .contentTransition(.symbolEffect(.replace))
+                        Text(followTitle)
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 15)
+                    .frame(height: 36)
+                    .modifier(MacCinemaCapsuleGlassModifier(reduceTransparency: reduceTransparency))
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .fixedSize()
+
+                if playIntent.isPlayable {
+                    Button {
+                        model.pushMacSubject(subject.id)
+                    } label: {
+                        Image(systemName: "info")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .modifier(MacCinemaCircleGlassModifier(reduceTransparency: reduceTransparency))
+                    }
+                    .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.92))
+                    .help("查看番剧详情")
+                    .accessibilityLabel("查看番剧详情")
                 }
             }
-            .accessibilityIdentifier("calendar-rail")
+            .padding(.top, 2)
+        }
+        .frame(maxWidth: 540, alignment: .leading)
+    }
+
+    private func selectHero(_ index: Int) {
+        guard lineup.items.indices.contains(index), index != safeIndex else { return }
+        selectedIndex = index
+        progress = 0
+        rotationSequence &+= 1
+    }
+
+    private func stepHero(by delta: Int) {
+        let count = lineup.items.count
+        guard count > 1 else { return }
+        let next = ((safeIndex + delta) % count + count) % count
+        selectHero(next)
+    }
+
+    private func runAutoAdvanceIfNeeded(itemCount: Int) async {
+        guard itemCount > 1,
+              isTabActive,
+              !hoveringStage,
+              !isScrolling,
+              !reduceMotion,
+              !MacMotion.isAutomatedCapture else {
+            progress = 1.0
+            return
+        }
+        progress = 0
+        let totalSteps = 28
+        let stepDelay = UInt64((Self.autoAdvanceSeconds / Double(totalSteps)) * 1_000_000_000)
+        for step in 1...totalSteps {
+            try? await Task.sleep(nanoseconds: stepDelay)
+            guard !Task.isCancelled else { return }
+            withAnimation(.linear(duration: Self.autoAdvanceSeconds / Double(totalSteps))) {
+                progress = CGFloat(step) / CGFloat(totalSteps)
+            }
+        }
+        guard !Task.isCancelled else { return }
+        stepHero(by: 1)
+    }
+
+    @ViewBuilder
+    private func heroCover(for featured: Subject) -> some View {
+        let activeImage = bitmaps[featured.id] ?? synchronousArtwork(for: featured)
+        let isFailed = activeImage == nil && (
+            failedIDs.contains(featured.id)
+                || (model.wideArtworkState(for: featured) == .resolving && model.isDetailHeroTransientlyFailed(featured.id))
+        )
+        GeometryReader { geometry in
+            DokiCelHeroStage(isReady: activeImage != nil, failed: isFailed, accentHex: featured.accentHex) {
+                if let activeImage {
+                    Image(platformImage: activeImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
+                        .clipped()
+                } else {
+                    Color.clear
+                }
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
         }
     }
 
-    private func dayPill(for day: Date, compact: Bool) -> some View {
-        let calendar = Calendar.current
-        let selected = calendar.isDate(day, inSameDayAs: selectedDay)
-        let isToday = calendar.isDate(day, inSameDayAs: referenceToday)
-        let subjects = model.calendarSubjects(for: day)
-        let hasFollowed = subjects.contains { model.calendarIsFollowed($0) }
+    private func synchronousArtwork(for featured: Subject) -> PlatformImage? {
+        let state = model.wideArtworkState(for: featured)
+        if state == .resolving { return nil }
+        let url: URL? = state.previewURL ?? (state == .unavailable ? featured.preferredCardPosterURL : nil)
+        if let url, let cached = DokiArtworkView.cachedImage(at: url, pixelLimit: 1600) {
+            return cached
+        }
+        if let asset = featured.backdropAsset ?? featured.posterAsset,
+           let bundled = PlatformImage.dokiNamed(asset) {
+            return bundled
+        }
+        return nil
+    }
 
+    private func warmBitmaps(subjects: [Subject], selected: Int, soften: Bool) async {
+        guard subjects.indices.contains(selected) else { return }
+        let wanted = Set(subjects.map(\.id))
+        bitmaps = bitmaps.filter { wanted.contains($0.key) }
+        bitmapSources = bitmapSources.filter { wanted.contains($0.key) }
+        failedIDs = failedIDs.filter { wanted.contains($0) }
+
+        await loadBitmapAndColor(for: subjects[selected], soften: soften)
+        guard subjects.count > 1 else { return }
+        for idx in subjects.indices where idx != selected {
+            guard !Task.isCancelled else { return }
+            await loadBitmapAndColor(for: subjects[idx], soften: soften)
+        }
+    }
+
+    private func applyRenderedImage(_ source: PlatformImage, sourceKey: String, for subjectID: String, soften: Bool) async {
+        guard let cg = source.dokiCGImage else {
+            bitmaps[subjectID] = source
+            bitmapSources[subjectID] = sourceKey
+            return
+        }
+        if let rendered = await MacHeroBackdropRenderer.shared.render(cg, soften: soften) {
+            guard !Task.isCancelled else { return }
+            bitmaps[subjectID] = PlatformImage.dokiFromCGImage(rendered.image)
+            bitmapSources[subjectID] = sourceKey
+            if let color = rendered.color {
+                extractor.rememberHeroColor(color, for: subjectID)
+            }
+        } else {
+            bitmaps[subjectID] = source
+            bitmapSources[subjectID] = sourceKey
+        }
+    }
+
+    private func loadBitmapAndColor(for subject: Subject, soften: Bool) async {
+        failedIDs.remove(subject.id)
+        await model.prepareWideArtwork(subject.id)
+        let current = model.subject(id: subject.id) ?? subject
+        let state = model.wideArtworkState(for: current)
+        if state == .resolving {
+            if model.isDetailHeroTransientlyFailed(subject.id) {
+                failedIDs.insert(subject.id)
+            }
+            return
+        }
+        let resolvedURL: URL? = state.previewURL ?? (state == .unavailable ? current.preferredCardPosterURL : nil)
+        let sourceKey = "\(resolvedURL?.absoluteString ?? "")|\(soften)"
+        if bitmaps[subject.id] != nil, bitmapSources[subject.id] == sourceKey {
+            return
+        }
+        if let url = resolvedURL {
+            if let cached = DokiArtworkView.cachedImage(at: url, pixelLimit: 1600) {
+                await applyRenderedImage(cached, sourceKey: sourceKey, for: subject.id, soften: soften)
+                return
+            }
+            if let loaded = try? await DokiArtworkView.loadImage(at: url, pixelLimit: 1600),
+               !Task.isCancelled {
+                await applyRenderedImage(loaded, sourceKey: sourceKey, for: subject.id, soften: soften)
+                return
+            }
+        }
+        if let asset = current.backdropAsset ?? current.posterAsset,
+           let bundled = PlatformImage.dokiNamed(asset) {
+            await applyRenderedImage(bundled, sourceKey: "asset:\(asset)|\(soften)", for: subject.id, soften: soften)
+            return
+        }
+        await extractor.primeIfNeeded(
+            for: current,
+            preferBackdrop: true,
+            wideURL: model.wideArtworkState(for: current).previewURL,
+            allowLegacyBackdrop: false
+        )
+    }
+}
+
+private struct MacBroadcastHeroPager: View {
+    let model: AppModel
+    let items: [BroadcastHeroItem]
+    let activeIndex: Int
+    let progress: CGFloat
+    let staticFull: Bool
+    let onSelect: (Int) -> Void
+
+    @Environment(\.dokiReduceMotion) private var reduceMotion
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
+    @State private var hoveredIndex: Int?
+    @State private var peekIndex: Int?
+    @State private var peekTask: Task<Void, Never>?
+
+    var body: some View {
+        let clampedProgress = staticFull ? 1.0 : min(max(progress, 0), 1)
+        HStack(spacing: 7) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                let isActive = idx == activeIndex
+                let isHovered = hoveredIndex == idx
+                let showsPeek = peekIndex == idx && !isActive
+
+                Button {
+                    peekTask?.cancel()
+                    peekIndex = nil
+                    onSelect(idx)
+                } label: {
+                    Group {
+                        if isActive {
+                            ZStack(alignment: .leading) {
+                                Capsule()
+                                    .fill(Color.white.opacity(0.28))
+                                    .frame(width: 30, height: 6)
+                                Rectangle()
+                                    .fill(Color.white)
+                                    .frame(width: 30, height: 6)
+                                    .scaleEffect(x: max(0.01, clampedProgress), y: 1, anchor: .leading)
+                            }
+                            .frame(width: 30, height: 6, alignment: .leading)
+                            .clipShape(Capsule())
+                        } else {
+                            Capsule()
+                                .fill(Color.white.opacity(isHovered ? 0.85 : 0.36))
+                                .frame(width: isHovered ? 10 : 6.5, height: 6)
+                        }
+                    }
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .overlay(alignment: .top) {
+                    if showsPeek {
+                        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        let url = model.wideArtworkState(for: item.subject).previewURL ?? item.subject.preferredCardPosterURL
+                        VStack(alignment: .leading, spacing: 5) {
+                            DokiArtworkView(
+                                assetName: item.subject.backdropAsset ?? item.subject.posterAsset,
+                                title: item.subject.title,
+                                accentHex: item.subject.accentHex,
+                                remoteURL: url,
+                                retainWhileLoading: true,
+                                pixelLimit: 320,
+                                animateTransition: false
+                            )
+                            .frame(width: 148, height: 74)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                            HStack(spacing: 5) {
+                                Text(item.subject.title)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                Spacer(minLength: 2)
+                                if let clock = item.clockText {
+                                    Text(clock)
+                                        .font(.caption2.weight(.bold).monospacedDigit())
+                                        .foregroundStyle(DokiTheme.accent)
+                                }
+                            }
+                        }
+                        .padding(7)
+                        .frame(width: 162)
+                        .background(
+                            reduceTransparency ? Color(white: 0.14) : Color.black.opacity(0.76),
+                            in: shape
+                        )
+                        .overlay(shape.strokeBorder(Color.white.opacity(0.18), lineWidth: 0.7))
+                        .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+                        .offset(y: -116)
+                        .allowsHitTesting(false)
+                        .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
+                    }
+                }
+                .onHover { hovering in
+                    if hovering {
+                        hoveredIndex = idx
+                        peekTask?.cancel()
+                        guard idx != activeIndex else { peekIndex = nil; return }
+                        if reduceMotion {
+                            peekIndex = idx
+                        } else {
+                            peekTask = Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(90))
+                                guard !Task.isCancelled, hoveredIndex == idx, idx != activeIndex else { return }
+                                peekIndex = idx
+                            }
+                        }
+                    } else if hoveredIndex == idx {
+                        hoveredIndex = nil
+                        peekTask?.cancel()
+                        if peekIndex == idx { peekIndex = nil }
+                    }
+                }
+                .accessibilityLabel("切换到今日放送 \(item.subject.title)")
+                .accessibilityAddTraits(isActive ? .isSelected : [])
+            }
+        }
+        .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.84), value: activeIndex)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hoveredIndex)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: peekIndex)
+        .onDisappear {
+            peekTask?.cancel()
+            peekTask = nil
+        }
+    }
+}
+
+// MARK: - 2. Centered Golden-Column Day Strip & Filter Bar
+
+struct MacBroadcastDayStripBar: View {
+    let calendarExtendedDays: Bool
+    let daySummaries: [BroadcastDaySummary]
+    let selectedDay: Date
+    let isSelectedToday: Bool
+    let relativeDayLabel: String
+    let snapshot: BroadcastChronicleSnapshot
+    let filter: MacBroadcastFilter
+    let isRefreshing: Bool
+    let effectiveWidth: CGFloat
+    let dayRailNamespace: Namespace.ID
+    let onSelectDay: (Date) -> Void
+    let onSelectFilter: (MacBroadcastFilter) -> Void
+
+    @Environment(\.dokiReduceTransparency) private var reduceTransparency
+    @Environment(\.dokiReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let compactPill = MacBroadcastDeskLogic.usesCompactDayPill(for: effectiveWidth)
+        let pillAnimation = reduceMotion ? nil : MacMotion.sidebarSelection
+
+        VStack(alignment: .leading, spacing: 12) {
+            // 7 / 14-day sliding capsule rail (locally animated — zero global cascade)
+            Group {
+                if calendarExtendedDays || MacBroadcastDeskLogic.usesScrollableDayStrip(for: effectiveWidth, dayCount: daySummaries.count) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(daySummaries) { summary in
+                                dayPill(for: summary, compact: compactPill)
+                                    .frame(width: compactPill ? 82 : 108)
+                            }
+                        }
+                        .animation(pillAnimation, value: selectedDay)
+                    }
+                    .accessibilityIdentifier("calendar-rail")
+                } else {
+                    HStack(spacing: compactPill ? 6 : 8) {
+                        ForEach(daySummaries) { summary in
+                            dayPill(for: summary, compact: compactPill)
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                    .animation(pillAnimation, value: selectedDay)
+                    .accessibilityIdentifier("calendar-rail")
+                }
+            }
+            .padding(8)
+            .background(
+                reduceTransparency ? Color(white: 0.14) : Color.white.opacity(0.075),
+                in: shape
+            )
+            .overlay {
+                shape.strokeBorder(DokiCinemaSurfaces.specularRimGradient(hovering: false), lineWidth: 0.7)
+            }
+
+            // Editorial filter & day summary bar directly above the chronicle rail
+            HStack(alignment: .center, spacing: 8) {
+                HStack(spacing: 6) {
+                    filterChip(.all, count: snapshot.allCount, identifier: "calendar-filter-all")
+                    filterChip(.followed, count: snapshot.followedCount, identifier: "calendar-filter-followed")
+                    if isSelectedToday {
+                        filterChip(.upcoming, count: snapshot.upcomingCount, identifier: "calendar-filter-upcoming")
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: false)
+
+                HStack(spacing: 6) {
+                    Text("\(relativeDayLabel) · \(snapshot.allCount) 部")
+                        .foregroundStyle(Color.white.opacity(0.72))
+                        .contentTransition(.numericText())
+                    Text("·")
+                        .foregroundStyle(Color.white.opacity(0.32))
+                    Text("已追 \(snapshot.followedCount) 部")
+                        .foregroundStyle(snapshot.followedCount == 0 ? Color.white.opacity(0.55) : DokiTheme.accent)
+                        .fontWeight(.semibold)
+                        .contentTransition(.numericText())
+                }
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    reduceTransparency ? Color(white: 0.14) : Color.white.opacity(0.075),
+                    in: Capsule()
+                )
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6))
+                .accessibilityIdentifier("calendar-day-summary")
+
+                if isRefreshing {
+                    HStack(spacing: 5) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(.white)
+                        Text("更新中…")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color.white.opacity(0.68))
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Color.white.opacity(0.075), in: Capsule())
+                }
+
+                Spacer(minLength: 4)
+
+                Label("北京时间", systemImage: "clock")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color.white.opacity(0.52))
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private func dayPill(for summary: BroadcastDaySummary, compact: Bool) -> some View {
+        let selected = Calendar.current.isDate(summary.day, inSameDayAs: selectedDay)
         return MacBroadcastDayPill(
-            day: day,
-            relativeLabel: model.calendarRelativePrefix(for: day),
-            count: subjects.count,
+            day: summary.day,
+            relativeLabel: summary.relativeLabel,
+            count: summary.count,
             selected: selected,
-            isToday: isToday,
-            hasFollowed: hasFollowed,
+            isToday: summary.isToday,
+            hasFollowed: summary.hasFollowed,
             compact: compact,
             selectionNamespace: dayRailNamespace
         ) {
-            onSelectDay(day)
+            onSelectDay(summary.day)
         }
     }
 
-    private var horizonBar: some View {
-        let nowDate = model.usesFixtures ? model.library.referenceDate : Date.now
-        return TimelineView(.periodic(from: nowDate, by: (model.usesFixtures || scrollActive) ? 3600 : 30)) { context in
-            let currentNow = model.usesFixtures ? model.library.referenceDate : context.date
-            let nowFraction = MacBroadcastDeskLogic.nowHorizonFraction(now: currentNow)
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "waveform.path.ecg")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(DokiTheme.accent)
-                        Text("24h 放送光轨")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    if let hovered = hoveredMarker {
-                        let cd = MacBroadcastDeskLogic.countdown(
-                            for: model.calendarAiringDisplay(for: hovered.subject, on: selectedDay),
-                            isToday: isSelectedToday,
-                            now: currentNow
-                        )
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(hovered.daypart.tintColor)
-                                .frame(width: 6, height: 6)
-                            Text(hovered.clockText)
-                                .font(.caption.weight(.bold).monospacedDigit())
-                                .foregroundStyle(.primary)
-                            Text(hovered.subject.title)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            Text("· \(cd.compactLabel)")
-                                .font(.caption2.weight(.medium).monospacedDigit())
-                                .foregroundStyle(cd.isLiveOrImminent ? DokiTheme.accent : .secondary)
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 3)
-                        .background(
-                            scheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.055),
-                            in: Capsule()
-                        )
-                        .transition(.opacity)
-                    } else if effectiveWidth >= 680 {
-                        Text("悬停光点预览，点击定位导播监视器")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    if isSelectedToday {
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(DokiTheme.accent)
-                                .frame(width: 5, height: 5)
-                            Text("NOW \(DateFormatter.localizedString(from: currentNow, dateStyle: .none, timeStyle: .short))")
-                                .font(.caption2.weight(.bold).monospacedDigit())
-                                .foregroundStyle(DokiTheme.accent)
-                        }
-                    }
-                }
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hoveredMarkerID)
-
-                GeometryReader { geo in
-                    let trackWidth = max(1, geo.size.width)
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        MacBroadcastDaypart.afternoon.tintColor.opacity(scheme == .dark ? 0.35 : 0.28),
-                                        MacBroadcastDaypart.evening.tintColor.opacity(scheme == .dark ? 0.42 : 0.34),
-                                        DokiTheme.accent.opacity(scheme == .dark ? 0.50 : 0.40),
-                                        MacBroadcastDaypart.lateNight.tintColor.opacity(scheme == .dark ? 0.42 : 0.34)
-                                    ],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-                            .frame(height: 4)
-
-                        if isSelectedToday {
-                            let x = trackWidth * nowFraction
-                            Capsule()
-                                .fill(DokiTheme.accent)
-                                .frame(width: 2.5, height: 18)
-                                .shadow(color: DokiTheme.accent.opacity(0.55), radius: 4)
-                                .position(x: x, y: geo.size.height * 0.5)
-                                .allowsHitTesting(false)
-                        }
-
-                        ForEach(markers) { marker in
-                            let isHovered = hoveredMarkerID == marker.id
-                            let isActive = activeSubjectID == marker.id
-                            let dotSize: CGFloat = (isHovered || isActive) ? 13 : (marker.isFollowed ? 10 : 8)
-                            let x = trackWidth * marker.fraction
-
-                            Button {
-                                onFocusMarker(marker.subject)
-                                onInspectMarker(marker.subject)
-                            } label: {
-                                ZStack {
-                                    if marker.isFollowed || isActive || isHovered {
-                                        Circle()
-                                            .fill(marker.daypart.tintColor.opacity(0.24))
-                                            .frame(width: dotSize + 8, height: dotSize + 8)
-                                    }
-                                    Circle()
-                                        .fill(
-                                            isActive || isHovered
-                                                ? DokiTheme.accent
-                                                : (marker.isFollowed
-                                                    ? DokiTheme.accent
-                                                    : (marker.isAired
-                                                        ? Color.secondary.opacity(0.75)
-                                                        : (scheme == .dark ? Color.white.opacity(0.90) : Color(white: 0.18))))
-                                        )
-                                        .frame(width: dotSize, height: dotSize)
-                                        .overlay {
-                                            Circle()
-                                                .strokeBorder(
-                                                    scheme == .dark ? Color.black.opacity(0.55) : Color.white.opacity(0.95),
-                                                    lineWidth: 1.5
-                                                )
-                                        }
-                                }
-                                .frame(width: 24, height: 24)
-                                .contentShape(Circle())
-                            }
-                            .buttonStyle(.plain)
-                            .position(x: x, y: geo.size.height * 0.5)
-                            .onHover { hovering in
-                                if hovering {
-                                    hoveredMarkerID = marker.id
-                                    onFocusMarker(marker.subject)
-                                } else if hoveredMarkerID == marker.id {
-                                    hoveredMarkerID = nil
-                                }
-                            }
-                            .help("\(marker.clockText) \(marker.subject.title)")
-                        }
-                    }
-                }
-                .frame(height: 24)
-
-                GeometryReader { labelGeo in
-                    let w = max(1, labelGeo.size.width)
-                    let ticks: [(String, Int)] = [
-                        ("06:00", 6 * 60),
-                        ("10:00", 10 * 60),
-                        ("14:00", 14 * 60),
-                        ("18:00", 18 * 60),
-                        ("21:00", 21 * 60),
-                        ("00:00", 24 * 60),
-                        ("03:00", 27 * 60)
-                    ]
-                    ZStack(alignment: .leading) {
-                        ForEach(ticks, id: \.0) { label, mins in
-                            let frac = MacBroadcastDeskLogic.horizonFraction(forSortMinutes: mins)
-                            Text(label)
-                                .font(.system(size: 10, weight: .medium, design: .rounded).monospacedDigit())
-                                .foregroundStyle(.tertiary)
-                                .position(x: w * frac, y: 7)
-                        }
-                    }
-                }
-                .frame(height: 14)
+    private func filterChip(_ candidate: MacBroadcastFilter, count: Int, identifier: String) -> some View {
+        let active = filter == candidate
+        return Button {
+            onSelectFilter(candidate)
+        } label: {
+            HStack(spacing: 4) {
+                Text(candidate.title)
+                    .font(.caption.weight(.semibold))
+                Text("\(count)")
+                    .font(.caption2.weight(.bold).monospacedDigit())
+                    .opacity(active ? 0.85 : 0.68)
             }
-            .accessibilityIdentifier("calendar-horizon-bar")
+            .foregroundStyle(active ? Color(white: 0.08) : Color.white.opacity(0.88))
+            .padding(.horizontal, 11)
+            .padding(.vertical, 5.5)
+            .background(
+                active
+                    ? Color.white
+                    : (reduceTransparency ? Color(white: 0.16) : Color.white.opacity(0.09)),
+                in: Capsule()
+            )
+            .overlay {
+                Capsule().strokeBorder(active ? Color.clear : Color.white.opacity(0.14), lineWidth: 0.65)
+            }
         }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
     }
 }
 
@@ -680,14 +1147,14 @@ private struct MacBroadcastDayPill: View {
     let selectionNamespace: Namespace.ID
     let action: () -> Void
 
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @Environment(\.dokiReduceMotion) private var reduceMotion
     @State private var hovering = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
-        let selectedInk = MacDesignTokens.ctaText(for: scheme)
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let selectedInk = Color(white: 0.08)
+
         Button(action: action) {
             Group {
                 if compact {
@@ -695,25 +1162,25 @@ private struct MacBroadcastDayPill: View {
                         HStack(spacing: 4) {
                             Text(relativeLabel)
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(selected ? selectedInk.opacity(0.84) : (isToday ? MacDesignTokens.accent(for: scheme) : .secondary))
+                                .foregroundStyle(selected ? selectedInk.opacity(0.82) : (isToday ? DokiTheme.accent : Color.white.opacity(0.66)))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.85)
                             if hasFollowed {
                                 Circle()
-                                    .fill(selected ? DokiTheme.accent : MacDesignTokens.accent(for: scheme))
+                                    .fill(DokiTheme.accent)
                                     .frame(width: 5, height: 5)
                             }
                         }
 
                         Text(day, format: .dateTime.day())
                             .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
-                            .foregroundStyle(selected ? selectedInk : .primary)
+                            .foregroundStyle(selected ? selectedInk : .white)
                             .lineLimit(1)
                             .minimumScaleFactor(0.82)
 
                         Text("\(count)部")
                             .font(.caption2.weight(.medium).monospacedDigit())
-                            .foregroundStyle(selected ? selectedInk.opacity(0.75) : .secondary)
+                            .foregroundStyle(selected ? selectedInk.opacity(0.72) : Color.white.opacity(0.56))
                             .lineLimit(1)
                     }
                     .padding(.horizontal, 6)
@@ -722,22 +1189,22 @@ private struct MacBroadcastDayPill: View {
                     .frame(height: 62)
                 } else {
                     HStack(spacing: 6) {
-                        VStack(alignment: .leading, spacing: 1) {
+                        VStack(alignment: .leading, spacing: 1.5) {
                             Text(relativeLabel)
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(selected ? selectedInk.opacity(0.84) : (isToday ? MacDesignTokens.accent(for: scheme) : .secondary))
+                                .foregroundStyle(selected ? selectedInk.opacity(0.80) : (isToday ? DokiTheme.accent : Color.white.opacity(0.66)))
                                 .lineLimit(1)
 
                             HStack(alignment: .firstTextBaseline, spacing: 4) {
                                 Text(day, format: .dateTime.day())
                                     .font(.system(size: 17, weight: .bold, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(selected ? selectedInk : .primary)
+                                    .foregroundStyle(selected ? selectedInk : .white)
                                     .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
 
                                 Text("\(count)部")
                                     .font(.caption2.weight(.medium).monospacedDigit())
-                                    .foregroundStyle(selected ? selectedInk.opacity(0.75) : .secondary)
+                                    .foregroundStyle(selected ? selectedInk.opacity(0.72) : Color.white.opacity(0.56))
                                     .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
                             }
@@ -747,12 +1214,12 @@ private struct MacBroadcastDayPill: View {
 
                         if hasFollowed {
                             Circle()
-                                .fill(selected ? DokiTheme.accent : MacDesignTokens.accent(for: scheme))
+                                .fill(DokiTheme.accent)
                                 .frame(width: 6, height: 6)
                         }
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7.5)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .frame(minHeight: 50)
                 }
@@ -760,34 +1227,28 @@ private struct MacBroadcastDayPill: View {
             .background {
                 ZStack {
                     if hovering && !selected {
-                        shape.fill(MacDesignTokens.surface2(for: scheme, reduceTransparency: reduceTransparency))
+                        shape.fill(reduceTransparency ? Color(white: 0.22) : Color.white.opacity(0.11))
                     } else if !selected {
-                        shape.fill(scheme == .dark ? Color.white.opacity(0.035) : Color.black.opacity(0.025))
+                        shape.fill(Color.white.opacity(0.035))
                     }
                     if selected {
                         shape
-                            .fill(MacDesignTokens.ctaFill(for: scheme))
-                            .shadow(
-                                color: .black.opacity(scheme == .dark ? 0.34 : 0.15),
-                                radius: 7,
-                                y: 2
-                            )
+                            .fill(Color.white)
+                            .shadow(color: .black.opacity(0.32), radius: 8, y: 2)
                             .matchedGeometryEffect(id: "mac-broadcast-day-selection", in: selectionNamespace)
                     }
                 }
             }
             .overlay {
                 shape.strokeBorder(
-                    selected
-                        ? .clear
-                        : MacDiscoverPalette.cardStroke(for: scheme, hovering: hovering),
-                    lineWidth: hovering ? 1 : 0.65
+                    selected ? .clear : Color.white.opacity(hovering ? 0.24 : 0.08),
+                    lineWidth: hovering ? 0.9 : 0.6
                 )
             }
             .overlay(alignment: .bottom) {
                 if isToday && !selected {
                     Capsule()
-                        .fill(MacDesignTokens.accent(for: scheme))
+                        .fill(DokiTheme.accent)
                         .frame(width: 20, height: 2.5)
                         .padding(.bottom, 2)
                 }
@@ -801,611 +1262,320 @@ private struct MacBroadcastDayPill: View {
     }
 }
 
-// MARK: - Asymmetric 62/38 ON-AIR Monitor + Up Next Cue Stack
+// MARK: - 3. Chronicle Timeline Row & NOW Optical Divider (Matches MacCreditCinemaTimelineRow)
 
-struct MacBroadcastOnAirStage: View {
-    @Bindable var model: AppModel
-    let activeSubject: Subject
-    let cueSubjects: [Subject]
-    let selectedDay: Date
-    let isSelectedToday: Bool
-    let effectiveWidth: CGFloat
-    let onSelectCue: (Subject) -> Void
-
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.dokiReduceTransparency) private var reduceTransparency
-    @Environment(\.dokiReduceMotion) private var reduceMotion
-    @Environment(\.dokiIsScrolling) private var scrollActive
-
-    private var sideBySide: Bool {
-        MacBroadcastDeskLogic.usesSideBySideStage(for: effectiveWidth)
-    }
-
-    private var monitorHeight: CGFloat {
-        sideBySide ? 336 : 268
-    }
+struct MacBroadcastChronicleNowMarker: View {
+    let clockText: String
 
     var body: some View {
-        Group {
-            if sideBySide {
-                HStack(alignment: .top, spacing: 14) {
-                    monitorCard
-                        .frame(maxWidth: .infinity)
-                        .frame(height: monitorHeight)
+        HStack(alignment: .center, spacing: 14) {
+            Text("此刻")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(DokiTheme.accent)
+                .frame(width: 68, alignment: .trailing)
 
-                    cueStackPanel
-                        .frame(width: min(max(300, effectiveWidth * 0.34), 376))
-                        .frame(height: monitorHeight)
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 12) {
-                    monitorCard
-                        .frame(maxWidth: .infinity)
-                        .frame(height: monitorHeight)
+            ZStack {
+                Circle()
+                    .fill(DokiTheme.accent.opacity(0.28))
+                    .frame(width: 16, height: 16)
+                Circle()
+                    .fill(DokiTheme.accent)
+                    .frame(width: 8, height: 8)
+                    .shadow(color: DokiTheme.accent.opacity(0.8), radius: 6)
+            }
+            .frame(width: 14)
 
-                    if cueSubjects.count > 1 {
-                        cueStackPanel
-                    }
-                }
+            HStack(spacing: 8) {
+                Text("NOW \(clockText)")
+                    .font(.caption2.weight(.heavy).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3.5)
+                    .background(DokiTheme.accent, in: Capsule())
+                    .shadow(color: DokiTheme.accent.opacity(0.45), radius: 6)
+
+                Rectangle()
+                    .fill(
+                        LinearGradient(
+                            colors: [DokiTheme.accent.opacity(0.70), DokiTheme.accent.opacity(0.10), .clear],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .frame(height: 1.5)
             }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("calendar-onair-stage")
-        .task(id: "\(activeSubject.id)|\(model.wideArtworkTriggerKey(for: activeSubject.id))") {
-            await model.prepareWideArtwork(activeSubject.id)
-        }
-        .task(id: "\(activeSubject.id)|\(model.tmdbLanguage)") {
-            guard model.needsChineseSynopsis(for: activeSubject) else { return }
-            await model.enrichSubjectMetadataIfNeeded(activeSubject.id)
-        }
-    }
-
-    private var monitorCard: some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        let display = model.calendarAiringDisplay(for: activeSubject, on: selectedDay)
-        let daypart = MacBroadcastDeskLogic.daypart(forSortMinutes: display?.sortMinutes)
-        let isFollowed = model.calendarIsFollowed(activeSubject)
-        let hasCollection = model.hasCollection(for: activeSubject)
-        let followTitle = hasCollection ? model.resolvedFollowState(for: activeSubject.id).title : "追番"
-        let playIntent = model.externalPlayIntent(for: activeSubject)
-        let nowDate = model.usesFixtures ? model.library.referenceDate : Date.now
-
-        return TimelineView(.periodic(from: nowDate, by: (model.usesFixtures || scrollActive) ? 3600 : 15)) { context in
-            let currentNow = model.usesFixtures ? model.library.referenceDate : context.date
-            let countdown = MacBroadcastDeskLogic.countdown(for: display, isToday: isSelectedToday, now: currentNow)
-
-            Color.clear
-                .overlay {
-                    DokiLandscapeArtwork(
-                        subject: activeSubject,
-                        wideState: model.wideArtworkState(for: activeSubject)
-                    )
-                    .id(activeSubject.id)
-                    .transition(reduceMotion ? .identity : .opacity)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: activeSubject.id)
-                }
-                .clipped()
-                .overlay {
-                    // Subtle cinema legibility veil only along bottom/left for typography
-                    LinearGradient(
-                        stops: [
-                            .init(color: Color.black.opacity(0.18), location: 0.0),
-                            .init(color: Color.black.opacity(0.06), location: 0.35),
-                            .init(color: Color.black.opacity(0.68), location: 0.78),
-                            .init(color: Color.black.opacity(0.86), location: 1.0)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                }
-                .overlay {
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack(alignment: .center, spacing: 8) {
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(countdown.isLiveOrImminent ? DokiTheme.accent : daypart.tintColor)
-                                    .frame(width: 7, height: 7)
-                                Text(countdown.stageCaption)
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(.white)
-                                    .lineLimit(1)
-                                if let clock = MacCalendarLogic.clockText(for: display) {
-                                    Text("·")
-                                        .foregroundStyle(.white.opacity(0.5))
-                                    Text("\(daypart.title) \(clock)")
-                                        .font(.caption.weight(.semibold).monospacedDigit())
-                                        .foregroundStyle(.white.opacity(0.92))
-                                        .lineLimit(1)
-                                }
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Color.black.opacity(0.56), in: Capsule())
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75))
-
-                            if isSelectedToday && display != nil {
-                                Text(countdown.compactLabel)
-                                    .font(.caption.weight(.bold).monospacedDigit())
-                                    .lineLimit(1)
-                                    .contentTransition(.numericText())
-                                    .foregroundStyle(countdown.isLiveOrImminent ? .white : .white.opacity(0.92))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(
-                                        (countdown.isLiveOrImminent ? DokiTheme.accent : Color.black.opacity(0.52)),
-                                        in: Capsule()
-                                    )
-                            }
-
-                            Spacer(minLength: 8)
-
-                            if isFollowed {
-                                Label("在追", systemImage: "heart.fill")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 4.5)
-                                    .background(DokiTheme.accent.opacity(0.88), in: Capsule())
-                            }
-
-                            if let rating = activeSubject.rating, rating > 0 {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "star.fill")
-                                        .font(.caption2)
-                                        .foregroundStyle(Color(red: 1.0, green: 0.78, blue: 0.24))
-                                    Text(String(format: "%.1f", rating))
-                                        .font(.caption.weight(.bold).monospacedDigit())
-                                        .foregroundStyle(.white)
-                                }
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4.5)
-                                .background(Color.black.opacity(0.56), in: Capsule())
-                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75))
-                            }
-                        }
-
-                        Spacer(minLength: 10)
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            DokiTitleArtwork(
-                                subject: activeSubject,
-                                width: min(340, max(180, effectiveWidth - 96)),
-                                height: 64,
-                                resolutionGraceMilliseconds: 0,
-                                alignment: .bottomLeading,
-                                fallbackFontSize: 28,
-                                fallbackFontWeight: .heavy,
-                                fallbackColor: .white
-                            )
-                            .environment(\.colorScheme, .dark)
-                            .shadow(color: .black.opacity(0.45), radius: 10, y: 3)
-
-                            let synopsis = MacCatalogLogic.normalizedSynopsis(model.displaySynopsis(for: activeSubject))
-                            if let synopsis, !synopsis.isEmpty {
-                                Text(synopsis)
-                                    .font(.callout)
-                                    .foregroundStyle(Color.white.opacity(0.84))
-                                    .lineLimit(2)
-                                    .frame(maxWidth: 520, alignment: .leading)
-                            }
-
-                            HStack(spacing: 9) {
-                                if playIntent.isPlayable {
-                                    Button {
-                                        model.playSubjectExternally(activeSubject)
-                                    } label: {
-                                        Label(playIntent.buttonTitle, systemImage: "play.fill")
-                                    }
-                                    .buttonStyle(MacPrimaryCTAButtonStyle(height: 34, horizontalPadding: 16))
-                                } else {
-                                    Button {
-                                        model.pushMacSubject(activeSubject.id)
-                                    } label: {
-                                        Label("进入详情", systemImage: "arrow.up.right.square")
-                                    }
-                                    .buttonStyle(MacPrimaryCTAButtonStyle(height: 34, horizontalPadding: 16))
-                                }
-
-                                if playIntent.isPlayable {
-                                    Button {
-                                        model.pushMacSubject(activeSubject.id)
-                                    } label: {
-                                        Label("详情", systemImage: "info.circle")
-                                            .font(.subheadline.weight(.medium))
-                                            .foregroundStyle(.white)
-                                            .padding(.horizontal, 12)
-                                            .frame(height: 34)
-                                            .background(Color.white.opacity(0.16), in: Capsule())
-                                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.75))
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-
-                                Menu {
-                                    FollowStatusChoices(model: model, subject: activeSubject)
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: hasCollection ? "checkmark" : "plus")
-                                            .font(.caption.weight(.bold))
-                                        Text(followTitle)
-                                            .font(.subheadline.weight(.medium))
-                                    }
-                                    .foregroundStyle(.white)
-                                }
-                                .menuStyle(.borderlessButton)
-                                .tint(.white)
-                                .padding(.horizontal, 12)
-                                .frame(height: 34)
-                                .background(Color.white.opacity(0.16), in: Capsule())
-                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.75))
-                                .fixedSize()
-
-                                Spacer(minLength: 4)
-                            }
-                            .padding(.top, 2)
-                        }
-                    }
-                    .padding(18)
-                }
-                .clipShape(shape)
-                .overlay {
-                    shape.strokeBorder(
-                        scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08),
-                        lineWidth: 0.75
-                    )
-                }
-                .shadow(color: .black.opacity(scheme == .dark ? 0.32 : 0.12), radius: 14, y: 6)
-                .contextMenu {
-                    macSubjectContextMenu(subject: activeSubject, model: model)
-                }
-        }
-    }
-
-    private var cueStackPanel: some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        let surface: Color = reduceTransparency
-            ? (scheme == .dark ? Color(red: 0.13, green: 0.135, blue: 0.16) : Color.white)
-            : (scheme == .dark ? Color.white.opacity(0.065) : Color.white.opacity(0.78))
-
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Text(isSelectedToday ? "UP NEXT · 导播队列" : "当日焦点排片")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.secondary)
-                    .tracking(0.4)
-                Spacer(minLength: 4)
-                Text("\(cueSubjects.count) 部")
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, 4)
-
-            VStack(spacing: 6) {
-                ForEach(cueSubjects) { subject in
-                    MacBroadcastCueRow(
-                        subject: subject,
-                        display: model.calendarAiringDisplay(for: subject, on: selectedDay),
-                        isFollowed: model.calendarIsFollowed(subject),
-                        isSelectedToday: isSelectedToday,
-                        referenceNow: model.usesFixtures ? model.library.referenceDate : Date.now,
-                        isActive: subject.id == activeSubject.id,
-                        onSelect: { onSelectCue(subject) },
-                        onOpenDetail: { model.pushMacSubject(subject.id) }
-                    )
-                    .contextMenu {
-                        macSubjectContextMenu(subject: subject, model: model)
-                    }
-                }
-            }
-
-            Spacer(minLength: 0)
-        }
-        .padding(12)
-        .background {
-            if reduceTransparency {
-                shape.fill(surface)
-            } else {
-                shape
-                    .fill(.ultraThinMaterial)
-                    .overlay(shape.fill(surface.opacity(scheme == .dark ? 0.40 : 0.65)))
-            }
-        }
-        .overlay {
-            shape.strokeBorder(
-                scheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.07),
-                lineWidth: 0.75
-            )
-        }
-        .accessibilityIdentifier("calendar-followed-spotlight")
+        .padding(.vertical, 8)
+        .accessibilityIdentifier("broadcast-now-anchor")
     }
 }
 
-private struct MacBroadcastCueRow: View {
-    let subject: Subject
-    let display: CalendarAiringDisplay?
-    let isFollowed: Bool
-    let isSelectedToday: Bool
-    let referenceNow: Date
-    let isActive: Bool
-    let onSelect: () -> Void
-    let onOpenDetail: () -> Void
-
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.dokiReduceMotion) private var reduceMotion
-    @State private var hovering = false
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
-        let clock = MacCalendarLogic.clockText(for: display) ?? "待定"
-        let countdown = MacBroadcastDeskLogic.countdown(for: display, isToday: isSelectedToday, now: referenceNow)
-
-        Button {
-            if isActive {
-                onOpenDetail()
-            } else {
-                onSelect()
-            }
-        } label: {
-            HStack(spacing: 9) {
-                Capsule()
-                    .fill(isActive ? DokiTheme.accent : Color.clear)
-                    .frame(width: 3, height: 28)
-
-                DokiArtworkView(
-                    assetName: subject.posterAsset,
-                    title: subject.title,
-                    accentHex: subject.accentHex,
-                    remoteURL: subject.preferredCardPosterURL,
-                    retainWhileLoading: true,
-                    pixelLimit: 180,
-                    animateTransition: false
-                )
-                .frame(width: 30, height: 42)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        Text(subject.title)
-                            .font(.subheadline.weight(isActive ? .bold : .semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        if isFollowed {
-                            Circle()
-                                .fill(DokiTheme.accent)
-                                .frame(width: 5, height: 5)
-                        }
-                    }
-
-                    HStack(spacing: 6) {
-                        Text(clock)
-                            .font(.caption2.weight(.bold).monospacedDigit())
-                            .foregroundStyle(isActive ? DokiTheme.accent : .secondary)
-                        Text("·")
-                            .foregroundStyle(.tertiary)
-                        Text(countdown.compactLabel)
-                            .font(.caption2.weight(.medium).monospacedDigit())
-                            .foregroundStyle(countdown.isLiveOrImminent ? DokiTheme.accent : .secondary)
-                            .lineLimit(1)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                Image(systemName: isActive ? "chevron.right" : "play.circle")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(isActive ? DokiTheme.accent : .secondary.opacity(hovering ? 0.9 : 0.35))
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background {
-                if isActive {
-                    shape.fill(
-                        scheme == .dark
-                            ? DokiTheme.accent.opacity(0.16)
-                            : DokiTheme.accent.opacity(0.10)
-                    )
-                } else if hovering {
-                    shape.fill(scheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.04))
-                }
-            }
-            .overlay {
-                if isActive {
-                    shape.strokeBorder(DokiTheme.accent.opacity(0.40), lineWidth: 0.75)
-                }
-            }
-            .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .macDebouncedHover(isHovering: $hovering)
-        .onChange(of: hovering) { _, isHovering in
-            if isHovering && !isActive {
-                onSelect()
-            }
-        }
-        .animation(reduceMotion ? nil : MacMotion.micro, value: isActive)
-        .accessibilityIdentifier("spotlight-\(subject.id)")
-    }
-}
-
-// MARK: - Daypart Deck Card (时段台播控卡)
-
-struct MacBroadcastDaypartCard: View {
-    let subject: Subject
+struct MacBroadcastChronicleRowView: View {
+    let entry: BroadcastChronicleEntry
     let model: AppModel
-    let display: CalendarAiringDisplay?
-    let daypart: MacBroadcastDaypart
-    let isFollowed: Bool
     let synopsis: String?
 
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
     @Environment(\.dokiReduceMotion) private var reduceMotion
     @State private var hovering = false
 
-    private var cardSurface: Color {
-        if reduceTransparency {
-            return scheme == .dark ? Color(red: 0.13, green: 0.135, blue: 0.16) : Color.white
+    private var trackedFollowState: Subject.FollowState? {
+        let tracked = model.followOverrides[entry.subject.id] != nil
+            || model.accountCollectionIDs.contains(entry.subject.id)
+            || (model.usesFixtures && entry.isFollowed)
+        guard tracked else { return nil }
+        return model.resolvedFollowState(for: entry.subject.id)
+    }
+
+    private func followDotColor(for state: Subject.FollowState) -> Color {
+        switch state {
+        case .watching: return DokiTheme.accent
+        case .completed: return Color(red: 0.25, green: 0.80, blue: 0.48)
+        case .planned: return Color(red: 0.42, green: 0.68, blue: 1.0)
+        case .paused: return Color(red: 0.96, green: 0.66, blue: 0.22)
+        case .dropped: return Color.white.opacity(0.42)
         }
-        return scheme == .dark ? Color.white.opacity(0.068) : Color.white.opacity(0.84)
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        let metadata = MacCatalogLogic.metadataLine(for: subject)
-        let clock = MacCalendarLogic.clockText(for: display)
-        let tag = MacCalendarLogic.statusTag(for: display)
+        let cardShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let posterShape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        let metadata = MacCatalogLogic.metadataLine(for: entry.subject)
 
-        ZStack(alignment: .bottomTrailing) {
-            Button {
-                model.pushMacSubject(subject.id)
-            } label: {
-                HStack(alignment: .center, spacing: 12) {
-                    VStack(spacing: 5) {
-                        Text(clock ?? "待定")
-                            .font(.system(size: clock != nil && clock!.count <= 5 ? 17 : 13, weight: .bold, design: .rounded).monospacedDigit())
-                            .foregroundStyle(clock != nil ? .primary : .secondary)
+        HStack(alignment: .top, spacing: 14) {
+            // Left clock gutter (matches Credit Chronicle year/month column)
+            VStack(alignment: .trailing, spacing: 3) {
+                if entry.showClockLabel {
+                    if let clock = entry.clockText {
+                        Text(clock)
+                            .font(.system(size: 18, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(entry.isLiveOrImminent ? DokiTheme.accent : .white.opacity(entry.isAired ? 0.62 : 0.94))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-
-                        if let tag {
-                            let tagColor: Color = tag.isAired
-                                ? Color(red: 0.16, green: 0.66, blue: 0.36)
-                                : Color(red: 0.88, green: 0.50, blue: 0.10)
-                            Text(tag.text)
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(tagColor)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(tagColor.opacity(0.13), in: Capsule())
-                        }
+                            .minimumScaleFactor(0.85)
+                    } else {
+                        Text("待定")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.76))
+                            .lineLimit(1)
                     }
-                    .frame(width: 58)
 
-                    Capsule()
-                        .fill(daypart.tintColor.opacity(scheme == .dark ? 0.55 : 0.45))
-                        .frame(width: 2.5, height: 84)
+                    if let statusTag = entry.statusTag {
+                        Text(statusTag)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(
+                                entry.isLiveOrImminent
+                                    ? DokiTheme.accent
+                                    : (entry.isAired ? Color.white.opacity(0.44) : Color.white.opacity(0.62))
+                            )
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    } else if entry.clockText == nil {
+                        Text("官方未定")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(Color.white.opacity(0.44))
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .frame(width: 72, alignment: .trailing)
+            .padding(.top, 8)
 
-                    DokiArtworkView(
-                        assetName: subject.posterAsset,
-                        title: subject.title,
-                        accentHex: subject.accentHex,
-                        remoteURL: subject.preferredCardPosterURL,
-                        retainWhileLoading: true,
-                        pixelLimit: 440,
-                        animateTransition: true
+            // Center optical timeline rail & glowing node dot
+            VStack(spacing: 0) {
+                Rectangle()
+                    .fill(Color.white.opacity(entry.isFirstInDay ? 0 : 0.18))
+                    .frame(width: 1.5, height: 14)
+
+                Circle()
+                    .fill(
+                        entry.isLiveOrImminent
+                            ? DokiTheme.accent
+                            : (entry.showClockLabel ? Color.white : Color.white.opacity(0.48))
                     )
-                    .scaleEffect(hovering && !reduceMotion ? 1.035 : 1.0)
-                    .frame(width: 78, height: 116)
-                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .frame(
+                        width: entry.isLiveOrImminent ? 9 : (entry.showClockLabel ? 8 : 6),
+                        height: entry.isLiveOrImminent ? 9 : (entry.showClockLabel ? 8 : 6)
+                    )
+                    .shadow(
+                        color: entry.isLiveOrImminent
+                            ? DokiTheme.accent.opacity(0.75)
+                            : (entry.showClockLabel ? .white.opacity(0.42) : .clear),
+                        radius: entry.isLiveOrImminent ? 6 : 5
+                    )
+
+                Rectangle()
+                    .fill(Color.white.opacity(entry.isLastInDay ? 0 : 0.18))
+                    .frame(width: 1.5)
+                    .frame(maxHeight: .infinity)
+            }
+            .frame(width: 14)
+
+            // Right translucent dark-glass work card
+            ZStack(alignment: .bottomTrailing) {
+                Button {
+                    model.pushMacSubject(entry.subject.id)
+                } label: {
+                    HStack(alignment: .top, spacing: 16) {
+                        DokiArtworkView(
+                            assetName: entry.subject.posterAsset,
+                            title: entry.subject.title,
+                            accentHex: entry.subject.accentHex,
+                            contentMode: .fill,
+                            remoteURL: model.usesFixtures ? nil : entry.subject.preferredCardPosterURL,
+                            retainWhileLoading: true,
+                            pixelLimit: 320,
+                            animateTransition: false
+                        )
+                        .frame(width: 72, height: 102)
+                        .clipShape(posterShape)
+                        .overlay {
+                            posterShape.strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6)
+                        }
+                        .shadow(color: .black.opacity(0.32), radius: 8, y: 4)
+                        .scaleEffect(hovering && !reduceMotion ? 1.03 : 1.0)
+
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(entry.subject.title)
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+
+                                if entry.isFollowed && trackedFollowState == nil {
+                                    Text("在追")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                        .foregroundStyle(DokiTheme.accent)
+                                        .padding(.horizontal, 6.5)
+                                        .padding(.vertical, 2)
+                                        .background(DokiTheme.accent.opacity(0.18), in: Capsule())
+                                }
+
+                                Spacer(minLength: 4)
+
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.white.opacity(hovering ? 0.72 : 0.0))
+                                    .offset(x: hovering || reduceMotion ? 0 : -4)
+                            }
+
+                            if !metadata.isEmpty {
+                                Text(metadata)
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(.white.opacity(0.60))
+                                    .lineLimit(1)
+                            }
+
+                            Group {
+                                if model.isSynopsisResolving(for: entry.subject) {
+                                    DokiSynopsisSkeleton()
+                                        .padding(.top, 1)
+                                } else if let synopsis, !synopsis.isEmpty {
+                                    Text(synopsis)
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(.white.opacity(0.76))
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                        .padding(.top, 1)
+                                }
+                            }
+
+                            Spacer(minLength: 2)
+
+                            HStack(spacing: 12) {
+                                if let rating = entry.subject.rating, rating > 0 {
+                                    HStack(spacing: 5) {
+                                        Text("BGM")
+                                            .font(.system(size: 9.5, weight: .heavy))
+                                            .tracking(0.3)
+                                            .foregroundStyle(.white.opacity(0.84))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1.5)
+                                            .background(Color.white.opacity(0.13), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                        Text(String(format: "%.1f", rating))
+                                            .font(.system(size: 13, weight: .bold).monospacedDigit())
+                                            .foregroundStyle(Color(dokiHex: "F5A623"))
+                                    }
+                                }
+
+                                if let follow = trackedFollowState {
+                                    HStack(spacing: 5) {
+                                        Circle()
+                                            .fill(followDotColor(for: follow))
+                                            .frame(width: 6.5, height: 6.5)
+                                        Text(follow.title)
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(.white.opacity(0.82))
+                                    }
+                                }
+
+                                if entry.daypart != .unknown {
+                                    Text(entry.daypart.title)
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(Color.white.opacity(0.46))
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 102, alignment: .topLeading)
+                    }
+                    .padding(12)
+                    .background(
+                        reduceTransparency
+                            ? Color(white: hovering ? 0.19 : 0.14)
+                            : Color.white.opacity(hovering ? 0.135 : 0.082),
+                        in: cardShape
+                    )
                     .overlay {
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .strokeBorder(MacDiscoverPalette.cardStroke(for: scheme, hovering: false), lineWidth: 0.5)
+                        cardShape.strokeBorder(
+                            DokiCinemaSurfaces.specularRimGradient(hovering: hovering),
+                            lineWidth: hovering ? 1.0 : 0.6
+                        )
                     }
-
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(alignment: .center, spacing: 6) {
-                            Text(subject.title)
-                                .font(.headline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-
-                            Spacer(minLength: 4)
-
-                            if isFollowed {
-                                Text("在追")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(DokiTheme.accent)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(DokiTheme.accent.opacity(0.14), in: Capsule())
-                            }
-                        }
-
-                        if let rating = subject.rating, rating > 0 {
-                            HStack(spacing: 5) {
-                                MacFiveStarStrip(rating: rating)
-                                Text(String(format: "%.1f", rating))
-                                    .font(.caption.weight(.bold).monospacedDigit())
-                                    .foregroundStyle(.primary)
-                            }
-                        }
-
-                        if !metadata.isEmpty {
-                            Text(metadata)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-
-                        Group {
-                            if model.isSynopsisResolving(for: subject) {
-                                DokiSynopsisSkeleton()
-                                    .padding(.top, 1)
-                                    .transition(.opacity)
-                            } else if let synopsis {
-                                Text(synopsis)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.leading)
-                                    .padding(.top, 1)
-                                    .transition(.opacity)
-                            }
-                        }
-                        .animation(.easeOut(duration: 0.2), value: model.isSynopsisResolving(for: subject))
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .shadow(color: .black.opacity(hovering ? 0.30 : 0.12), radius: hovering ? 14 : 6, y: hovering ? 5 : 2)
+                    .contentShape(cardShape)
                 }
-                .padding(11)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: 140, alignment: .leading)
-                .background(cardSurface, in: shape)
-                .overlay {
-                    shape.strokeBorder(
-                        MacDiscoverPalette.cardStroke(for: scheme, hovering: hovering),
-                        lineWidth: hovering ? 1.3 : 0.75
-                    )
-                }
-                .contentShape(shape)
-            }
-            .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.985))
+                .buttonStyle(MacCardTapButtonStyle(pressedScale: 0.988))
 
-            if hovering {
-                let playIntent = model.externalPlayIntent(for: subject)
-                if playIntent.isPlayable {
-                    Button {
-                        model.playSubjectExternally(subject)
-                    } label: {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.black)
-                            .frame(width: 28, height: 28)
-                            .background(Color.white.opacity(0.96), in: Circle())
-                            .shadow(color: .black.opacity(0.28), radius: 5, y: 2)
+                if hovering {
+                    let playIntent = model.externalPlayIntent(for: entry.subject)
+                    if playIntent.isPlayable {
+                        Button {
+                            model.playSubjectExternally(entry.subject)
+                        } label: {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.black)
+                                .frame(width: 30, height: 30)
+                                .background(Color.white.opacity(0.96), in: Circle())
+                                .shadow(color: .black.opacity(0.32), radius: 6, y: 2)
+                        }
+                        .buttonStyle(.plain)
+                        .help(playIntent.helpText)
+                        .padding(12)
+                        .transition(.opacity.combined(with: .scale(scale: 0.9)))
                     }
-                    .buttonStyle(.plain)
-                    .help(playIntent.helpText)
-                    .padding(10)
-                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
                 }
             }
-        }
-        .macDebouncedHover(isHovering: $hovering)
-        .onChange(of: hovering) { _, isHovering in
-            if isHovering { model.preheatHoverChapters(subjectID: subject.id) }
-            else { model.cancelHoverChapterPreheat(subjectID: subject.id) }
-        }
-        .contextMenu {
-            macSubjectContextMenu(subject: subject, model: model)
-        }
-        .accessibilityIdentifier("poster-\(subject.id)")
-        .task(id: "\(subject.id)|\(model.tmdbLanguage)") {
-            guard model.needsChineseSynopsis(for: subject) else { return }
-            await model.enrichSubjectMetadataIfNeeded(subject.id)
+            .macDebouncedHover(isHovering: $hovering)
+            .onChange(of: hovering) { _, isHovering in
+                if isHovering { model.preheatHoverChapters(subjectID: entry.subject.id) }
+                else { model.cancelHoverChapterPreheat(subjectID: entry.subject.id) }
+            }
+            .contextMenu {
+                macSubjectContextMenu(subject: entry.subject, model: model)
+            }
+            .padding(.bottom, entry.isLastInDay ? 0 : 14)
+            .accessibilityIdentifier("poster-\(entry.subject.id)")
+            .task(id: "\(entry.subject.id)|\(model.tmdbLanguage)") {
+                guard model.needsChineseSynopsis(for: entry.subject) else { return }
+                try? await Task.sleep(for: .milliseconds(180))
+                guard !Task.isCancelled else { return }
+                await model.enrichSubjectMetadataIfNeeded(entry.subject.id)
+            }
         }
     }
 }
 
-// MARK: - 7-Day Panoramic Broadcast Matrix (一周全景排片矩)
+// MARK: - 4. Dark-Glass 7-Day Panoramic Broadcast Matrix (一周矩)
 
 struct MacBroadcastWeekMatrix: View {
     @Bindable var model: AppModel
@@ -1414,7 +1584,6 @@ struct MacBroadcastWeekMatrix: View {
     let effectiveWidth: CGFloat
     let onSelectDay: (Date) -> Void
 
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.dokiReduceTransparency) private var reduceTransparency
 
     private var activeDayparts: [MacBroadcastDaypart] {
@@ -1445,11 +1614,10 @@ struct MacBroadcastWeekMatrix: View {
     private func matrixBody(columnWidth: CGFloat?) -> some View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         let boardSurface: Color = reduceTransparency
-            ? (scheme == .dark ? Color(red: 0.11, green: 0.115, blue: 0.14) : Color.white)
-            : (scheme == .dark ? Color.white.opacity(0.045) : Color.white.opacity(0.72))
+            ? Color(white: 0.13)
+            : Color.white.opacity(0.065)
 
         return VStack(alignment: .leading, spacing: 14) {
-            // Day Header Row
             HStack(alignment: .center, spacing: 10) {
                 ForEach(columns) { col in
                     let isSelected = Calendar.current.isDate(col.day, inSameDayAs: selectedDay)
@@ -1460,21 +1628,19 @@ struct MacBroadcastWeekMatrix: View {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(col.relativeLabel)
                                     .font(.caption.weight(.bold))
-                                    .foregroundStyle(col.isToday ? DokiTheme.accent : (isSelected ? .primary : .secondary))
+                                    .foregroundStyle(col.isToday ? DokiTheme.accent : (isSelected ? .white : Color.white.opacity(0.68)))
                                 Text(col.day, format: .dateTime.month(.twoDigits).day(.twoDigits))
                                     .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(Color.white.opacity(0.55))
                             }
                             Spacer(minLength: 2)
                             Text("\(col.totalCount)")
                                 .font(.caption2.weight(.bold).monospacedDigit())
-                                .foregroundStyle(col.isToday ? .white : .secondary)
+                                .foregroundStyle(col.isToday ? .white : Color.white.opacity(0.75))
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(
-                                    col.isToday
-                                        ? DokiTheme.accent
-                                        : (scheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.06)),
+                                    col.isToday ? DokiTheme.accent : Color.white.opacity(0.10),
                                     in: Capsule()
                                 )
                         }
@@ -1483,28 +1649,25 @@ struct MacBroadcastWeekMatrix: View {
                         .frame(width: columnWidth, alignment: .leading)
                         .frame(maxWidth: columnWidth == nil ? .infinity : nil, alignment: .leading)
                         .background(
-                            isSelected
-                                ? (scheme == .dark ? DokiTheme.accent.opacity(0.18) : DokiTheme.accent.opacity(0.11))
-                                : (scheme == .dark ? Color.white.opacity(0.04) : Color.black.opacity(0.025)),
+                            isSelected ? DokiTheme.accent.opacity(0.20) : Color.white.opacity(0.06),
                             in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                         )
                         .overlay {
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .strokeBorder(
-                                    isSelected ? DokiTheme.accent.opacity(0.45) : Color.clear,
-                                    lineWidth: 1
+                                    isSelected ? DokiTheme.accent.opacity(0.55) : Color.white.opacity(0.10),
+                                    lineWidth: 0.9
                                 )
                         }
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 12)
 
             if activeDayparts.isEmpty {
                 Text("当前筛选条件下本周暂无排片")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.white.opacity(0.65))
                     .frame(maxWidth: .infinity, minHeight: 160)
             } else {
                 ForEach(activeDayparts) { part in
@@ -1515,10 +1678,10 @@ struct MacBroadcastWeekMatrix: View {
                                 .foregroundStyle(part.tintColor)
                             Text(part.title)
                                 .font(.subheadline.weight(.bold))
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(.white)
                             Text(part.rangeText)
                                 .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(Color.white.opacity(0.48))
                         }
 
                         HStack(alignment: .top, spacing: 10) {
@@ -1528,7 +1691,7 @@ struct MacBroadcastWeekMatrix: View {
                                     if items.isEmpty {
                                         RoundedRectangle(cornerRadius: 9, style: .continuous)
                                             .strokeBorder(
-                                                scheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.05),
+                                                Color.white.opacity(0.08),
                                                 style: StrokeStyle(lineWidth: 0.75, dash: [4, 4])
                                             )
                                             .frame(height: 54)
@@ -1557,10 +1720,7 @@ struct MacBroadcastWeekMatrix: View {
                     .padding(12)
                     .background(boardSurface, in: shape)
                     .overlay {
-                        shape.strokeBorder(
-                            scheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.06),
-                            lineWidth: 0.75
-                        )
+                        shape.strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75)
                     }
                 }
             }
@@ -1575,7 +1735,6 @@ private struct MacBroadcastMatrixTile: View {
     let isFollowed: Bool
     let onOpenDetail: () -> Void
 
-    @Environment(\.colorScheme) private var scheme
     @State private var hovering = false
 
     var body: some View {
@@ -1595,7 +1754,7 @@ private struct MacBroadcastMatrixTile: View {
                 .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .strokeBorder(scheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.10), lineWidth: 0.5)
+                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -1611,25 +1770,20 @@ private struct MacBroadcastMatrixTile: View {
                     }
                     Text(subject.title)
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(.white)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(6)
-            .background {
-                shape.fill(
-                    hovering
-                        ? (scheme == .dark ? Color.white.opacity(0.11) : Color.white)
-                        : (scheme == .dark ? Color.white.opacity(0.055) : Color.white.opacity(0.92))
-                )
-            }
+            .background(
+                hovering ? Color.white.opacity(0.14) : Color.white.opacity(0.075),
+                in: shape
+            )
             .overlay {
                 shape.strokeBorder(
-                    isFollowed
-                        ? DokiTheme.accent.opacity(0.35)
-                        : (scheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.06)),
+                    isFollowed ? DokiTheme.accent.opacity(0.45) : Color.white.opacity(0.10),
                     lineWidth: 0.75
                 )
             }
